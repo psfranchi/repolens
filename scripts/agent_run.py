@@ -113,7 +113,7 @@ def main(argv: "list | None" = None, env: "dict | None" = None, cwd: "Path | Non
         kind, _ = resolve_kind(a.kind, env, a.from_engine, say, readonly)
     else:  # default: the caller's engine, no advisor call
         kind = caller_engine(env, a.from_engine)
-    trust = codex_trust_args(root, env) if kind == "codex" else []
+    trust = codex_trust_args(root, env, say) if kind == "codex" else []
     argv_out, prompt = build_command(kind, a.role, readonly, a.task, trust)
     if a.dry_run:
         say(f"# dry-run (cwd {root}, AGENTIC_ROLE={a.role})")

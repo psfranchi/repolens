@@ -350,8 +350,11 @@ def pane_rect(h: Herdr, pane_id: str) -> "tuple[int, int]":
     return 0, 0
 
 
-def acquire_pane(ctx: Ctx, cwd: Path, role: str) -> str:
-    """A pane in the crew tab ready for a new agent: create the tab, reuse an idle shell, or split."""
+def acquire_pane(ctx: Ctx, cwd: Path, role: str, reuse: bool = True) -> str:
+    """A pane in the crew tab ready for a new agent: create the tab, reuse an idle shell, or split.
+
+    ``reuse=False`` always starts a fresh shell in ``cwd`` (``--cwd``): an idle shell may have
+    moved to another directory than the one a trust guard checked."""
     h, ws, env = ctx.h, ctx.workspace, f"AGENTIC_ROLE={role}"
     tab = find_crew_tab(h, ws)
     if tab is None:
@@ -364,7 +367,7 @@ def acquire_pane(ctx: Ctx, cwd: Path, role: str) -> str:
         return pane
     panes = crew_panes(h, ws, tab)
     busy = {a.get("pane_id") for a in live_agents(h)}
-    for p in panes:
+    for p in panes if reuse else []:
         pid = str(p.get("pane_id", ""))
         if pid and not p.get("agent") and pid not in busy and is_idle_shell(h, pid):
             ctx.say(f"crew: reusing idle pane {pid}")
@@ -419,39 +422,102 @@ def attention(ctx: Ctx, name: str, what: str) -> CrewError:
     )
 
 
+def _git(cwd: Path, *args: str) -> "tuple[int, str]":
+    """``git <args>`` in ``cwd`` with every ``GIT_*`` variable removed from the environment, so
+    an inherited ``GIT_DIR`` / ``GIT_COMMON_DIR`` / ``GIT_WORK_TREE`` cannot redirect the guard.
+    Returns ``(returncode, stdout)``; ``(-1, "")`` when git cannot run."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        p = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True,
+                           timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return -1, ""
+    return p.returncode, p.stdout
+
+
 def _git_path(cwd: Path, *args: str) -> "Path | None":
     """Absolute path printed by ``git rev-parse <args>`` in ``cwd``, or None outside a repo."""
-    try:
-        p = subprocess.run(["git", "rev-parse", "--path-format=absolute", *args], cwd=cwd,
-                           capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
+    rc, out = _git(cwd, "rev-parse", "--path-format=absolute", *args)
+    out = out.strip()
+    return Path(out).resolve() if rc == 0 and out else None
+
+
+def _worktree_paths(main_top: Path) -> "set[Path]":
+    """The main checkout and every linked worktree that ``git worktree list`` reports."""
+    rc, out = _git(main_top, "worktree", "list", "--porcelain")
+    paths = {main_top}
+    if rc == 0:
+        for line in out.splitlines():
+            if line.startswith("worktree "):
+                paths.add(Path(line[len("worktree "):]).resolve())
+    return paths
+
+
+def trusted_toplevel(cwd: Path, anchor: Path) -> "Path | None":
+    """The git toplevel of ``cwd`` when it is ``anchor``'s repository (the main checkout) or one
+    of its registered worktrees; None otherwise. A directory whose ``.git`` file merely points
+    at our git dir is not registered, so it is refused."""
+    main_common = _git_path(anchor, "--git-common-dir")
+    common = _git_path(cwd, "--git-common-dir")
+    top = _git_path(cwd, "--show-toplevel")
+    if main_common is None or common != main_common or top is None:
         return None
-    out = p.stdout.strip()
-    return Path(out).resolve() if p.returncode == 0 and out else None
+    return top if top in _worktree_paths(main_common.parent) else None
 
 
-def codex_trust_args(cwd: Path, env: dict) -> list:
+# Files whose content Codex runs as hooks: the hook config and the scripts it invokes.
+HOOK_PATHS = (".codex", ".agents/hooks")
+HOOK_BASE_REF = "refs/heads/main"
+
+
+def hook_changes(top: Path) -> "list[str] | None":
+    """Hook files in worktree ``top`` that differ from HEAD (modified, staged or untracked) or
+    whose HEAD version differs from ``main``'s. ``[]`` = pristine; None = could not check."""
+    changed: list = []
+    for args in (("diff", "--name-only", "HEAD", "--", *HOOK_PATHS),
+                 ("diff", "--name-only", HOOK_BASE_REF, "HEAD", "--", *HOOK_PATHS),
+                 ("ls-files", "--others", "--", HOOK_PATHS[0]),
+                 ("ls-files", "--others", "--exclude-standard", "--", *HOOK_PATHS[1:])):
+        rc, out = _git(top, *args)
+        if rc != 0:
+            return None
+        changed += [p for p in out.splitlines() if p and p not in changed]
+    return changed
+
+
+def codex_trust_args(cwd: Path, env: dict, warn: "Callable[[str], None] | None" = None,
+                     anchor: "Path | None" = None) -> list:
     """Per-invocation Codex trust for agents we spawn on purpose (project-local change).
 
-    Only when ``cwd`` is inside this template's repository or one of its linked worktrees (same
-    ``git-common-dir``), and ``AGENTIC_CODEX_TRUST`` is not ``off``. Never persists trust: it
-    overrides ``projects`` via ``-c`` (an inline table, because Codex splits ``-c`` keys on every
-    dot, so a quoted path key with a dot would break) and adds ``--dangerously-bypass-hook-trust``.
-    Sandbox and approvals are untouched here; interactive crew panes add ``CODEX_NO_APPROVAL`` under
-    the same guard (``codex exec`` does not accept ``-a``: it never prompts anyway).
+    Only when ``cwd``'s git toplevel is this template's repository or one of its registered
+    worktrees (``trusted_toplevel``; ``anchor`` defaults to this script's checkout), and
+    ``AGENTIC_CODEX_TRUST`` is not ``off``. Never persists trust: it overrides ``projects`` via
+    ``-c`` (an inline table, because Codex splits ``-c`` keys on every dot, so a quoted path key
+    with a dot would break). ``--dangerously-bypass-hook-trust`` is added only while the hook
+    files are pristine (``hook_changes``): otherwise an agent that can edit files could plant a
+    hook that the next spawn runs unreviewed; then ``warn`` names the changed files and Codex's
+    own hook trust review applies. Sandbox and approvals are untouched here; interactive crew
+    panes add ``CODEX_NO_APPROVAL`` under the same guard (``codex exec`` does not accept ``-a``:
+    it never prompts anyway).
     """
     if env.get("AGENTIC_CODEX_TRUST", "").strip().lower() == "off":
         return []
-    common = _git_path(cwd, "--git-common-dir")
-    if common is None or common != _git_path(Path(__file__).resolve().parent, "--git-common-dir"):
+    anchor = anchor or Path(__file__).resolve().parent
+    top = trusted_toplevel(Path(cwd), anchor)
+    if top is None:
         return []
-    roots = [Path(cwd).resolve(), _git_path(cwd, "--show-toplevel"), common.parent]
-    seen: list = []
-    for r in roots:
-        if r is not None and str(r) not in seen:
-            seen.append(str(r))
+    main_top = _git_path(anchor, "--git-common-dir").parent
+    seen = list(dict.fromkeys(str(r) for r in (top, main_top)))
     table = ",".join(f'{json.dumps(p)}={{trust_level="trusted"}}' for p in seen)
-    return ["-c", f"projects={{{table}}}", "--dangerously-bypass-hook-trust"]
+    args = ["-c", f"projects={{{table}}}"]
+    changes = hook_changes(top)
+    if changes == []:
+        return [*args, "--dangerously-bypass-hook-trust"]
+    say = warn or (lambda m: print(m, file=sys.stderr))
+    what = ", ".join(changes) if changes else "could not compare them with git"
+    say(f"codex trust: hook files differ from {HOOK_BASE_REF} or are not committed ({what}); "
+        f"not bypassing Codex hook trust, review the hooks in Codex if it asks")
+    return args
 
 
 # Interactive Codex never waits on an approval prompt: blocked commands fail back to the model.
@@ -646,9 +712,10 @@ def cmd_spawn(ctx: Ctx, a: argparse.Namespace, extra: list) -> int:
     cwd = ctx.resolve_cwd(a.worktree, a.base)
     taken = {str(x.get("name")) for x in live_agents(ctx.h) if x.get("name")}
     name = pick_name(a.name or a.role, taken)
-    pane = acquire_pane(ctx, cwd, a.role)
+    trust = codex_trust_args(cwd, ctx.env, ctx.say) if a.kind == "codex" else []
+    # Trust flags are global to the Codex process, so it must start in the checked ``cwd``.
+    pane = acquire_pane(ctx, cwd, a.role, reuse=not trust)
     ctx.h.call("pane", "rename", pane, name)
-    trust = codex_trust_args(cwd, ctx.env) if a.kind == "codex" else []
     if trust:  # same guard as trust: inside this repo / its worktrees, AGENTIC_CODEX_TRUST != off
         trust = [*trust, *CODEX_NO_APPROVAL]
     start_agent(ctx, name, a.kind, pane, agent_args(a.kind, a.role, readonly, extra, trust))
