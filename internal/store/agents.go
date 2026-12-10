@@ -25,7 +25,7 @@ const (
 	turnCompleted   = "completed"
 	turnFailed      = "failed"
 	turnInterrupted = "interrupted"
-	turnUnknown     = "unknown" // the session ended with the turn open
+	turnUnknown     = "unknown" // closed without its Stop: session end, next prompt, idle
 )
 
 // IngestResult counts what IngestEvents did with a batch.
@@ -416,6 +416,31 @@ type TurnRef struct {
 	Provider  string
 	SessionID string // provider session id
 	TurnKey   string
+}
+
+// TurnEnd is a turn closed without its Stop (agent.TurnClose).
+type TurnEnd struct {
+	Ref TurnRef
+	At  time.Time
+}
+
+// CloseTurns ends the named turns that are still open, state unknown (a
+// turn that stopped meanwhile keeps its state).
+func (s *Store) CloseTurns(ctx context.Context, ends []TurnEnd) error {
+	if len(ends) == 0 {
+		return nil
+	}
+	return s.do(ctx, func(tx *sql.Tx) error {
+		for _, e := range ends {
+			if _, err := tx.ExecContext(ctx, `UPDATE turns SET state = ?, ended_at = max(coalesce(ended_at, 0), ?)
+				WHERE state = ? AND provider_turn_key = ? AND session_id =
+					(SELECT id FROM sessions WHERE provider = ? AND provider_session_id = ?)`,
+				turnUnknown, e.At.UnixNano(), turnOpen, e.Ref.TurnKey, e.Ref.Provider, e.Ref.SessionID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Attribute upgrades observations' attribution: never downwards

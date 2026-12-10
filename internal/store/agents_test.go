@@ -461,3 +461,24 @@ func TestMigrateV1ToV2(t *testing.T) {
 		t.Errorf("turn seqs %q", got)
 	}
 }
+
+// CloseTurns ends turns the tracker closed without a Stop; a turn that
+// stopped meanwhile keeps its state.
+func TestCloseTurns(t *testing.T) {
+	a := newAgentDB(t)
+	ev := func(kind agent.Kind, turn string, s int) agent.Record {
+		return agent.NewRecord("claude", agent.Event{Provider: agent.Claude, SessionID: "s", TurnKey: turn, Kind: kind, Cwd: "/work/repo", RecvAt: t0.Add(time.Duration(s) * time.Second)})
+	}
+	a.ingest([]agent.Record{ev(agent.KindPrompt, "p1", 0), ev(agent.KindPrompt, "p2", 10), ev(agent.KindStop, "p2", 12)})
+	err := a.s.CloseTurns(a.ctx, []TurnEnd{
+		{Ref: TurnRef{Provider: "claude", SessionID: "s", TurnKey: "p1"}, At: t0.Add(10 * time.Second)},
+		{Ref: TurnRef{Provider: "claude", SessionID: "s", TurnKey: "p2"}, At: t0.Add(30 * time.Second)},
+		{Ref: TurnRef{Provider: "claude", SessionID: "s", TurnKey: "nope"}, At: t0},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.str(`SELECT group_concat(provider_turn_key || ' ' || state || ' ' || (ended_at / 1000000000 - ?), ',') FROM turns`, t0.Unix()); got != "p1 unknown 10,p2 completed 12" {
+		t.Fatalf("turns %q", got)
+	}
+}

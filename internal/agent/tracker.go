@@ -166,6 +166,30 @@ type Tracker struct {
 	// last Recheck: an observation seen up to Recent before it is
 	// re-evaluated even when the records were drained late.
 	firstRecv time.Time
+	closed    []TurnClose // turns closed without their Stop, for Closed
+}
+
+// TurnClose is a turn the Tracker closed without its Stop: the session's
+// next prompt or end, or IdleClose without events.
+type TurnClose struct {
+	Ref TurnRef
+	At  time.Time
+}
+
+// Closed returns the turns closed without their Stop since the last call.
+func (t *Tracker) Closed() []TurnClose {
+	out := t.closed
+	t.closed = nil
+	sort.SliceStable(out, func(i, j int) bool { // map order: make it stable
+		if !out[i].At.Equal(out[j].At) {
+			return out[i].At.Before(out[j].At)
+		}
+		if out[i].Ref.SessionID != out[j].Ref.SessionID {
+			return out[i].Ref.SessionID < out[j].Ref.SessionID
+		}
+		return out[i].Ref.TurnKey < out[j].Ref.TurnKey
+	})
+	return out
 }
 
 // NewTracker returns an empty Tracker.
@@ -266,6 +290,7 @@ func (t *Tracker) add(r Record) {
 		for ref, w := range t.windows {
 			if ref.Provider == e.Provider && ref.SessionID == e.SessionID && w.end.IsZero() {
 				w.end = at
+				t.closed = append(t.closed, TurnClose{ref, at})
 			}
 		}
 		return
@@ -279,6 +304,7 @@ func (t *Tracker) add(r Record) {
 		// and only waits for background work.
 		if prev := t.windows[TurnRef{e.Provider, e.SessionID, s.current}]; prev != nil && prev.end.IsZero() && !prev.stopped {
 			prev.end = at
+			t.closed = append(t.closed, TurnClose{prev.ref, at})
 		}
 		s.current = turnKey
 	}
@@ -443,6 +469,7 @@ func (t *Tracker) closeIdle(now time.Time) {
 	for _, w := range t.windows {
 		if w.end.IsZero() && now.Sub(w.last) >= IdleClose {
 			w.end = w.last.Add(Slack)
+			t.closed = append(t.closed, TurnClose{w.ref, w.end})
 		}
 	}
 }

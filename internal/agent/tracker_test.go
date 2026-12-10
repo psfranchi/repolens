@@ -476,3 +476,28 @@ func TestTrackerLateDrainMatchesByReceiveTime(t *testing.T) {
 		t.Fatalf("records received too late re-evaluated: %+v", got)
 	}
 }
+
+// Turns closed without their Stop (next prompt, session end, idle) are
+// reported once, so the store and the UI stop showing them running.
+func TestTrackerReportsTurnsClosedWithoutStop(t *testing.T) {
+	tr := NewTracker()
+	tr.Add([]Record{
+		ev("claude", Claude, "s", "p1", KindPrompt, 0),
+		ev("claude", Claude, "s", "p2", KindPrompt, 10),
+		ev("claude", Claude, "s", "p2", KindSessionEnd, 20),
+		ev("claude", Claude, "t", "q1", KindPrompt, 0),
+		ev("claude", Claude, "t", "q1", KindStop, 5),
+		ev("claude", Claude, "u", "r1", KindPrompt, 30),
+	})
+	want := []TurnClose{{claudeTurn("s", "p1"), at(10)}, {claudeTurn("s", "p2"), at(20)}}
+	if got := tr.Closed(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("closed %+v, want %+v", got, want)
+	}
+	if got := tr.Closed(); len(got) != 0 {
+		t.Fatalf("reported twice: %+v", got)
+	}
+	tr.Recheck(at(30).Add(IdleClose))
+	if got := tr.Closed(); !reflect.DeepEqual(got, []TurnClose{{claudeTurn("u", "r1"), at(30).Add(Slack)}}) {
+		t.Fatalf("idle close %+v", got)
+	}
+}

@@ -36,6 +36,7 @@ const (
 type agentStore interface {
 	IngestEvents(ctx context.Context, recs []agent.Record) (store.IngestResult, error)
 	Attribute(ctx context.Context, ups []store.AttributionUpdate) error
+	CloseTurns(ctx context.Context, ends []store.TurnEnd) error
 	RecordIngestProblem(ctx context.Context, client string, drops int64, errMsg string) error
 	AgentTurns(ctx context.Context, refs []store.TurnRef) ([]model.Event, error)
 	AgentHealth(ctx context.Context) (model.AgentHealth, error)
@@ -54,6 +55,7 @@ type attributor struct {
 	drops          int64             // spool drops already recorded
 	lastErr        string            // last problem shown, so it is not repeated
 	health         model.AgentHealth // last health sent to the UI
+	closing        []store.TurnEnd   // turns closed without a Stop, not stored yet
 }
 
 func newAttributor(s agentStore, spool agent.Spool, send func(any)) *attributor {
@@ -152,11 +154,39 @@ func (a *attributor) drain(ctx context.Context, attribute bool) {
 		}
 	}
 	a.problem(msg)
-	a.showTurns(ctx, refs, !attribute)
-	a.showHealth(ctx)
 	if attribute {
 		a.apply(ctx, a.tracker.Recheck(a.now()))
 	}
+	refs = append(refs, a.closeTurns(ctx)...)
+	a.showTurns(ctx, refs, !attribute)
+	a.showHealth(ctx)
+}
+
+// closeTurns ends, in the store, the turns the tracker closed without a
+// Stop (next prompt, session end, idle) and names them so the UI stops
+// showing them running. A failed write is retried at the next drain.
+func (a *attributor) closeTurns(ctx context.Context) []store.TurnRef {
+	for _, c := range a.tracker.Closed() {
+		a.closing = append(a.closing, store.TurnEnd{At: c.At,
+			Ref: store.TurnRef{Provider: string(c.Ref.Provider), SessionID: c.Ref.SessionID, TurnKey: c.Ref.TurnKey}})
+	}
+	if len(a.closing) == 0 {
+		return nil
+	}
+	if err := a.store.CloseTurns(ctx, a.closing); err != nil {
+		if ctx.Err() == nil {
+			a.problem("agent turns: " + err.Error())
+		}
+		return nil
+	}
+	var refs []store.TurnRef
+	for _, c := range a.closing {
+		if !slices.Contains(refs, c.Ref) {
+			refs = append(refs, c.Ref)
+		}
+	}
+	a.closing = nil
+	return refs
 }
 
 // turnRefs names the turns records touched, once each; a session end

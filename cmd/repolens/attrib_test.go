@@ -24,6 +24,7 @@ type fakeAgentStore struct {
 	attrib    []store.AttributionUpdate
 	problems  []string
 	failNext  error
+	closed    []store.TurnEnd
 	attribErr error         // the next Attribute fails with it
 	got       chan struct{} // signalled on every ingest
 	turns     []store.TurnRef
@@ -55,6 +56,13 @@ func (f *fakeAgentStore) Attribute(_ context.Context, ups []store.AttributionUpd
 		return err
 	}
 	f.attrib = append(f.attrib, ups...)
+	return nil
+}
+
+func (f *fakeAgentStore) CloseTurns(_ context.Context, ends []store.TurnEnd) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = append(f.closed, ends...)
 	return nil
 }
 
@@ -436,5 +444,30 @@ func TestAttributorRetriesFailedAttribution(t *testing.T) {
 	}
 	if reattributed != 1 {
 		t.Errorf("UI got %d reattributions, want 1 (after the stored retry)", reattributed)
+	}
+}
+
+// A turn the tracker closes without its Stop (here: idle) is ended in the
+// store and re-sent to the UI, which otherwise shows it running forever.
+func TestAttributorSendsTurnsClosedWithoutStop(t *testing.T) {
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	fs := newFakeAgentStore()
+	fs.health = model.AgentHealth{{Client: "claude"}}
+	var out sent
+	spool := agent.SpoolIn(t.TempDir())
+	a := newAttributor(fs, spool, out.send)
+	a.now = func() time.Time { return now }
+	ctx := context.Background()
+	spool.Append([]agent.Record{claudeRecord(agent.KindPrompt, now)})
+	a.drain(ctx, true)
+	fs.turns = nil
+	now = now.Add(agent.IdleClose + time.Minute)
+	a.drain(ctx, true)
+	ref := store.TurnRef{Provider: "claude", SessionID: "s1", TurnKey: "p1"}
+	if len(fs.closed) != 1 || fs.closed[0].Ref != ref {
+		t.Fatalf("closed %+v", fs.closed)
+	}
+	if !reflect.DeepEqual(fs.turns, []store.TurnRef{ref}) {
+		t.Fatalf("UI not sent the closed turn: asked %+v", fs.turns)
 	}
 }
