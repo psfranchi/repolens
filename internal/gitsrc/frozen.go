@@ -27,9 +27,13 @@ func frozenDiff(ctx context.Context, tmp string, a, b []byte) model.Diff {
 			return model.Diff{Unavailable: "diff failed: " + err.Error()}
 		}
 	}
-	call := gitCall{dir: dir, limit: maxDiffBytes, env: []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir)}}
+	// No global or system config either, and the options that config could
+	// change spelled out: the same two contents always give the same hunks.
+	call := gitCall{dir: dir, limit: maxDiffBytes, env: []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir),
+		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}}
 	out, truncated, err := runGit(ctx, call, "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv",
-		"--submodule=short", "--", "a", "b")
+		"--submodule=short", "--unified=3", "--diff-algorithm=myers", "--indent-heuristic", "--no-renames",
+		"--src-prefix=a/", "--dst-prefix=b/", "--", "a", "b")
 	if err != nil && exitCode(err) != 1 {
 		return model.Diff{Unavailable: "diff failed: " + err.Error()}
 	}

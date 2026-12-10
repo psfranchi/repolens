@@ -41,3 +41,20 @@ func TestSizeLabel(t *testing.T) {
 		}
 	}
 }
+
+// Frozen output depends only on the two contents: not on the user's global
+// or system git config either (diff.context, algorithm, prefixes).
+func TestFrozenDiffIgnoresAmbientConfig(t *testing.T) {
+	liveEnv(t)
+	a := []byte("1\n2\n3\n4\n5\n6\n7\n8\n")
+	b := []byte("1\n2\n3\nX\n5\n6\n7\n8\n")
+	want := hunkText(frozenDiff(context.Background(), "", a, b))
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(cfg, []byte("[diff]\n\tcontext = 0\n\talgorithm = patience\n\tnoprefix = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	if got := hunkText(frozenDiff(context.Background(), "", a, b)); got != want {
+		t.Fatalf("with diff.context=0 globally: %q, want %q", got, want)
+	}
+}
