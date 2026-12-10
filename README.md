@@ -41,7 +41,8 @@ agent workspaces and cloned repositories, and git can run programs named there:
   started from a git hook or an agent's shell;
 - per checkout: before every scan and every diff RepoLens lists the config git would apply at
   that moment (`git config --list --show-scope`; listing runs nothing) and blanks every
-  `filter.<name>.clean/smudge/process` and `diff.<name>.command/textconv` the checkout's own
+  `filter.<name>.clean/smudge/process`, `diff.<name>.command/textconv`,
+  `lfs.extension.<name>.clean/smudge` and `lfs.customtransfer.<name>.path` the checkout's own
   scopes define, for the calls that follow. Re-listing each time, rather than watching files,
   covers includes that become active on a branch switch, include targets created later and
   rewrites that keep a file's size and mtime; it costs one extra `git config` call (about 1 ms)
@@ -54,8 +55,13 @@ agent workspaces and cloned repositories, and git can run programs named there:
 A checkout whose helpers were neutralised shows `[helpers disabled]`: its status can differ from
 plain git (a file whose clean filter would hide a change shows as modified). Your global and system
 git config is trusted. The config is listed again before every scan and diff; a program added in
-the milliseconds between that listing and the git calls that follow is not covered, but whatever can write those
-files can already run commands as you.
+the milliseconds between that listing and the git calls that follow is not covered, but whatever
+can write those files can already run commands as you.
+
+Trusting your global config has a residual: a filter you configured globally (for example
+git-lfs's `filter.lfs.*`) still runs on a monitored checkout's content whenever that checkout's
+`.gitattributes` names it, as it would for plain git. Only drivers the checkout's own config
+defines are neutralised.
 
 ## Develop
 

@@ -35,6 +35,23 @@ func appendFile(t *testing.T, path, text string) {
 	}
 }
 
+// TestGuardBlanksLFSPrograms: git-lfs runs programs named by checkout
+// config (extensions, custom transfer agents); the guard blanks them.
+func TestGuardBlanksLFSPrograms(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "a\n"})
+	appendFile(t, filepath.Join(dir, ".git", "config"), "[lfs \"extension.Ext\"]\n\tclean = /bin/false\n\tsmudge = /bin/false\n"+
+		"[lfs \"customtransfer.Agent\"]\n\tpath = /bin/false\n[lfs]\n\turl = https://example.invalid\n")
+	g, err := readGuard(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "-c lfs.customtransfer.Agent.path= -c lfs.extension.Ext.clean= -c lfs.extension.Ext.smudge="
+	if got := strings.Join(g.args, " "); got != want || !g.disabled {
+		t.Fatalf("guard = %q (disabled %v), want %q", got, g.disabled, want)
+	}
+}
+
 // TestSubmoduleConfigNeverRuns: with the parent asking for full submodule
 // diffs, no diff side may run git inside a submodule whose own config names
 // an external diff program.

@@ -52,7 +52,7 @@ func readGuard(ctx context.Context, dir string) (*guard, error) {
 		return nil, errors.New("config over 4 MB")
 	}
 	g := &guard{}
-	filters, diffs := map[string]bool{}, map[string]bool{}
+	filters, diffs, lfs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	for i := 0; i+2 < len(fields); i += 3 {
 		scope, kv := fields[i], fields[i+2] // fields[i+1] is the origin
@@ -70,6 +70,8 @@ func readGuard(ctx context.Context, dir string) (*guard, error) {
 			filters[sub] = true
 		case section == "diff" && sub != "" && (name == "command" || name == "textconv"):
 			diffs[sub] = true
+		case isLFSProgram(section, sub, name):
+			lfs[key] = true
 		case key == "diff.external", key == "core.fsmonitor" && !isFalse(val):
 			g.disabled = true // overridden by --no-ext-diff and baseConfig
 		}
@@ -89,8 +91,30 @@ func readGuard(ctx context.Context, dir string) (*guard, error) {
 		// --no-textconv errors instead of running anything.
 		g.args = append(g.args, "-c", "diff."+n+".command=", "-c", "diff."+n+".textconv=")
 	}
-	g.disabled = g.disabled || len(filters)+len(diffs) > 0
+	for _, k := range sorted(lfs) {
+		if strings.ContainsAny(k, "=\n") {
+			return nil, fmt.Errorf("refusing key %q: it cannot be neutralised", k)
+		}
+		g.args = append(g.args, "-c", k+"=")
+	}
+	g.disabled = g.disabled || len(filters)+len(diffs)+len(lfs) > 0
 	return g, nil
+}
+
+// isLFSProgram reports whether a config key names a program git-lfs runs
+// (when a trusted, global lfs filter is invoked on the checkout's files):
+// lfs.extension.<name>.clean/smudge and lfs.customtransfer.<name>.path.
+func isLFSProgram(section, sub, name string) bool {
+	if section != "lfs" {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(sub, "extension."):
+		return name == "clean" || name == "smudge"
+	case strings.HasPrefix(sub, "customtransfer."):
+		return name == "path"
+	}
+	return false
 }
 
 func isFalse(v string) bool {
