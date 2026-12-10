@@ -3,7 +3,7 @@ RepoLens  Thu 14:20:00  scenario: agents                                  ? help
 HEAD 7a8b9c0 · ~/src/shop · filter: all                                         
       14:18:00  save    README.md v1                                  (observed)
 ▸     14:16:30  agent   claude · turn 1 · 1 tool · interrupted                  
-      tool     Bash ./scripts/gen-docs.sh · interrupted                         
+      └── tool     Bash ./scripts/gen-docs.sh · interrupted                     
       14:16:10  save    docs/notes.md v1                         (during claude)
       13:05:00  commit  7a8b9c0 chore: initial layout [pre]           (Lee Park)
                                                                                 
@@ -20,5 +20,5 @@ HEAD 7a8b9c0 · ~/src/shop · filter: all
                                                                                 
                                                                                 
                                                                                 
-FOLLOWING live · filter: all                                                    
-enter open  esc back  f pause  space expand  1 all in worktree  2 files  ? help 
+PAUSED · filter: all                                                            
+enter open  esc back  f follow  space expand  1 all in worktree  2 files  ? help

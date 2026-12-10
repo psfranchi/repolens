@@ -169,7 +169,7 @@ func TestFiltersAndExpand(t *testing.T) {
 	press(m, "4")
 	mustContain(t, m, "Edit bucket_test.go", "filter: agent")
 	press(m, "1", "j", "space")
-	mustContain(t, m, "saves 14:08:10 14:08:18 14:08:26 14:08:34 14:08:42 14:08:50")
+	mustContain(t, m, "├── saves    14:08:10 14:08:18 14:08:26 14:08:34 14:08:42 14:08:50")
 	press(m, "2", "2")
 	if m.filter != filterAll {
 		t.Errorf("pressing a filter twice = %s, want all", m.filter)

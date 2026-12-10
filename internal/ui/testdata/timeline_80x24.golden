@@ -3,9 +3,9 @@ RepoLens  Thu 14:20:00  scenario: journey                                 ? help
 HEAD 9f8e7d6 · ~/src/api-rate-limit · filter: all                               
       14:10:20  agent   Edit bucket_test.go: add table tests for Bucke… (claude)
 ▸     14:08:50  save×6  internal/ratelimit/bucket.go v1                 (manual)
-      file  internal/ratelimit/bucket.go                                        
-      saves 14:08:10 14:08:18 14:08:26 14:08:34 14:08:42 14:08:50               
-      version v1 of bucket.go                                                   
+      ├── file     internal/ratelimit/bucket.go                                 
+      ├── saves    14:08:10 14:08:18 14:08:26 14:08:34 14:08:42 14:08:50        
+      └── version  v1 of bucket.go                                              
       14:04:00  save    internal/http/middleware.go v1                  (manual)
       14:02:00  stage   internal/http/middleware.go v1                  (manual)
       13:30:00  commit  9f8e7d6 feat: add rate limit config          (Dana Ruiz)
@@ -20,5 +20,5 @@ HEAD 9f8e7d6 · ~/src/api-rate-limit · filter: all
                                                                                 
                                                                                 
                                                                                 
-FOLLOWING live · filter: all · script 0/2                                       
-enter open  esc back  f pause  space expand  1 all in worktree  2 files  ? help 
+PAUSED · filter: all · script 0/2                                               
+enter open  esc back  f follow  space expand  1 all in worktree  2 files  ? help

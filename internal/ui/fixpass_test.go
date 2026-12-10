@@ -28,7 +28,7 @@ func TestFollowingFilteredOutEventKeepsCursorAndCounts(t *testing.T) {
 func TestExpandedActivityRendersPartiallyInShortTimeline(t *testing.T) {
 	m := newJourney(t, 80, 9) // four timeline body rows
 	press(m, "j", "enter", "j", "space", "k")
-	mustContain(t, m, "▸     14:10:20  agent", "14:08:50  save×6", "file  internal/ratelimit/bucket.go")
+	mustContain(t, m, "▸     14:10:20  agent", "14:08:50  save×6", "├── file     internal/ratelimit/bucket.go")
 	press(m, "j")
 	mustContain(t, m, "▸     14:08:50  save×6")
 }
