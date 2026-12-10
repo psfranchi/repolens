@@ -54,13 +54,32 @@ func (c *capped) Write(p []byte) (int, error) {
 // config: baseConfig, then the checkout's guard arguments. It returns stdout
 // (at most limit bytes) and whether it was cut.
 func git(ctx context.Context, dir string, guard []string, limit int, args ...string) ([]byte, bool, error) {
+	return runGit(ctx, gitCall{dir: dir, guard: guard, limit: limit}, args...)
+}
+
+// gitCall is one git invocation: where, under which guard, how much output
+// to keep, what to feed on stdin and extra environment.
+type gitCall struct {
+	dir   string
+	guard []string
+	limit int
+	stdin []byte
+	env   []string
+}
+
+// runGit is git with a stdin and extra environment.
+func runGit(ctx context.Context, c gitCall, args ...string) ([]byte, bool, error) {
 	full := []string{"--no-pager", "--no-optional-locks"}
 	full = append(full, baseConfig...)
-	full = append(full, guard...)
-	full = append(append(full, "-C", dir), args...)
+	full = append(full, c.guard...)
+	full = append(append(full, "-C", c.dir), args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Env = append(gitEnv(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_PAGER=cat")
+	cmd.Env = append(append(gitEnv(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_PAGER=cat"), c.env...)
 	cmd.WaitDelay = 2 * time.Second
+	if c.stdin != nil {
+		cmd.Stdin = bytes.NewReader(c.stdin)
+	}
+	limit := c.limit
 	stdout := &capped{limit: limit}
 	stderr := &capped{limit: 64 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr

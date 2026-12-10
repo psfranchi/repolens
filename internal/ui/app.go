@@ -93,6 +93,7 @@ type Model struct {
 	source   string
 	interval time.Duration
 	inflight map[string]bool // lazy diffs being loaded, by diffKey
+	notice   string          // last notice from the source, shown in the status line
 }
 
 // New builds the root model.
@@ -165,6 +166,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = clockTick()
 	case model.Update:
 		m.applyLive(msg)
+	case model.Notice:
+		m.notice = msg.Text
 	case diffLoadedMsg:
 		m.diffLoaded(msg)
 	case tea.KeyPressMsg:
@@ -432,6 +435,9 @@ func (m *Model) renderStatus() string {
 	}
 	if m.live {
 		parts = append(parts, fmt.Sprintf("poll %s · last %s", m.interval, m.slowestRefresh().Round(time.Millisecond)))
+	}
+	if m.notice != "" {
+		parts = append(parts, styleWarn.Render(m.notice))
 	}
 	return strings.Join(parts, " · ")
 }

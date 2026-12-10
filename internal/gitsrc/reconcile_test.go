@@ -56,7 +56,7 @@ func (p poll) snapshot() (Snapshot, map[string]Fingerprint) {
 }
 
 func newTestTracker() *tracker {
-	return newTracker(model.Worktree{ID: "p@/w", Project: "p", Path: "/w"})
+	return newTracker(model.Worktree{ID: "p@/w", Project: "p", Path: "/w"}, Resume{First: true})
 }
 
 func run(t *testing.T, tr *tracker, polls ...poll) model.Update {

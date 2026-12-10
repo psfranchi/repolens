@@ -57,8 +57,8 @@ func (h *HeadInfo) committedIn(path string) (string, bool) {
 
 // tracker is the per-checkout memory between polls: the last snapshot, the
 // fingerprint and version count of every dirty path. It is owned by one
-// worktree loop and needs no locking. It stays in gitsrc until M3 persists
-// versions.
+// worktree loop and needs no locking. A Journal persists it (rec) and
+// rehydrates it after a restart (newTracker with a Resume).
 type tracker struct {
 	ident   model.Worktree // identity, plus the branch the worktree list saw
 	started bool
@@ -69,38 +69,131 @@ type tracker struct {
 	acts    int
 	sent    model.Worktree // last header reported, for change detection
 	hasSent bool
+
+	// Restart: the first poll reports what changed while RepoLens was not
+	// running, after a gap from lastSeen.
+	resuming     bool
+	lastSeen     time.Time
+	dirtyAtStart []string
+
+	curFP   map[string]Fingerprint // fingerprints of the poll being reconciled
+	pending []model.Activity       // gaps to report with the next update
+	rec     pollRecord             // what the last reconcile observed, to persist
 }
 
-func newTracker(ident model.Worktree) *tracker {
-	return &tracker{
-		ident: model.Worktree{ID: ident.ID, Project: ident.Project, Path: ident.Path, Linked: ident.Linked,
+// pollRecord is what one poll adds to history.
+type pollRecord struct {
+	head     bool // HEAD or branch changed (or first poll): record it
+	versions []VersionRecord
+	obs      []Observation
+	commits  []CommitRecord
+	paths    []string // dirty paths with a new fingerprint
+	gone     []string // paths that left the status
+}
+
+func (r pollRecord) empty() bool {
+	return !r.head && len(r.versions)+len(r.obs)+len(r.commits)+len(r.paths)+len(r.gone) == 0
+}
+
+// Offline gaps: a heartbeat is recorded every heartbeatEvery; a stretch
+// without one longer than offlineAfter is a gap.
+const (
+	heartbeatEvery = 30 * time.Second
+	offlineAfter   = 2 * heartbeatEvery
+	suspendAfter   = 2 * time.Minute
+)
+
+// Labels of versions and activities first seen after a restart.
+const (
+	resumedFrom   = "changed while RepoLens was not running"
+	startupFrom   = "At startup (dirty)"
+	notRunning    = "RepoLens was not running"
+	wasSuspended  = "RepoLens was suspended"
+	beforeMonitor = "before monitoring: "
+)
+
+func newTracker(ident model.Worktree, r Resume) *tracker {
+	t := &tracker{
+		ident: model.Worktree{ID: r.ID, Project: ident.Project, Path: ident.Path, Linked: ident.Linked,
 			Branch: ident.Branch, Head: ident.Head, Detached: ident.Detached, Unborn: ident.Unborn},
 		fp:     map[string]Fingerprint{},
 		seq:    map[string]int{},
 		latest: map[string]model.FileVersion{},
 	}
+	if t.ident.ID == "" {
+		t.ident.ID = ident.ID
+	}
+	if r.First {
+		return t
+	}
+	t.started, t.resuming = true, true
+	t.acts, t.lastSeen, t.dirtyAtStart = r.Acts, r.LastSeen, r.DirtyAtStart
+	t.snap = Snapshot{OID: r.Head.OID, Branch: r.Head.Branch, Detached: r.Head.Detached, Unborn: r.Head.Unborn,
+		IndexOID: map[string]string{}, HeadOID: map[string]string{}}
+	for _, p := range r.Paths {
+		t.snap.Files = append(t.snap.Files, p.FileStatus)
+		if p.AlsoUntracked {
+			t.snap.Files = append(t.snap.Files, model.FileStatus{Path: p.Path, X: '?', Y: '?', Untracked: true})
+		}
+		t.fp[p.Path] = p.fingerprint()
+	}
+	for k, v := range r.Seq {
+		t.seq[k] = v
+	}
+	for k, v := range r.Latest {
+		t.latest[k] = v
+	}
+	return t
+}
+
+// fingerprint is the recorded fingerprint of the path. An identity that
+// was not persisted is replaced by the file's metadata: unchanged metadata
+// keeps the version (see workIDs).
+func (p PathState) fingerprint() Fingerprint {
+	work := p.Work
+	if work == "" {
+		work = statID(p.Stat)
+	}
+	return Fingerprint{X: p.X, Y: p.Y, AlsoUntracked: p.AlsoUntracked, OrigPath: p.OrigPath,
+		HeadOID: p.HeadOID, IndexOID: p.IndexOID, Work: work}
 }
 
 // reconcile folds one successful poll into the tracker and returns the
 // resulting update. It does no IO: fp holds the fingerprint of every path in
 // cur (see fingerprint), head is set when HEAD moved to a commit.
-func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadInfo, now time.Time) model.Update {
-	u := model.Update{Worktree: t.header(cur, now)}
+func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadInfo, now time.Time) (u model.Update) {
+	u = model.Update{Worktree: t.header(cur, now)}
+	t.rec, t.curFP = pollRecord{}, fp
+	defer t.flushPending(&u) // u is the named result: queued gaps go out with it
 	if !t.started {
 		t.started = true
+		t.rec.head = true
 		t.startup(&u, cur, now)
 		t.snap, t.fp = cur, fp
 		return u
+	}
+	resuming := t.resuming
+	if resuming {
+		t.resuming = false
+		u.Worktree.DirtyAtStart = t.dirtyAtStart
+		if !t.lastSeen.IsZero() && now.Sub(t.lastSeen) > offlineAfter {
+			t.gap(notRunning, t.lastSeen, now)
+		}
 	}
 	prev := t.snap
 	headMoved := cur.OID != prev.OID || cur.Unborn != prev.Unborn
 	var commit *model.Commit
 	if headMoved || branchChanged(prev, cur) {
+		t.rec.head = true
 		commit = t.headEvent(&u, prev, cur, head, now)
 	}
 
 	inCur := map[string]bool{}
 	var saved, staged []model.FileVersion
+	from := ""
+	if resuming {
+		from = resumedFrom
+	}
 	for _, e := range cur.entries() {
 		inCur[e.Path] = true
 		old, had := t.fp[e.Path]
@@ -108,24 +201,37 @@ func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadIn
 		if had && old == nfp {
 			continue
 		}
-		v := t.version(e, cur, now, "")
+		t.rec.paths = append(t.rec.paths, e.Path)
+		v := t.version(e, cur, now, from)
 		switch {
 		case had && old.Work == nfp.Work && headMoved:
 			// Explained by the HEAD move (e.g. the staged half was committed).
 			u.Events = append(u.Events, model.Event{Version: &v})
-		case had && old.Work == nfp.Work:
+		case had && old.Work == nfp.Work && !resuming:
 			staged = append(staged, v) // working file untouched: index change
 		default:
 			saved = append(saved, v)
 		}
 	}
-	t.activity(&u, model.ActivitySave, saved, "", now)
-	t.activity(&u, model.ActivityStage, staged, "", now)
+	if resuming {
+		summary := ""
+		if len(saved) > 0 {
+			summary = fmt.Sprintf("%d %s %s", len(saved), pluralFile(len(saved)), resumedFrom)
+		}
+		t.activity(&u, model.ActivitySave, KindResume, saved, summary, now)
+	} else {
+		t.activity(&u, model.ActivitySave, KindSave, saved, "", now)
+		t.activity(&u, model.ActivityStage, KindStage, staged, "", now)
+	}
 
 	for _, f := range prev.Files {
 		if inCur[f.Path] {
 			continue
 		}
+		if contains(t.rec.gone, f.Path) {
+			continue // a staged deletion kept as untracked lists the path twice
+		}
+		t.rec.gone = append(t.rec.gone, f.Path)
 		v, ok := t.latest[f.Path]
 		if !ok {
 			continue
@@ -136,11 +242,36 @@ func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadIn
 				v.State, v.CommitSHA = model.Committed, short(sha)
 			}
 		}
-		t.latest[f.Path] = v
+		delete(t.latest, f.Path)
+		t.rec.versions = append(t.rec.versions, VersionRecord{Version: v})
 		u.Events = append(u.Events, model.Event{Version: &v})
 	}
 	t.snap, t.fp = cur, fp
 	return u
+}
+
+// gap queues a gap activity for the next update.
+func (t *tracker) gap(what string, from, to time.Time) {
+	t.pending = append(t.pending, model.Activity{ID: t.nextID(), Worktree: t.ident.ID, Type: model.ActivityGap,
+		Source: model.SourceUnknown, Start: from, End: to, Summary: what + " " + span(from, to)})
+}
+
+// flushPending adds queued gaps to the update and the record.
+func (t *tracker) flushPending(u *model.Update) {
+	for _, a := range t.pending {
+		u.Events = append(u.Events, model.Event{Activity: a})
+		t.rec.obs = append(t.rec.obs, Observation{Activity: a, Kind: KindGap})
+	}
+	t.pending = nil
+}
+
+// span formats a time range: "14:02–15:40", with dates when it spans days.
+func span(from, to time.Time) string {
+	from, to = from.Local(), to.Local()
+	if from.YearDay() == to.YearDay() && from.Year() == to.Year() {
+		return from.Format("15:04") + "–" + to.Format("15:04")
+	}
+	return from.Format("Jan 02 15:04") + " – " + to.Format("Jan 02 15:04")
 }
 
 // startup reports every path dirty at the first poll as version 1, grouped in
@@ -148,11 +279,12 @@ func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadIn
 func (t *tracker) startup(u *model.Update, cur Snapshot, now time.Time) {
 	var vs []model.FileVersion
 	for _, e := range cur.entries() {
-		vs = append(vs, t.version(e, cur, now, "At startup (dirty)"))
+		t.rec.paths = append(t.rec.paths, e.Path)
+		vs = append(vs, t.version(e, cur, now, startupFrom))
 		u.Worktree.DirtyAtStart = append(u.Worktree.DirtyAtStart, e.Path)
 	}
 	summary := fmt.Sprintf("%d %s dirty at startup", len(vs), pluralFile(len(vs)))
-	t.activity(u, model.ActivitySave, vs, summary, now)
+	t.activity(u, model.ActivitySave, KindStartup, vs, summary, now)
 }
 
 // headEvent records why HEAD moved or changed branch: a new commit
@@ -174,6 +306,9 @@ func (t *tracker) headEvent(u *model.Update, prev, cur Snapshot, head *HeadInfo,
 		}
 		a.ID = t.nextID()
 		u.Events = append(u.Events, model.Event{Commit: &c, Activity: a})
+		t.rec.obs = append(t.rec.obs, Observation{Activity: a, Kind: KindCommit})
+		t.rec.commits = append(t.rec.commits, CommitRecord{OID: head.OID, Subject: head.Subject, Author: head.Author,
+			Time: head.Time, Parents: head.Parents, Files: head.Files, Activity: a.ID})
 		return &c
 	case cur.Detached:
 		a.Summary = "detached HEAD at " + short(cur.OID)
@@ -184,6 +319,7 @@ func (t *tracker) headEvent(u *model.Update, prev, cur Snapshot, head *HeadInfo,
 	}
 	a.ID = t.nextID()
 	u.Events = append(u.Events, model.Event{Activity: a})
+	t.rec.obs = append(t.rec.obs, Observation{Activity: a, Kind: KindHead})
 	return nil
 }
 
@@ -231,12 +367,16 @@ func (t *tracker) version(f entry, cur Snapshot, now time.Time, from string) mod
 		v.From = from
 	}
 	t.latest[f.Path] = v
+	fp := t.curFP[f.Path]
+	t.rec.versions = append(t.rec.versions, VersionRecord{Version: v, New: true, AtStartup: from == startupFrom,
+		Resumed: from == resumedFrom, X: f.X, Y: f.Y, Untracked: f.Untracked || f.alsoUntracked,
+		HeadOID: fp.HeadOID, IndexOID: fp.IndexOID})
 	return v
 }
 
 // activity appends one activity covering the versions, each carried by its
 // own event (only the last carries the activity).
-func (t *tracker) activity(u *model.Update, typ model.ActivityType, vs []model.FileVersion, summary string, now time.Time) {
+func (t *tracker) activity(u *model.Update, typ model.ActivityType, kind string, vs []model.FileVersion, summary string, now time.Time) {
 	if len(vs) == 0 {
 		return
 	}
@@ -253,6 +393,7 @@ func (t *tracker) activity(u *model.Update, typ model.ActivityType, vs []model.F
 		}
 		u.Events = append(u.Events, e)
 	}
+	t.rec.obs = append(t.rec.obs, Observation{Activity: a, Kind: kind})
 }
 
 func (t *tracker) nextID() string {
@@ -281,7 +422,10 @@ func (t *tracker) fail(msg string, now time.Time) model.Update {
 	}
 	w.DirtyAtStart = nil
 	w.Err, w.Stale, w.RefreshedAt = msg, true, now
-	return model.Update{Worktree: w}
+	u := model.Update{Worktree: w}
+	t.rec = pollRecord{}
+	t.flushPending(&u)
+	return u
 }
 
 // worthSending reports whether an update carries events or a header change

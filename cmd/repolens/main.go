@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -19,6 +20,7 @@ import (
 	"github.com/psfranchi/repolens/internal/gitsrc"
 	"github.com/psfranchi/repolens/internal/model"
 	"github.com/psfranchi/repolens/internal/scenario"
+	"github.com/psfranchi/repolens/internal/snapshot"
 	"github.com/psfranchi/repolens/internal/store"
 	"github.com/psfranchi/repolens/internal/ui"
 )
@@ -47,7 +49,8 @@ type fixtureRun struct {
 type liveRun struct {
 	Repos    []gitsrc.Repo
 	Interval time.Duration
-	Store    *store.Store // history (recording starts in M3 phase 4)
+	Store    *store.Store // history
+	Config   snapshot.Config
 }
 
 // cli carries run's environment; tests replace fixture and live so no
@@ -246,7 +249,7 @@ func (c cli) watch(dbPath string, paths []string, interval time.Duration, record
 		return c.fail(err)
 	}
 	defer s.Close()
-	c.maintain(ctx, s, cfg) // hourly runs come with recording (M3 phase 4)
+	c.maintain(ctx, s, cfg) // again hourly while monitoring (runLive)
 	if record {
 		for _, r := range repos {
 			if _, err := s.UpsertRepo(ctx, r.CommonDir, r.Name, checkouts[r.CommonDir][0], false); err != nil {
@@ -254,7 +257,7 @@ func (c cli) watch(dbPath string, paths []string, interval time.Duration, record
 			}
 		}
 	}
-	if err := c.live(liveRun{Repos: repos, Interval: interval, Store: s}); err != nil {
+	if err := c.live(liveRun{Repos: repos, Interval: interval, Store: s, Config: cfg}); err != nil {
 		fmt.Fprintln(c.stderr, "repolens:", err)
 		return 1
 	}
@@ -271,12 +274,25 @@ func runFixture(r fixtureRun) error {
 	return err
 }
 
+// version is recorded with each monitor run.
+const version = "m3"
+
+// maintainEvery is how often a live session applies retention and the
+// snapshot budget.
+const maintainEvery = time.Hour
+
 func runLive(r liveRun) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var p *tea.Program
-	// Send returns once the program has exited, which happens before Close.
-	c := gitsrc.New(r.Repos, r.Interval, func(_ context.Context, msg any) { p.Send(msg) })
+	out := &outbox{}
+	j, err := r.Store.StartJournal(ctx, store.JournalOptions{PID: os.Getpid(), Version: version,
+		BudgetBytes: r.Config.Snapshots.BudgetBytes, Notify: func(t string) { out.send(model.Notice{Text: t}) }})
+	if err != nil {
+		return err
+	}
+	defer j.Close(context.Background())
+	c := gitsrc.NewWith(r.Repos, r.Interval, func(_ context.Context, msg any) { out.send(msg) },
+		gitsrc.Options{Journal: j, Snapshots: r.Config})
 	updates, err := c.Initial(ctx)
 	if err != nil {
 		return err
@@ -290,10 +306,72 @@ func runLive(r liveRun) error {
 		source += "s"
 	}
 	m := ui.New(ui.Config{State: st, Now: time.Now(), Live: true, LoadDiff: c.LoadDiff, Source: source, Interval: r.Interval})
-	p = tea.NewProgram(m)
+	p := tea.NewProgram(m)
+	out.attach(p)
 	c.Start(ctx)
+	go maintainLoop(ctx, r.Store, r.Config, out)
 	_, err = p.Run()
 	cancel() // Send no longer blocks once the program is done; stop polling first
 	c.Close()
 	return err
+}
+
+// maintainLoop applies retention and the snapshot budget every
+// maintainEvery until ctx ends; problems become notices.
+func maintainLoop(ctx context.Context, s *store.Store, cfg snapshot.Config, out *outbox) {
+	tick := time.NewTicker(maintainEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if _, err := s.Retention(ctx, s.Now(), cfg.RetentionDays); err != nil && ctx.Err() == nil {
+			out.send(model.Notice{Text: "retention: " + err.Error()})
+		}
+		res, err := s.EnforceBudget(ctx, cfg.Snapshots.BudgetBytes)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			out.send(model.Notice{Text: "snapshot budget: " + err.Error()})
+		case err == nil && res.LatestEvicted:
+			out.send(model.Notice{Text: "snapshot budget reached: some latest versions lost their stored content"})
+		}
+	}
+}
+
+// outbox delivers messages to the program once it exists; earlier ones
+// wait for it.
+type outbox struct {
+	mu      sync.Mutex
+	p       *tea.Program
+	pending []any
+}
+
+func (o *outbox) attach(p *tea.Program) {
+	o.mu.Lock()
+	o.p = p
+	pending := o.pending
+	o.pending = nil
+	o.mu.Unlock()
+	if len(pending) > 0 {
+		go func() {
+			for _, m := range pending {
+				p.Send(m)
+			}
+		}()
+	}
+}
+
+// send delivers msg; it returns once the program took it or has exited.
+func (o *outbox) send(msg any) {
+	o.mu.Lock()
+	p := o.p
+	if p == nil {
+		o.pending = append(o.pending, msg)
+	}
+	o.mu.Unlock()
+	if p != nil {
+		p.Send(msg)
+	}
 }

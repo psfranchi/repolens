@@ -1,0 +1,340 @@
+package store
+
+import (
+	"context"
+	"os"
+	oexec "os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/psfranchi/repolens/internal/gitsrc"
+	"github.com/psfranchi/repolens/internal/model"
+	"github.com/psfranchi/repolens/internal/snapshot"
+)
+
+// Gate integration tests: a real repository, a real store, a collector
+// polled by hand and a fake clock, across restarts.
+
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+func gitEnvT(t *testing.T) {
+	t.Helper()
+	if _, err := oexec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	for k, v := range map[string]string{
+		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+		"GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
+	} {
+		t.Setenv(k, v)
+	}
+}
+
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := oexec.Command("git", append([]string{"-c", "init.defaultBranch=main", "-C", dir}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+func writeFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newRepo creates a repository with files committed.
+func newRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	gitEnvT(t)
+	dir := filepath.Join(t.TempDir(), "repo")
+	gitIn(t, filepath.Dir(dir), "init", "-q", dir)
+	for name, content := range files {
+		writeFile(t, dir, name, content)
+	}
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-qm", "init")
+	return dir
+}
+
+// gate is one monitor session after another on the same repository and
+// database.
+type gate struct {
+	t     *testing.T
+	dir   string
+	db    string
+	clk   *fakeClock
+	cfg   snapshot.Config
+	s     *Store
+	j     *Journal
+	c     *gitsrc.Collector
+	st    *model.State
+	id    string
+	notes []string
+}
+
+func newGate(t *testing.T, dir string) *gate {
+	return &gate{t: t, dir: dir, db: filepath.Join(t.TempDir(), "data", "repolens.db"),
+		clk: &fakeClock{t: time.Date(2026, 12, 10, 14, 0, 0, 0, time.Local)}, cfg: snapshot.Defaults()}
+}
+
+// start opens the database and runs a collector's first poll.
+func (g *gate) start() []model.Update {
+	g.t.Helper()
+	ctx := context.Background()
+	var err error
+	if g.s, err = Open(g.db, Options{Clock: g.clk.now}); err != nil {
+		g.t.Fatal(err)
+	}
+	if g.j, err = g.s.StartJournal(ctx, JournalOptions{PID: 1, Version: "test", BudgetBytes: g.cfg.Snapshots.BudgetBytes,
+		Notify: func(s string) { g.notes = append(g.notes, s) }}); err != nil {
+		g.t.Fatal(err)
+	}
+	repos, err := gitsrc.Discover(ctx, []string{g.dir})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.c = gitsrc.NewWith(repos, time.Second, func(_ context.Context, m any) {
+		if n, ok := m.(model.Notice); ok {
+			g.notes = append(g.notes, n.Text)
+		}
+	}, gitsrc.Options{Journal: g.j, Clock: g.clk.now, Snapshots: g.cfg})
+	g.st = model.NewState()
+	ups, err := g.c.Initial(ctx)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	for _, u := range ups {
+		g.st.ApplyUpdate(u)
+	}
+	g.id = ups[0].Worktree.ID
+	g.t.Cleanup(g.stop)
+	return ups
+}
+
+// poll polls again and applies the update.
+func (g *gate) poll() model.Update {
+	g.t.Helper()
+	u := g.c.PollNow(context.Background())[0]
+	if u.Worktree.Err != "" {
+		g.t.Fatal(u.Worktree.Err)
+	}
+	g.st.ApplyUpdate(u)
+	return u
+}
+
+// stop ends the session cleanly.
+func (g *gate) stop() {
+	if g.s == nil {
+		return
+	}
+	g.c.Close()
+	g.j.Close(context.Background())
+	g.s.Close()
+	g.s = nil
+}
+
+func (g *gate) count(query string, args ...any) int64 {
+	g.t.Helper()
+	var n int64
+	if err := g.s.r.QueryRow(query, args...).Scan(&n); err != nil {
+		g.t.Fatal(err)
+	}
+	return n
+}
+
+func (g *gate) latest(path string) model.FileVersion {
+	v, _ := g.st.LatestVersion(g.id, path)
+	return v
+}
+
+func TestGateRestartResumesAndRecordsGap(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "one\n", "b.txt": "b\n"})
+	writeFile(t, dir, "a.txt", "two\n")
+	writeFile(t, dir, "b.txt", "b2\n")
+	g := newGate(t, dir)
+	g.start()
+	if v := g.latest("a.txt"); v.Seq != 1 || v.Snapshot != gitsrc.SnapStored {
+		t.Fatalf("startup a.txt = %+v", v)
+	}
+	stopped := g.clk.now()
+	g.stop()
+
+	writeFile(t, dir, "a.txt", "three\n") // changed while not running; b.txt unchanged
+	g.clk.advance(2 * time.Hour)
+	ups := g.start()
+	var gap, resumed model.Activity
+	for _, e := range ups[0].Events {
+		switch {
+		case e.Activity.Type == model.ActivityGap:
+			gap = e.Activity
+		case e.Activity.ID != "":
+			resumed = e.Activity
+		}
+	}
+	if !gap.Start.Equal(stopped) || !gap.End.Equal(g.clk.now()) || gap.Summary != "RepoLens was not running 14:00–16:00" {
+		t.Fatalf("gap = %+v", gap)
+	}
+	if resumed.Summary != "1 file changed while RepoLens was not running" || len(resumed.VersionIDs) != 1 {
+		t.Fatalf("resume activity = %+v", resumed)
+	}
+	if v := g.latest("a.txt"); v.Seq != 2 || v.From != "changed while RepoLens was not running" {
+		t.Fatalf("a.txt = %+v", v)
+	}
+	if _, ok := g.st.LatestVersion(g.id, "b.txt"); ok {
+		t.Fatal("unchanged b.txt got a new version")
+	}
+	if !equalStrings(ups[0].Worktree.DirtyAtStart, []string{"a.txt", "b.txt"}) {
+		t.Fatalf("DirtyAtStart = %v", ups[0].Worktree.DirtyAtStart)
+	}
+	if n := g.count(`SELECT count(*) FROM file_versions`); n != 3 {
+		t.Fatalf("%d versions stored, want 3", n)
+	}
+	if n := g.count(`SELECT count(*) FROM observations WHERE kind = 'gap'`); n != 1 {
+		t.Fatalf("%d gaps stored", n)
+	}
+	if n := g.count(`SELECT count(*) FROM file_versions WHERE resumed = 1 AND path = 'a.txt' AND seq = 2`); n != 1 {
+		t.Fatal("resumed flag not stored")
+	}
+
+	// Cleaned while not running: resolved, and the next edit continues the
+	// sequence.
+	g.stop()
+	gitIn(t, dir, "checkout", "--", "a.txt")
+	g.start()
+	if v := g.latest("a.txt"); v.Seq != 2 || v.State != model.Resolved {
+		t.Fatalf("cleaned a.txt = %+v", v)
+	}
+	writeFile(t, dir, "a.txt", "four\n")
+	g.poll()
+	if v := g.latest("a.txt"); v.Seq != 3 {
+		t.Fatalf("seq after resolve = %+v", v)
+	}
+}
+
+func equalStrings(a, b []string) bool { return strings.Join(a, "\x00") == strings.Join(b, "\x00") }
+
+func TestGateSuspendGapAndIdle(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "one\n"})
+	g := newGate(t, dir)
+	g.start()
+	counts := func() string {
+		var parts []string
+		for _, q := range []string{`SELECT count(*) FROM observations`, `SELECT count(*) FROM file_versions`,
+			`SELECT coalesce(max(updated_at), 0) FROM tracker_state`, `SELECT coalesce(max(last_seen), 0) FROM coverage`,
+			`SELECT count(*) FROM blobs`} {
+			parts = append(parts, time.Unix(0, g.count(q)).String())
+		}
+		return strings.Join(parts, "|")
+	}
+	before := counts()
+	g.clk.advance(time.Second)
+	g.poll()
+	g.clk.advance(time.Second)
+	g.poll()
+	if after := counts(); after != before {
+		t.Fatalf("idle polls wrote: %s → %s", before, after)
+	}
+	from := g.clk.now()
+	g.clk.advance(3 * time.Hour)
+	u := g.poll()
+	if len(u.Events) != 1 || u.Events[0].Activity.Type != model.ActivityGap {
+		t.Fatalf("events after suspend = %+v", u.Events)
+	}
+	if a := u.Events[0].Activity; !a.Start.Equal(from) || !a.End.Equal(g.clk.now()) || a.Summary != "RepoLens was suspended 14:00–17:00" {
+		t.Fatalf("suspend gap = %+v", a)
+	}
+	if n := g.count(`SELECT count(*) FROM observations WHERE kind = 'gap'`); n != 1 {
+		t.Fatalf("%d gaps stored", n)
+	}
+}
+
+func TestGateCapturePolicy(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "one\n", ".env": "A=1\n", "bin.dat": "x\n", "big.txt": "x\n"})
+	writeFile(t, dir, "a.txt", "two\n")
+	writeFile(t, dir, ".env", "SECRET=hunter2\n")
+	writeFile(t, dir, "bin.dat", "a\x00b")
+	writeFile(t, dir, "big.txt", strings.Repeat("x", 2000))
+	g := newGate(t, dir)
+	g.cfg.Snapshots.MaxFileBytes = 1000
+	g.start()
+	want := map[string]string{"a.txt": "stored", ".env": "excluded", "bin.dat": "binary", "big.txt": "too_large"}
+	for path, snap := range want {
+		if v := g.latest(path); v.Snapshot != snap {
+			t.Errorf("%s snapshot = %q, want %q", path, v.Snapshot, snap)
+		}
+	}
+	h := HashBytes([]byte("two\n"))
+	if n := g.count(`SELECT count(*) FROM file_versions WHERE path = 'a.txt' AND work_hash = ? AND index_hash = ?`,
+		h, HashBytes([]byte("one\n"))); n != 1 {
+		t.Fatal("a.txt working and index content not stored")
+	}
+	// Each side is classified on its own: the index side of bin.dat and
+	// big.txt is short text.
+	if n := g.count(`SELECT count(*) FROM file_versions WHERE path <> 'a.txt' AND work_hash IS NOT NULL`); n != 0 {
+		t.Fatal("working content stored for an excluded, binary or oversized path")
+	}
+	if n := g.count(`SELECT count(*) FROM file_versions WHERE path = '.env' AND index_hash IS NOT NULL`); n != 0 {
+		t.Fatal("index content stored for an excluded path")
+	}
+	if n := g.count(`SELECT count(*) FROM tracker_paths WHERE path = '.env' AND content_hash IS NULL AND stat <> ''`); n != 1 {
+		t.Fatal(".env content hash persisted")
+	}
+	if n := g.count(`SELECT count(*) FROM blobs WHERE instr(data, 'hunter2') > 0`); n != 0 {
+		t.Fatal("secret stored")
+	}
+	// The excluded file survives a restart unchanged: no new version.
+	g.stop()
+	g.start()
+	if v := g.latest(".env"); v.Seq != 0 {
+		t.Fatalf(".env after restart = %+v", v)
+	}
+	if n := g.count(`SELECT count(*) FROM file_versions WHERE path = '.env'`); n != 1 {
+		t.Fatalf("%d .env versions after restart", n)
+	}
+}
+
+func TestRecordIsAtomic(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "one\n"})
+	g := newGate(t, dir)
+	g.start()
+	before := g.count(`SELECT count(*) FROM blobs`)
+	v := model.FileVersion{ID: model.VersionID(g.id, "x", 1), Worktree: g.id, Path: "x", Seq: 1}
+	err := g.j.Record(context.Background(), gitsrc.Batch{Worktree: g.id, At: g.clk.now(),
+		Versions:     []gitsrc.VersionRecord{{Version: v, New: true, Work: []byte("unique-content")}},
+		Observations: []gitsrc.Observation{{Activity: model.Activity{ID: "bad"}, Kind: "nonsense"}}})
+	if err == nil {
+		t.Fatal("bad observation kind accepted")
+	}
+	if n := g.count(`SELECT count(*) FROM file_versions`); n != 0 {
+		t.Fatalf("%d versions left by a failed batch", n)
+	}
+	if n := g.count(`SELECT count(*) FROM blobs`); n != before {
+		t.Fatal("blob left by a failed batch")
+	}
+}

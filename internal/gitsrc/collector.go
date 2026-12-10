@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/psfranchi/repolens/internal/model"
+	"github.com/psfranchi/repolens/internal/snapshot"
 )
 
 // Timeouts and cadence of the collector.
@@ -30,15 +31,29 @@ type Collector struct {
 	repos    []Repo
 	interval time.Duration
 	send     func(context.Context, any)
+	opt      Options
+	journal  Journal
+	policy   snapshot.Policy
 
 	mu      sync.Mutex
 	live    map[string]liveCheckout // worktree ID → where and how to run git
-	regs    map[string]int          // WorktreeID → registrations seen
 	vers    map[verKey]verRec       // latest version of every path seen dirty
 	initial map[string][]*checkout  // repo name → checkouts scanned by Initial
+	started bool                    // Start was called: notices go out directly
+	notices []model.Notice          // raised before Start
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+}
+
+// Options configure what a collector records.
+type Options struct {
+	// Journal persists observations; nil records nothing.
+	Journal Journal
+	// Clock returns the current time; nil means time.Now.
+	Clock func() time.Time
+	// Snapshots decides which content is stored; zero means the defaults.
+	Snapshots snapshot.Config
 }
 
 type verKey struct{ worktree, path string }
@@ -53,11 +68,17 @@ type verRec struct {
 
 // checkout is one polled worktree.
 type checkout struct {
-	key   string // WorktreeID of its path; the tracker's ID adds the registration
-	tr    *tracker
-	path  string
-	work  workCache
-	polls int
+	key       string // WorktreeID of its path; the tracker's ID adds the generation
+	tr        *tracker
+	path      string
+	repo      Repo
+	work      workCache
+	polls     int
+	record    bool      // enrolled: polls are written to the journal
+	first     bool      // first enrollment: list recent commits at the first poll
+	lastPoll  time.Time // start of the last poll, for suspend detection
+	lastBeat  time.Time // last heartbeat recorded
+	writeFail bool      // the last write failed (one notice per failure streak)
 }
 
 // liveCheckout is what LoadDiff needs to run git in a checkout. It holds no
@@ -71,10 +92,41 @@ type liveCheckout struct {
 // tea.Program.Send, once the consumer is gone): removal and Close wait for
 // it.
 func New(repos []Repo, interval time.Duration, send func(context.Context, any)) *Collector {
-	return &Collector{
-		repos: repos, interval: interval, send: send,
-		live: map[string]liveCheckout{}, regs: map[string]int{}, vers: map[verKey]verRec{}, initial: map[string][]*checkout{},
+	return NewWith(repos, interval, send, Options{})
+}
+
+// NewWith is New with options: a journal recording history, a clock.
+func NewWith(repos []Repo, interval time.Duration, send func(context.Context, any), opt Options) *Collector {
+	c := &Collector{
+		repos: repos, interval: interval, send: send, opt: opt, journal: opt.Journal,
+		live: map[string]liveCheckout{}, vers: map[verKey]verRec{}, initial: map[string][]*checkout{},
 	}
+	if c.journal == nil {
+		c.journal = &nopJournal{}
+	}
+	if c.opt.Clock == nil {
+		c.opt.Clock = time.Now
+	}
+	if c.opt.Snapshots.Snapshots.MaxFileBytes == 0 && c.opt.Snapshots.Snapshots.Exclude == nil {
+		c.opt.Snapshots = snapshot.Defaults()
+	}
+	c.policy = c.opt.Snapshots.Policy()
+	return c
+}
+
+func (c *Collector) now() time.Time { return c.opt.Clock() }
+
+// notify shows a notice in the UI: directly once polling runs, otherwise
+// when Start is called.
+func (c *Collector) notify(ctx context.Context, text string) {
+	c.mu.Lock()
+	if !c.started {
+		c.notices = append(c.notices, model.Notice{Text: text})
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	c.send(ctx, model.Notice{Text: text})
 }
 
 // Initial lists every repository's worktrees and polls each once,
@@ -87,7 +139,7 @@ func (c *Collector) Initial(ctx context.Context) ([]model.Update, error) {
 			return nil, fmt.Errorf("%s: %v", r.Name, err)
 		}
 		for _, w := range wts {
-			co := c.add(w)
+			co := c.add(ctx, r, w)
 			u := c.poll(ctx, co)
 			co.tr.worthSending(u)
 			out = append(out, u)
@@ -97,9 +149,36 @@ func (c *Collector) Initial(ctx context.Context) ([]model.Update, error) {
 	return out, nil
 }
 
+// PollNow polls every checkout Initial found once more, synchronously,
+// and returns their updates. It is for tests and one-shot use, before
+// Start.
+func (c *Collector) PollNow(ctx context.Context) []model.Update {
+	var out []model.Update
+	for _, r := range c.repos {
+		for _, co := range c.initial[r.Name] {
+			out = append(out, c.poll(ctx, co))
+		}
+	}
+	return out
+}
+
 // Start polls in the background until ctx is cancelled or Close is called.
 func (c *Collector) Start(ctx context.Context) {
 	ctx, c.cancel = context.WithCancel(ctx)
+	c.mu.Lock()
+	c.started = true
+	notices := c.notices
+	c.notices = nil
+	c.mu.Unlock()
+	if len(notices) > 0 {
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			for _, n := range notices {
+				c.send(ctx, n)
+			}
+		}()
+	}
 	for _, r := range c.repos {
 		c.wg.Add(1)
 		go c.projectLoop(ctx, r, c.initial[r.Name])
@@ -115,18 +194,37 @@ func (c *Collector) Close() {
 	c.wg.Wait()
 }
 
-// add registers a checkout. A path registered again (a worktree removed and
-// re-added) gets a new ID: its history, version IDs and review markers start
-// afresh instead of colliding with the old ones still in the model.
-func (c *Collector) add(w model.Worktree) *checkout {
-	key := w.ID
-	c.mu.Lock()
-	c.regs[key]++
-	if n := c.regs[key]; n > 1 {
-		w.ID = fmt.Sprintf("%s\x00%d", key, n)
+// add enrolls a checkout with the journal and rehydrates its tracker. A
+// path enrolled again after its checkout was removed gets a new generation
+// and ID: its history, version IDs and review markers start afresh instead
+// of colliding with the old ones. If the journal fails, the checkout is
+// monitored without history.
+func (c *Collector) add(ctx context.Context, r Repo, w model.Worktree) *checkout {
+	co := &checkout{key: w.ID, path: w.Path, repo: r}
+	res, err := c.journal.Enroll(ctx, r, w)
+	if err != nil {
+		c.notify(ctx, fmt.Sprintf("history not saved for %s: %v", w.Path, err))
+		res, _ = (&nopJournal{}).Enroll(ctx, r, w)
+	} else {
+		_, nop := c.journal.(*nopJournal)
+		co.record = !nop
 	}
-	c.mu.Unlock()
-	return &checkout{key: key, tr: newTracker(w), path: w.Path}
+	co.first = res.First
+	co.tr = newTracker(w, res)
+	if !res.First {
+		co.work = workCache{}
+		c.mu.Lock()
+		for _, p := range res.Paths {
+			if p.Work == "" && p.Stat != "" {
+				co.work[p.Path] = workEntry{stat: p.Stat, id: statID(p.Stat)}
+			}
+			if v, ok := res.Latest[p.Path]; ok {
+				c.vers[verKey{co.tr.ident.ID, p.Path}] = verRec{seq: v.Seq, fp: p.fingerprint()}
+			}
+		}
+		c.mu.Unlock()
+	}
+	return co
 }
 
 func (c *Collector) forget(id string) {
@@ -180,7 +278,7 @@ func (c *Collector) projectLoop(ctx context.Context, r Repo, initial []*checkout
 		for _, w := range wts {
 			seen[w.ID] = true
 			if _, ok := loops[w.ID]; !ok {
-				start(c.add(w), false)
+				start(c.add(ctx, r, w), false)
 			}
 		}
 		for key, l := range loops {
@@ -191,6 +289,9 @@ func (c *Collector) projectLoop(ctx context.Context, r Repo, initial []*checkout
 			<-l.done // its last update must not follow the removal
 			delete(loops, key)
 			c.forget(l.id)
+			if err := c.journal.Retire(ctx, l.id); err != nil && ctx.Err() == nil {
+				c.notify(ctx, "history: "+err.Error())
+			}
 			if ctx.Err() == nil {
 				c.send(ctx, model.Update{Worktree: model.Worktree{ID: l.id}, Removed: true})
 			}
@@ -224,19 +325,96 @@ func (c *Collector) worktreeLoop(ctx context.Context, co *checkout, polled bool)
 
 // poll reads the checkout's status (and the new HEAD commit when it moved)
 // and reconciles it. Failures keep the last status, marked stale.
+//
+// What the poll observed is written to the journal before the update is
+// returned (and so before the UI sees it); a failed write still returns
+// the update, with a notice.
 func (c *Collector) poll(ctx context.Context, co *checkout) model.Update {
-	began := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, pollTimeout)
-	defer cancel()
-	u, err := c.scan(ctx, co)
-	if err != nil {
-		u = co.tr.fail(err.Error(), time.Now())
+	began := c.now()
+	if !co.lastPoll.IsZero() && began.Sub(co.lastPoll) > max(suspendAfter, 4*c.interval) {
+		co.tr.gap(wasSuspended, co.lastPoll, began)
 	}
-	u.Worktree.RefreshTook = time.Since(began)
+	co.lastPoll = began
+	pctx, cancel := context.WithTimeout(ctx, pollTimeout)
+	u, err := c.scan(pctx, co, began)
+	cancel()
+	if err != nil {
+		u = co.tr.fail(err.Error(), began)
+	}
+	c.persist(ctx, co, &u, began)
+	u.Worktree.RefreshTook = c.now().Sub(began)
 	return u
 }
 
-func (c *Collector) scan(ctx context.Context, co *checkout) (model.Update, error) {
+// writeTimeout bounds one history write.
+const writeTimeout = 10 * time.Second
+
+// persist writes the tracker's record of the last poll, and a heartbeat
+// when one is due.
+func (c *Collector) persist(ctx context.Context, co *checkout, u *model.Update, now time.Time) {
+	if !co.record {
+		return
+	}
+	wctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	rec := co.tr.rec
+	co.tr.rec = pollRecord{}
+	if !rec.empty() {
+		err := c.journal.Record(wctx, c.batch(co, rec, now))
+		switch {
+		case err != nil && !co.writeFail && ctx.Err() == nil:
+			co.writeFail = true
+			c.notify(ctx, "history not saved: "+err.Error())
+		case err == nil:
+			co.writeFail = false
+			co.lastBeat = now // a write proves the stretch as well as a heartbeat
+		}
+	}
+	if co.lastBeat.IsZero() {
+		co.lastBeat = now
+	}
+	if now.Sub(co.lastBeat) >= heartbeatEvery {
+		if err := c.journal.Heartbeat(wctx, co.tr.ident.ID); err == nil {
+			co.lastBeat = now
+		}
+	}
+}
+
+// batch turns a poll record into a journal batch. Content identities of
+// excluded paths are not persisted.
+func (c *Collector) batch(co *checkout, rec pollRecord, now time.Time) Batch {
+	b := Batch{Worktree: co.tr.ident.ID, At: now, Gone: rec.gone, Versions: rec.versions,
+		Observations: rec.obs, Commits: rec.commits}
+	if rec.head {
+		s := co.tr.snap
+		b.Head = &HeadState{OID: s.OID, Branch: s.Branch, Detached: s.Detached, Unborn: s.Unborn}
+	}
+	latest := map[string]string{}
+	for _, v := range rec.versions {
+		if v.New {
+			latest[v.Version.Path] = v.Version.ID
+		}
+	}
+	for _, p := range rec.paths {
+		fp := co.tr.fp[p]
+		ps := PathState{FileStatus: model.FileStatus{Path: p, OrigPath: fp.OrigPath, X: fp.X, Y: fp.Y,
+			Untracked: fp.X == '?'}, AlsoUntracked: fp.AlsoUntracked, HeadOID: fp.HeadOID, IndexOID: fp.IndexOID,
+			Stat: co.work[p].stat, Work: fp.Work, Seq: co.tr.seq[p], Latest: latest[p]}
+		ps.Conflict = isConflict(fp.X, fp.Y)
+		if c.excluded(p) || strings.HasPrefix(ps.Work, statPrefix) {
+			ps.Work = ""
+		}
+		b.Paths = append(b.Paths, ps)
+	}
+	return b
+}
+
+// isConflict reports whether porcelain letters name an unmerged path.
+func isConflict(x, y byte) bool {
+	return x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D')
+}
+
+func (c *Collector) scan(ctx context.Context, co *checkout, now time.Time) (model.Update, error) {
 	if st, err := os.Stat(co.path); err != nil || !st.IsDir() {
 		return model.Update{}, errors.New(missingError)
 	}
@@ -270,7 +448,10 @@ func (c *Collector) scan(ctx context.Context, co *checkout) (model.Update, error
 		}
 	}
 	fp := co.fingerprints(snap)
-	u := reconcile(co.tr, snap, fp, head, time.Now())
+	u := reconcile(co.tr, snap, fp, head, now)
+	if co.record {
+		c.capture(ctx, co, g.args, &u)
+	}
 	c.mu.Lock()
 	for _, e := range u.Events {
 		if v := e.Version; v != nil {

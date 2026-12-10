@@ -30,6 +30,15 @@ const (
 	ActivityCommit ActivityType = "commit"
 	ActivityAgent  ActivityType = "agent"
 	ActivityHead   ActivityType = "head" // branch switch, reset or rebase
+	ActivityGap    ActivityType = "gap"  // RepoLens was not running or suspended
+)
+
+// Head kinds say how HEAD moved, for commit and head activities.
+const (
+	HeadSwitch  = "switch"  // another branch, a detached HEAD or an unborn branch
+	HeadAmend   = "amend"   // the tip commit was replaced
+	HeadRewrite = "rewrite" // commits replaced: rebase, reset and recommit
+	HeadReset   = "reset"   // moved back to an ancestor
 )
 
 // Project is a monitored repository with one or more worktrees.
@@ -75,6 +84,7 @@ type Activity struct {
 	VersionIDs []string    // file versions this activity produced
 	CommitSHA  string      // set for commit activities
 	Summary    string
+	HeadKind   string // live: how HEAD moved (HeadSwitch, ...), empty for plain commits
 }
 
 // Hunk is one block of a unified diff.
@@ -98,6 +108,7 @@ type Diff struct {
 	Unavailable string // non-empty for binary or oversized files
 	Size        int64  // file size in bytes, reported with Unavailable
 	Lazy        bool   // not loaded yet: ask the source for it (zero = loaded)
+	Tag         string // live: where the diff came from, e.g. "frozen 14:20" or "live"
 }
 
 // CommitState says whether a file version has been committed.
@@ -130,6 +141,9 @@ type FileVersion struct {
 	// (nothing → working tree) next to its staged deletion.
 	OrigPath         string
 	WorkingUntracked bool
+	// Snapshot says what history stored of the version's content: "stored",
+	// "excluded", "binary", "too_large", "evicted", "absent" or "" (none).
+	Snapshot string
 }
 
 // Label is the short version name, e.g. "v2".
@@ -150,6 +164,8 @@ type Commit struct {
 	Time     time.Time
 	Parents  []string
 	Files    []FilePatch
+	// Backfilled: listed when monitoring started, not observed landing.
+	Backfilled bool
 }
 
 // IsMerge reports whether the commit has more than one parent.
@@ -161,6 +177,9 @@ type Event struct {
 	Activity Activity
 	Version  *FileVersion
 	Commit   *Commit // when set, becomes the worktree HEAD and is unseen
+	// Restored: loaded from history at startup. It changes neither HEAD nor
+	// unseen commits (the restored worktree header carries those).
+	Restored bool
 }
 
 type reviewKey struct{ worktree, path string }
@@ -214,7 +233,13 @@ func (s *State) Timeline(worktree string) []Activity {
 			out = append(out, a)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].End.After(out[j].End) })
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].End.Equal(out[j].End) {
+			return out[i].End.After(out[j].End)
+		}
+		// A gap ending when monitoring resumed sits below what resumed.
+		return out[i].Type != ActivityGap && out[j].Type == ActivityGap
+	})
 	return out
 }
 
@@ -304,6 +329,11 @@ func (s *State) MarkReviewed(versionID string) bool {
 	return true
 }
 
+// RestoreReview sets a path's review pointer as history recorded it.
+func (s *State) RestoreReview(worktree, path, versionID string) {
+	s.reviewed[reviewKey{worktree, path}] = versionID
+}
+
 // ReviewedVersion returns the version ID the review pointer of a path is on.
 func (s *State) ReviewedVersion(worktree, path string) (string, bool) {
 	id, ok := s.reviewed[reviewKey{worktree, path}]
@@ -370,7 +400,7 @@ func (s *State) Apply(e Event) {
 	}
 	if e.Commit != nil {
 		s.Commits[e.Commit.SHA] = *e.Commit
-		if w, ok := s.Worktree(e.Commit.Worktree); ok {
+		if w, ok := s.Worktree(e.Commit.Worktree); ok && !e.Restored && !e.Commit.Backfilled {
 			w.Head = e.Commit.SHA
 			w.UnseenCommits = append(w.UnseenCommits, e.Commit.SHA)
 		}

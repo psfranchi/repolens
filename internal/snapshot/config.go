@@ -28,8 +28,9 @@ type WatchConfig struct {
 	MaxWatches int    `json:"max_watches"`
 }
 
-func LoadConfig(path string) (Config, error) {
-	cfg := Config{
+// Defaults is the configuration used when no config file exists.
+func Defaults() Config {
+	return Config{
 		Snapshots: SnapshotConfig{
 			MaxFileBytes: 1048576, BudgetBytes: 268435456,
 			Exclude: []string{}, ExcludeDefaults: true,
@@ -37,6 +38,10 @@ func LoadConfig(path string) (Config, error) {
 		RetentionDays: 30, BackfillCommits: 20,
 		Watch: WatchConfig{Enabled: true, Rescan: "30s"},
 	}
+}
+
+func LoadConfig(path string) (Config, error) {
+	cfg := Defaults()
 	file, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return cfg, nil

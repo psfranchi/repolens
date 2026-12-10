@@ -1,12 +1,14 @@
 package gitsrc
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Working content identity. Hashing is done in Go: `git hash-object` would
@@ -37,9 +39,11 @@ func workIDs(dir string, paths []string, old workCache, rehash bool) (map[string
 			ids[p] = "absent"
 			continue
 		}
-		st := fmt.Sprintf("%d:%d:%v", fi.ModTime().UnixNano(), fi.Size(), fi.Mode())
+		st := statOf(fi)
 		prev, ok := old[p]
-		if ok && prev.stat == st && (!rehash || budget < fi.Size()) {
+		// A "stat:" identity (restored, content not persisted) is never
+		// re-hashed while the metadata holds: that would invent a change.
+		if ok && prev.stat == st && (!rehash || budget < fi.Size() || strings.HasPrefix(prev.id, statPrefix)) {
 			ids[p], cache[p] = prev.id, prev
 			continue
 		}
@@ -52,36 +56,79 @@ func workIDs(dir string, paths []string, old workCache, rehash bool) (map[string
 	return ids, cache
 }
 
+// statPrefix marks an identity standing for metadata only (see statID).
+const statPrefix = "stat:"
+
+// statID is the identity restored for a path whose content identity was
+// not persisted: it matches while the file's metadata is unchanged.
+func statID(stat string) string { return statPrefix + stat }
+
+// statOf is the metadata string the work cache compares.
+func statOf(fi os.FileInfo) string {
+	return fmt.Sprintf("%d:%d:%v", fi.ModTime().UnixNano(), fi.Size(), fi.Mode())
+}
+
 // contentID identifies a file's content: a hash of its bytes (or of a
 // symlink's target), or its metadata for directories, large or unreadable
 // files.
 func contentID(path string, fi os.FileInfo) string {
+	id, _ := readContent(path, fi, -1)
+	return id
+}
+
+// readContent is contentID that also returns the bytes it hashed when the
+// file is a regular one of at most keep bytes (keep < 0: never).
+func readContent(path string, fi os.FileInfo, keep int64) (string, []byte) {
 	meta := fmt.Sprintf("meta:%d:%d:%v", fi.ModTime().UnixNano(), fi.Size(), fi.Mode())
 	switch {
 	case fi.Mode()&os.ModeSymlink != 0:
 		target, err := os.Readlink(path)
 		if err != nil {
-			return meta
+			return meta, nil
 		}
-		return "link:" + target
+		return "link:" + target, nil
 	case !fi.Mode().IsRegular() || fi.Size() > maxHashBytes:
-		return meta
+		return meta, nil
 	}
 	// The path may have been swapped since fi was read: never follow a
 	// symlink nor wait on a FIFO, and hash only the regular file fi listed.
 	f, err := os.OpenFile(path, os.O_RDONLY|openNoWait, 0)
 	if err != nil {
-		return meta
+		return meta, nil
 	}
 	defer f.Close()
 	if now, err := f.Stat(); err != nil || !now.Mode().IsRegular() || !os.SameFile(fi, now) {
-		return meta
+		return meta, nil
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(f, maxHashBytes+1)); err != nil {
-		return meta
+	var data *bytes.Buffer
+	var w io.Writer = h
+	if keep >= 0 && fi.Size() <= keep {
+		data = &bytes.Buffer{}
+		w = io.MultiWriter(h, data)
 	}
-	return fmt.Sprintf("sha256:%s:%o", hex.EncodeToString(h.Sum(nil)), fi.Mode().Perm())
+	if _, err := io.Copy(w, io.LimitReader(f, maxHashBytes+1)); err != nil {
+		return meta, nil
+	}
+	id := fmt.Sprintf("sha256:%s:%o", hex.EncodeToString(h.Sum(nil)), fi.Mode().Perm())
+	if data == nil || int64(data.Len()) > keep {
+		return id, nil // grew past keep while reading
+	}
+	return id, data.Bytes()
+}
+
+// readWork reads a working file's bytes (at most keep) only if its current
+// content identity is want: the stored bytes then are exactly the version's.
+func readWork(dir, path, want string, keep int64) ([]byte, int64, bool) {
+	fi, err := os.Lstat(filepath.Join(dir, path))
+	if err != nil {
+		return nil, 0, false
+	}
+	id, data := readContent(filepath.Join(dir, path), fi, keep)
+	if id != want {
+		return nil, fi.Size(), false
+	}
+	return data, fi.Size(), true
 }
 
 // workIDOf identifies one path's current content, uncached.

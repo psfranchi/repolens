@@ -135,6 +135,7 @@ const (
 	SideStaged                    // HEAD → index
 	SideUntracked                 // nothing → working tree
 	SideCommit                    // first parent → commit
+	SidePrior                     // an earlier version's working file → this one's
 )
 
 // DiffRequest asks a live source for one lazy diff.
@@ -144,8 +145,13 @@ type DiffRequest struct {
 	OrigPath   string // rename source, staged side only
 	Commit     string // SideCommit only
 	Side       DiffSide
-	VersionSeq int // the version asking; a newer one supersedes it
+	VersionSeq int    // the version asking; a newer one supersedes it
+	VersionID  string // the version asking: its stored snapshot, when there is one
+	Base       string // SidePrior: the version ID compared against
 }
+
+// Notice is a message for the status line, e.g. a history write failure.
+type Notice struct{ Text string }
 
 // VersionID builds the ID of the seq-th version of a path in a worktree.
 func VersionID(worktree, path string, seq int) string {
