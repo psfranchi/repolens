@@ -67,7 +67,7 @@ func ownedCommand(value any, client Client) (*object, string, bool) {
 	if !ok {
 		return nil, "", false
 	}
-	command, _ := handler.get("command").(string)
+	command, _ := str(handler.get("command"))
 	owned := strings.Contains(command, "repolens") &&
 		strings.Contains(command, " ingest --client "+string(client))
 	return handler, command, owned
@@ -83,7 +83,7 @@ func groupHandlers(value any) (*object, []any) {
 }
 
 func newGroup(entry Entry) (group, handler *object) {
-	handler = &object{{"type", "command"}, {"command", entry.Command}, {"timeout", entry.Timeout}}
+	handler = &object{{key: "type", value: "command"}, {key: "command", value: entry.Command}, {key: "timeout", value: entry.Timeout}}
 	if entry.Async {
 		handler.set("async", true)
 	}
@@ -156,7 +156,7 @@ func findHandler(groups []any, client Client, entry Entry, used map[*object]bool
 		if group == nil {
 			continue
 		}
-		matcher, _ := group.get("matcher").(string)
+		matcher, _ := str(group.get("matcher"))
 		if matcher != entry.Matcher {
 			continue
 		}

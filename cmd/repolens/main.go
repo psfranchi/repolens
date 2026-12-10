@@ -68,10 +68,12 @@ type cli struct {
 }
 
 var subcommands = map[string]func(c cli, db string, args []string) int{
-	"add":    cli.add,
-	"remove": cli.remove,
-	"list":   cli.list,
-	"purge":  cli.purge,
+	"add":        cli.add,
+	"remove":     cli.remove,
+	"list":       cli.list,
+	"purge":      cli.purge,
+	"hooks":      cli.hooks,
+	"agent-text": cli.agentText,
 	"ingest": func(c cli, db string, args []string) int {
 		if db != "" {
 			args = append([]string{"--db", db}, args...)
@@ -88,11 +90,16 @@ func (c cli) run(args []string) int {
 	fs.SetOutput(c.stderr)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), `usage: repolens [flags] [path...]
-       repolens add <path>...          register repositories to monitor
+       repolens add [--agent-text] <path>...
+                                       register repositories to monitor
        repolens remove <path|name>     stop monitoring (history is kept)
        repolens list                   registered repositories
        repolens purge (--all | --older-than D | --repo X) [--yes]
                                        delete stored history (dry run without --yes)
+       repolens hooks install|remove|status [--client claude|codex] [--user|--project] [--dry-run]
+                                       manage the agent hook entries in Claude Code / Codex configs
+       repolens agent-text <path|name> on|off
+                                       store agent prompt/response text for a repository (off by default)
        repolens ingest --client claude|codex|codex-exec [--db file] [--cwd dir] [--tee]
                                        agent hook command: spool one event (always exits 0)
 

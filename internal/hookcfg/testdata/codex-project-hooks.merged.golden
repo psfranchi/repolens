@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel 2\u003e/dev/null || pwd)/.agents/hooks/block-dangerous-git.py\" --client codex",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/block-dangerous-git.py\" --client codex",
             "timeout": 30
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel 2\u003e/dev/null || pwd)/.agents/hooks/scan-secrets-pretool.py\" --client codex",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/scan-secrets-pretool.py\" --client codex",
             "timeout": 30
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel 2\u003e/dev/null || pwd)/.agents/hooks/scan-secrets-prompt.py\" --client codex",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/scan-secrets-prompt.py\" --client codex",
             "timeout": 30
           }
         ]
@@ -47,7 +47,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel 2\u003e/dev/null || pwd)/.agents/hooks/resume-plan.py\" --client codex",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/resume-plan.py\" --client codex",
             "timeout": 30
           }
         ]

@@ -6,15 +6,40 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 )
+
+// Hook configs belong to the user (and to other tools): rewriting one must
+// change only RepoLens entries. Values are kept as parsed; strings keep
+// their exact spelling (escapes such as & or \/ included), numbers
+// their digits, and members their order.
 
 type member struct {
 	key   string
+	raw   string // key as written, quotes included; "" for new members
 	value any
 }
 
 // object tracks member order separately from the JSON values.
 type object []member
+
+// rawString is a string read from the config: written back verbatim.
+type rawString struct {
+	value string
+	raw   string // quotes included
+}
+
+// str reads a string value, parsed or new.
+func str(v any) (string, bool) {
+	switch s := v.(type) {
+	case string:
+		return s, true
+	case rawString:
+		return s.value, true
+	}
+	return "", false
+}
 
 func (o *object) index(key string) int {
 	for i, field := range *o {
@@ -37,7 +62,7 @@ func (o *object) set(key string, value any) {
 		(*o)[i].value = value
 		return
 	}
-	*o = append(*o, member{key, value})
+	*o = append(*o, member{key: key, value: value})
 }
 
 func (o *object) remove(i int) {
@@ -46,64 +71,63 @@ func (o *object) remove(i int) {
 	*o = (*o)[:len(*o)-1]
 }
 
-func (o *object) MarshalJSON() ([]byte, error) {
-	var buf bytes.Buffer
-	buf.WriteByte('{')
-	for i, field := range *o {
-		if i > 0 {
-			buf.WriteByte(',')
-		}
-		key, err := json.Marshal(field.key)
-		if err != nil {
-			return nil, err
-		}
-		value, err := json.Marshal(field.value)
-		if err != nil {
-			return nil, err
-		}
-		buf.Write(key)
-		buf.WriteByte(':')
-		buf.Write(value)
-	}
-	buf.WriteByte('}')
-	return buf.Bytes(), nil
+// reader decodes tokens and keeps the raw text of strings.
+type reader struct {
+	dec  *json.Decoder
+	data []byte
 }
 
-func readValue(dec *json.Decoder) (any, error) {
-	token, err := dec.Token()
+// token returns the next token and, for a string, its raw text.
+func (r *reader) token() (json.Token, string, error) {
+	before := r.dec.InputOffset()
+	tok, err := r.dec.Token()
+	if err != nil {
+		return nil, "", err
+	}
+	raw := ""
+	if _, ok := tok.(string); ok {
+		raw = string(bytes.TrimLeft(r.data[before:r.dec.InputOffset()], " \t\r\n,:"))
+	}
+	return tok, raw, nil
+}
+
+func (r *reader) value() (any, error) {
+	tok, raw, err := r.token()
 	if err != nil {
 		return nil, err
 	}
-	switch token {
+	switch tok {
 	case json.Delim('{'):
 		fields := object{}
-		for dec.More() {
-			key, err := dec.Token()
+		for r.dec.More() {
+			key, rawKey, err := r.token()
 			if err != nil {
 				return nil, err
 			}
-			value, err := readValue(dec)
+			value, err := r.value()
 			if err != nil {
 				return nil, err
 			}
-			fields = append(fields, member{key.(string), value})
+			fields = append(fields, member{key: key.(string), raw: rawKey, value: value})
 		}
-		_, err := dec.Token()
+		_, err := r.dec.Token()
 		return &fields, err
 	case json.Delim('['):
 		values := []any{}
-		for dec.More() {
-			value, err := readValue(dec)
+		for r.dec.More() {
+			value, err := r.value()
 			if err != nil {
 				return nil, err
 			}
 			values = append(values, value)
 		}
-		_, err := dec.Token()
+		_, err := r.dec.Token()
 		return values, err
-	default:
-		return token, nil
 	}
+	if s, ok := tok.(string); ok {
+		return rawString{value: s, raw: raw}, nil
+	}
+	return tok, nil
 }
 
 func parse(existing []byte) (root, hooks *object, err error) {
@@ -112,7 +136,8 @@ func parse(existing []byte) (root, hooks *object, err error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(existing))
 	dec.UseNumber()
-	value, err := readValue(dec)
+	r := &reader{dec: dec, data: existing}
+	value, err := r.value()
 	if err != nil {
 		return nil, nil, fmt.Errorf("read hook config: %w", err)
 	}
@@ -136,9 +161,81 @@ func output(existing []byte, root *object, changed bool) ([]byte, bool, error) {
 	if !changed {
 		return existing, false, nil
 	}
-	out, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
+	var buf bytes.Buffer
+	if err := encode(&buf, root, ""); err != nil {
 		return nil, false, err
 	}
-	return append(out, '\n'), true, nil
+	buf.WriteByte('\n')
+	return buf.Bytes(), true, nil
+}
+
+// encode writes v indented by two spaces per level, like
+// json.MarshalIndent, with parsed strings as written.
+func encode(buf *bytes.Buffer, v any, indent string) error {
+	inner := indent + "  "
+	switch v := v.(type) {
+	case *object:
+		if len(*v) == 0 {
+			buf.WriteString("{}")
+			return nil
+		}
+		buf.WriteString("{\n")
+		for i, field := range *v {
+			if i > 0 {
+				buf.WriteString(",\n")
+			}
+			buf.WriteString(inner)
+			if field.raw != "" {
+				buf.WriteString(field.raw)
+			} else {
+				buf.WriteString(quote(field.key))
+			}
+			buf.WriteString(": ")
+			if err := encode(buf, field.value, inner); err != nil {
+				return err
+			}
+		}
+		buf.WriteString("\n" + indent + "}")
+	case []any:
+		if len(v) == 0 {
+			buf.WriteString("[]")
+			return nil
+		}
+		buf.WriteString("[\n")
+		for i, item := range v {
+			if i > 0 {
+				buf.WriteString(",\n")
+			}
+			buf.WriteString(inner)
+			if err := encode(buf, item, inner); err != nil {
+				return err
+			}
+		}
+		buf.WriteString("\n" + indent + "]")
+	case rawString:
+		buf.WriteString(v.raw)
+	case string:
+		buf.WriteString(quote(v))
+	case json.Number:
+		buf.WriteString(v.String())
+	case int:
+		buf.WriteString(strconv.Itoa(v))
+	case bool:
+		buf.WriteString(strconv.FormatBool(v))
+	case nil:
+		buf.WriteString("null")
+	default:
+		return fmt.Errorf("hookcfg: cannot encode %T", v)
+	}
+	return nil
+}
+
+// quote encodes a new string without HTML escaping (a command's && stays
+// readable).
+func quote(s string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s) // a string always encodes
+	return strings.TrimSuffix(b.String(), "\n")
 }

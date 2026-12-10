@@ -23,7 +23,7 @@
                 "a": -0
               }
             ],
-            "command": "echo '\u003cexisting\u003e\u0026'",
+            "command": "echo '<existing>&'",
             "timeout": 5,
             "type": "command"
           }

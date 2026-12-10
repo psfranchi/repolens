@@ -178,7 +178,10 @@ func (c cli) subFlags(name, usage string, db string, args []string, more func(*f
 
 // add registers repositories for a bare `repolens` to monitor.
 func (c cli) add(db string, args []string) int {
-	fs, dbPath, code, ok := c.subFlags("add", "[--db file] <path>...", db, args, nil)
+	var text bool
+	fs, dbPath, code, ok := c.subFlags("add", "[--db file] [--agent-text] <path>...", db, args, func(fs *flag.FlagSet) {
+		fs.BoolVar(&text, "agent-text", false, "also store agent prompt/response text for these repositories (repolens agent-text)")
+	})
 	if !ok {
 		return code
 	}
@@ -205,12 +208,62 @@ func (c cli) add(db string, args []string) int {
 	defer s.Close()
 	for _, r := range repos {
 		top := checkouts[r.CommonDir][0]
-		if _, err := s.UpsertRepo(ctx, r.CommonDir, r.Name, top, true); err != nil {
+		id, err := s.UpsertRepo(ctx, r.CommonDir, r.Name, top, true)
+		if err != nil {
 			return c.fail(err)
+		}
+		if text {
+			if err := s.SetAgentText(ctx, id, true); err != nil {
+				return c.fail(err)
+			}
 		}
 		fmt.Fprintf(c.stdout, "added %s (%s)\n", r.Name, top)
 	}
+	if text {
+		fmt.Fprintln(c.stdout, agentTextOn)
+	}
 	c.writeRoots(ctx, s, nil)
+	return 0
+}
+
+const (
+	agentTextOn  = "agent text on: prompts and final responses of agent turns are stored (redacted, at most 4 KiB each)"
+	agentTextOff = "agent text off: new turns keep metadata only; text already stored stays until purged (repolens purge)"
+)
+
+// agentText turns stored prompt/response text on or off for a repository.
+func (c cli) agentText(db string, args []string) int {
+	fs, dbPath, code, ok := c.subFlags("agent-text", "[--db file] <path|name> on|off", db, args, nil)
+	if !ok {
+		return code
+	}
+	if fs.NArg() != 2 || (fs.Arg(1) != "on" && fs.Arg(1) != "off") {
+		fs.Usage()
+		return 2
+	}
+	if !exists(dbPath) {
+		return c.fail(fmt.Errorf("no repositories registered in %s", dbPath))
+	}
+	ctx := context.Background()
+	s, err := store.Open(dbPath, store.Options{})
+	if err != nil {
+		return c.fail(err)
+	}
+	defer s.Close()
+	r, err := findRepo(ctx, s, fs.Arg(0), false)
+	if err != nil {
+		return c.fail(err)
+	}
+	on := fs.Arg(1) == "on"
+	if err := s.SetAgentText(ctx, r.ID, on); err != nil {
+		return c.fail(err)
+	}
+	c.writeRoots(ctx, s, nil)
+	msg := agentTextOff
+	if on {
+		msg = agentTextOn
+	}
+	fmt.Fprintf(c.stdout, "%s: %s\n", r.Name, msg)
 	return 0
 }
 

@@ -161,3 +161,28 @@ func TestLock(t *testing.T) {
 	}
 	l2.Release()
 }
+
+func TestOpenReadOnly(t *testing.T) {
+	ctx := context.Background()
+	if _, err := OpenReadOnly(filepath.Join(t.TempDir(), "missing.db")); err == nil {
+		t.Fatal("missing database opened")
+	}
+	s := openTest(t)
+	if err := s.RecordIngestProblem(ctx, "spool", 3, ""); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenReadOnly(s.Path()) // the writer is still open: no lock needed
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := ro.AdapterHealth(ctx)
+	if err != nil || len(h) != 1 || h[0].Drops != 3 {
+		t.Fatalf("health %+v, %v", h, err)
+	}
+	if err := ro.RecordIngestProblem(ctx, "spool", 4, ""); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("write on a read-only store: %v", err)
+	}
+	if err := ro.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

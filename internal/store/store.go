@@ -98,6 +98,41 @@ func Open(path string, opt Options) (*Store, error) {
 	return s, nil
 }
 
+// ErrReadOnly is returned by writes to a store opened with OpenReadOnly.
+var ErrReadOnly = errors.New("store: opened read-only")
+
+// OpenReadOnly opens an existing database for reading only: no monitor
+// lock, no migration (a database on another schema version is refused),
+// every write fails with ErrReadOnly. It suits status commands that must
+// not disturb a running monitor.
+func OpenReadOnly(path string) (*Store, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(abs); err != nil {
+		return nil, err
+	}
+	r, err := sql.Open("sqlite", dsn(abs, "_pragma=query_only(ON)"))
+	if err != nil {
+		return nil, err
+	}
+	ms, err := loadMigrations(migrations)
+	if err == nil {
+		var cur int
+		if cur, err = userVersion(context.Background(), r); err == nil && cur != len(ms) {
+			err = fmt.Errorf("store: %s is at schema version %d, this RepoLens uses %d", abs, cur, len(ms))
+		}
+	}
+	if err != nil {
+		r.Close()
+		return nil, err
+	}
+	s := &Store{path: abs, clock: time.Now, r: r, jobs: make(chan job), done: make(chan struct{})}
+	go s.writer()
+	return s, nil
+}
+
 // migrateLocked migrates the database under the monitor lock, never under
 // a running monitor that has the old schema open.
 func migrateLocked(w *sql.DB, abs string, locked bool) error {
@@ -190,6 +225,9 @@ func (s *Store) run(j job) (err error) {
 	if err := j.ctx.Err(); err != nil {
 		return err
 	}
+	if s.w == nil {
+		return ErrReadOnly
+	}
 	tx, err := s.w.BeginTx(j.ctx, nil)
 	if err != nil {
 		return err
@@ -218,6 +256,9 @@ func (s *Store) Close() error {
 	close(s.jobs)
 	s.mu.Unlock()
 	<-s.done
+	if s.w == nil {
+		return s.r.Close()
+	}
 	return errors.Join(s.r.Close(), s.w.Close())
 }
 

@@ -1,0 +1,263 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/psfranchi/repolens/internal/agent"
+	"github.com/psfranchi/repolens/internal/store"
+)
+
+// Every test here uses the harness's temporary HOME (and CODEX_HOME): the
+// user's real hook configs are never touched.
+
+const herdrClaude = `{
+  "model": "opus",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/herdr.sh\" 2>/dev/null \u0026\u0026 echo ok \/x"
+          }
+        ]
+      }
+    ]
+  }
+}
+`
+
+func readText(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestHooksInstallClaudeUser(t *testing.T) {
+	h := newHarness(t)
+	file := filepath.Join(h.env["HOME"], ".claude", "settings.json")
+	writeFile(t, file, herdrClaude)
+	if err := os.Chmod(file, 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dry run: a summary, nothing written.
+	if code := h.run("hooks", "install", "--client", "claude", "--dry-run"); code != 0 {
+		t.Fatalf("dry run: %d %s", code, h.stderr.String())
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "would install") || !strings.Contains(out, "+ SessionStart") || !strings.Contains(out, "+ Interrupt") {
+		t.Fatalf("dry run output:\n%s", out)
+	}
+	if readText(t, file) != herdrClaude || exists(file+".repolens.bak") {
+		t.Fatal("dry run wrote")
+	}
+
+	if code := h.run("hooks", "install", "--client", "claude"); code != 0 {
+		t.Fatalf("install: %d %s", code, h.stderr.String())
+	}
+	got := readText(t, file)
+	if !strings.Contains(got, `"bash \"$HOME/.claude/herdr.sh\" 2>/dev/null \u0026\u0026 echo ok \/x"`) || !strings.Contains(got, `"model": "opus"`) {
+		t.Fatalf("existing settings not kept verbatim:\n%s", got)
+	}
+	if strings.Index(got, "herdr.sh") > strings.Index(got, "ingest --client claude") {
+		t.Fatal("RepoLens entry not appended after the existing one")
+	}
+	if n := strings.Count(got, "ingest --client claude"); n != 10 {
+		t.Fatalf("%d RepoLens entries, want 10", n)
+	}
+	if readText(t, file+".repolens.bak") != herdrClaude {
+		t.Fatal("backup is not the previous file")
+	}
+	if fi, _ := os.Stat(file); fi.Mode().Perm() != 0o640 {
+		t.Fatalf("mode %v, want 0640", fi.Mode().Perm())
+	}
+
+	// Idempotent.
+	if code := h.run("hooks", "install", "--client", "claude"); code != 0 || !strings.Contains(h.stdout.String(), "already installed") {
+		t.Fatalf("second install: %d %s", code, h.stdout.String())
+	}
+	if readText(t, file) != got {
+		t.Fatal("second install changed the file")
+	}
+
+	// Remove: only ours.
+	if code := h.run("hooks", "remove", "--client", "claude"); code != 0 {
+		t.Fatalf("remove: %d %s", code, h.stderr.String())
+	}
+	after := readText(t, file)
+	if strings.Contains(after, "repolens") || !strings.Contains(after, `\u0026\u0026 echo ok \/x`) {
+		t.Fatalf("after remove:\n%s", after)
+	}
+	if !strings.Contains(h.stdout.String(), "- SessionStart") {
+		t.Fatalf("remove summary:\n%s", h.stdout.String())
+	}
+}
+
+func TestHooksInstallCodexHomeAndStatus(t *testing.T) {
+	h := newHarness(t)
+	codexHome := filepath.Join(h.env["HOME"], "codex-home")
+	h.env["CODEX_HOME"] = codexHome
+	if code := h.run("hooks", "install", "--client", "codex"); code != 0 {
+		t.Fatalf("install: %d %s", code, h.stderr.String())
+	}
+	file := filepath.Join(codexHome, "hooks.json")
+	if n := strings.Count(readText(t, file), "ingest --client codex"); n != 8 {
+		t.Fatalf("%d entries in %s", n, file)
+	}
+	if !strings.Contains(h.stdout.String(), "/hooks") {
+		t.Fatalf("no trust instruction:\n%s", h.stdout.String())
+	}
+	if exists(filepath.Join(h.env["HOME"], ".codex")) {
+		t.Fatal("wrote ~/.codex although CODEX_HOME is set")
+	}
+	if fi, _ := os.Stat(file); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("new file mode %v", fi.Mode().Perm())
+	}
+
+	// One entry trusted; the hash must never be printed.
+	writeFile(t, filepath.Join(codexHome, "config.toml"),
+		"[hooks.state.\""+file+":session_start:0:0\"]\ntrusted_hash = \"sha256:feedface\"\n")
+	// Agent events recorded by an earlier monitor.
+	s, err := store.Open(h.defaultDB(), store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := agent.Event{Provider: agent.Claude, SessionID: "s", Kind: agent.KindSessionStart, RecvAt: time.Now().Add(-90 * time.Second)}
+	if _, err := s.IngestEvents(context.Background(), []agent.Record{agent.NewRecord("claude", ev)}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	agent.SpoolIn(h.dataDir()).Append([]agent.Record{agent.NewRecord("codex", ev)})
+
+	if code := h.run("hooks", "status", "--user"); code != 0 {
+		t.Fatalf("status: %d %s", code, h.stderr.String())
+	}
+	out := h.stdout.String()
+	for _, want := range []string{
+		"claude (user): " + filepath.Join(h.env["HOME"], ".claude", "settings.json"), "not installed (no such file)",
+		"codex (user): " + file, "events: 8 of 8 installed", "(ok)", "trust: 1 of 8 entries reviewed",
+		"events claude: last 1m ago · 1 recorded", "events codex: last never", "spool: ", "0 dropped",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "feedface") {
+		t.Fatalf("status printed a trust hash:\n%s", out)
+	}
+}
+
+func TestHooksProject(t *testing.T) {
+	h := newHarness(t)
+	repo := gitRepo(t, filepath.Join(t.TempDir(), "r"))
+	if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(repo))
+	if code := h.run("hooks", "install", "--client", "claude", "--project"); code != 0 {
+		t.Fatalf("claude project: %d %s", code, h.stderr.String())
+	}
+	if !exists(filepath.Join(repo, ".claude", "settings.local.json")) || exists(filepath.Join(repo, ".claude", "settings.json")) {
+		t.Fatal("claude --project must write .claude/settings.local.json only")
+	}
+	if code := h.run("hooks", "install", "--client", "codex", "--project"); code != 0 {
+		t.Fatalf("codex project: %d %s", code, h.stderr.String())
+	}
+	if !exists(filepath.Join(repo, ".codex", "hooks.json")) || !strings.Contains(h.stderr.String(), "agentic_sync.py") {
+		t.Fatalf("codex project: warning %q", h.stderr.String())
+	}
+	if exists(filepath.Join(h.env["HOME"], ".claude")) || exists(filepath.Join(h.env["HOME"], ".codex")) {
+		t.Fatal("--project wrote user configs")
+	}
+}
+
+func TestHooksUsageErrors(t *testing.T) {
+	h := newHarness(t)
+	for _, args := range [][]string{
+		{"hooks"},
+		{"hooks", "install"},
+		{"hooks", "install", "--client", "cursor"},
+		{"hooks", "install", "--client", "claude", "--user", "--project"},
+		{"hooks", "frobnicate", "--client", "claude"},
+	} {
+		if code := h.run(args...); code != 2 {
+			t.Errorf("%v: exit %d, want 2", args, code)
+		}
+	}
+	if exists(filepath.Join(h.env["HOME"], ".claude")) {
+		t.Fatal("a refused command wrote")
+	}
+}
+
+func TestHooksRefuseMalformedConfig(t *testing.T) {
+	h := newHarness(t)
+	file := filepath.Join(h.env["HOME"], ".claude", "settings.json")
+	writeFile(t, file, `{"hooks": [`)
+	if code := h.run("hooks", "install", "--client", "claude"); code != 2 {
+		t.Fatalf("exit %d", code)
+	}
+	if readText(t, file) != `{"hooks": [` || exists(file+".repolens.bak") {
+		t.Fatal("malformed config touched")
+	}
+}
+
+func TestCommandBinary(t *testing.T) {
+	for cmd, want := range map[string]string{
+		`'/opt/it'\''s here/repolens' ingest --client claude || true`: "/opt/it's here/repolens",
+		`/usr/bin/repolens ingest --client codex`:                     "/usr/bin/repolens",
+		`'unterminated`: "",
+	} {
+		if got := commandBinary(cmd); got != want {
+			t.Errorf("%q: %q, want %q", cmd, got, want)
+		}
+	}
+}
+
+func TestAgentTextCommand(t *testing.T) {
+	h := newHarness(t)
+	repo := gitRepo(t, filepath.Join(t.TempDir(), "r"))
+	other := gitRepo(t, filepath.Join(t.TempDir(), "o"))
+	if code := h.run("add", repo); code != 0 {
+		t.Fatalf("add: %s", h.stderr.String())
+	}
+	if code := h.run("add", "--agent-text", other); code != 0 || !strings.Contains(h.stdout.String(), "agent text on") {
+		t.Fatalf("add --agent-text: %d %s", code, h.stderr.String())
+	}
+	textOf := func() map[string]bool {
+		roots, err := agent.LoadRoots(filepath.Join(h.dataDir(), agent.RootsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]bool{}
+		for _, r := range roots {
+			m[r.Path] = r.AgentText
+		}
+		return m
+	}
+	if got := textOf(); got[resolve(repo)] || !got[resolve(other)] {
+		t.Fatalf("roots after add: %v", got)
+	}
+	if code := h.run("agent-text", repo, "on"); code != 0 {
+		t.Fatalf("agent-text on: %d %s", code, h.stderr.String())
+	}
+	if !textOf()[resolve(repo)] {
+		t.Fatal("agent-text on not in roots")
+	}
+	if code := h.run("agent-text", repo, "off"); code != 0 || !strings.Contains(h.stdout.String(), "stays until purged") {
+		t.Fatalf("agent-text off: %d %s", code, h.stdout.String())
+	}
+	if textOf()[resolve(repo)] {
+		t.Fatal("agent-text off not in roots")
+	}
+	if code := h.run("agent-text", repo, "maybe"); code != 2 {
+		t.Fatalf("bad value: exit %d", code)
+	}
+}

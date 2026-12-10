@@ -218,3 +218,57 @@ func TestMergeMultipleEntries(t *testing.T) {
 		t.Errorf("second Merge changed=%v err=%v", changed, err)
 	}
 }
+
+// TestRewriteKeepsStringSpelling: existing strings (and keys) are written
+// back exactly as spelled, escapes included; new strings are not
+// HTML-escaped.
+func TestRewriteKeepsStringSpelling(t *testing.T) {
+	input := []byte(`{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "a \u0026 b && c > \/tmp\/x \u00e9 \"q\"", "timeout": 1e1}]}]},
+  "x\u002dkey": "<html>"}`)
+	verbatim := []string{`"a \u0026 b && c > \/tmp\/x \u00e9 \"q\""`, `"x\u002dkey": "<html>"`, `"timeout": 1e1`}
+	merged, changed, err := Merge(input, Codex, Entries(Codex, "/opt/a&b/repolens", ""))
+	if err != nil || !changed {
+		t.Fatalf("Merge changed=%v err=%v", changed, err)
+	}
+	for _, s := range append(verbatim, `"command": "'/opt/a&b/repolens' ingest --client codex || true"`) {
+		if !bytes.Contains(merged, []byte(s)) {
+			t.Errorf("merged lost %s:\n%s", s, merged)
+		}
+	}
+	removed, changed, err := Remove(merged, Codex)
+	if err != nil || !changed {
+		t.Fatalf("Remove changed=%v err=%v", changed, err)
+	}
+	for _, s := range verbatim {
+		if !bytes.Contains(removed, []byte(s)) {
+			t.Errorf("removed lost %s:\n%s", s, removed)
+		}
+	}
+	if bytes.Contains(removed, []byte("repolens")) {
+		t.Errorf("our entries remain:\n%s", removed)
+	}
+}
+
+func TestCodexTrustKeys(t *testing.T) {
+	merged, _, err := Merge(readFile(t, "codex-user-hooks.json"), Codex, Entries(Codex, "/bin/repolens", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := CodexTrustKeys("/h/.codex/hooks.json", merged, Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"/h/.codex/hooks.json:session_start:1:0", // after the herdr entry
+		"/h/.codex/hooks.json:user_prompt_submit:0:0",
+		"/h/.codex/hooks.json:post_tool_use:0:0",
+		"/h/.codex/hooks.json:subagent_start:0:0",
+		"/h/.codex/hooks.json:subagent_stop:0:0",
+		"/h/.codex/hooks.json:stop:0:0",
+		"/h/.codex/hooks.json:interrupt:0:0",
+		"/h/.codex/hooks.json:session_end:0:0",
+	}
+	if !reflect.DeepEqual(keys, want) {
+		t.Fatalf("keys %q\nwant %q", keys, want)
+	}
+}
