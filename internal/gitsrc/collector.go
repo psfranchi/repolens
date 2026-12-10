@@ -34,11 +34,21 @@ type Collector struct {
 	mu      sync.Mutex
 	live    map[string]liveCheckout // worktree ID → where and how to run git
 	regs    map[string]int          // WorktreeID → registrations seen
-	seqs    map[string]int          // worktree ID + "\x00" + path → latest version seq
+	vers    map[verKey]verRec       // latest version of every path seen dirty
 	initial map[string][]*checkout  // repo name → checkouts scanned by Initial
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+}
+
+type verKey struct{ worktree, path string }
+
+// verRec is the latest version of a path, with the fingerprint its lazy
+// diffs must match.
+type verRec struct {
+	seq   int
+	ended bool // committed or resolved: no live comparison is left
+	fp    Fingerprint
 }
 
 // checkout is one polled worktree.
@@ -64,7 +74,7 @@ type liveCheckout struct {
 func New(repos []Repo, interval time.Duration, send func(context.Context, any)) *Collector {
 	return &Collector{
 		repos: repos, interval: interval, send: send,
-		live: map[string]liveCheckout{}, regs: map[string]int{}, seqs: map[string]int{}, initial: map[string][]*checkout{},
+		live: map[string]liveCheckout{}, regs: map[string]int{}, vers: map[verKey]verRec{}, initial: map[string][]*checkout{},
 	}
 }
 
@@ -123,6 +133,11 @@ func (c *Collector) add(w model.Worktree) *checkout {
 func (c *Collector) forget(id string) {
 	c.mu.Lock()
 	delete(c.live, id)
+	for k := range c.vers {
+		if k.worktree == id {
+			delete(c.vers, k)
+		}
+	}
 	c.mu.Unlock()
 }
 
@@ -257,11 +272,13 @@ func (c *Collector) scan(ctx context.Context, co *checkout) (model.Update, error
 			return model.Update{}, err
 		}
 	}
-	u := reconcile(co.tr, snap, co.fingerprints(snap), head, time.Now())
+	fp := co.fingerprints(snap)
+	u := reconcile(co.tr, snap, fp, head, time.Now())
 	c.mu.Lock()
 	for _, e := range u.Events {
 		if v := e.Version; v != nil {
-			c.seqs[v.Worktree+"\x00"+v.Path] = v.Seq
+			ended := v.State == model.Committed || v.State == model.Resolved
+			c.vers[verKey{v.Worktree, v.Path}] = verRec{seq: v.Seq, ended: ended, fp: fp[v.Path]}
 		}
 	}
 	c.mu.Unlock()
@@ -384,18 +401,31 @@ func countCommits(ctx context.Context, dir string, guard []string, rng string) (
 	return strconv.Atoi(strings.TrimSpace(string(out)))
 }
 
-// LoadDiff loads one lazy diff. A version that is no longer the latest of
-// its path cannot be shown: the working tree has moved on.
+// Reasons a live preview cannot be shown.
+const (
+	supersededReason    = "superseded by a newer version; snapshots arrive in M3"
+	endedReason         = "no longer changed (committed or discarded); snapshots arrive in M3"
+	changedWhileLoading = "changed while loading; reopen"
+)
+
+// LoadDiff loads one lazy diff. Only the latest, still dirty version of a
+// path can be shown, and only while git's output still matches its
+// fingerprint: the working tree or index may have moved on since the poll.
 func (c *Collector) LoadDiff(ctx context.Context, req model.DiffRequest) model.Diff {
 	c.mu.Lock()
 	lc, ok := c.live[req.Worktree]
-	latest := c.seqs[req.Worktree+"\x00"+req.Path]
+	rec := c.vers[verKey{req.Worktree, req.Path}]
 	c.mu.Unlock()
 	if !ok {
 		return model.Diff{Unavailable: "worktree no longer monitored"}
 	}
-	if req.Side != model.SideCommit && req.VersionSeq < latest {
-		return model.Diff{Unavailable: "superseded by a newer version; snapshots arrive in M3"}
+	if req.Side != model.SideCommit {
+		switch {
+		case req.VersionSeq < rec.seq:
+			return model.Diff{Unavailable: supersededReason}
+		case rec.ended || rec.seq == 0:
+			return model.Diff{Unavailable: endedReason}
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, diffTimeout)
 	defer cancel()
@@ -410,7 +440,8 @@ func (c *Collector) LoadDiff(ctx context.Context, req model.DiffRequest) model.D
 			args = append(args, ":(literal)"+req.OrigPath)
 		}
 	case model.SideUntracked:
-		args = []string{"diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", "/dev/null", req.Path}
+		// "./": a file named "-" would otherwise be read as stdin.
+		args = []string{"diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", "/dev/null", "./" + req.Path}
 	case model.SideCommit:
 		args = []string{"show", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", "--diff-merges=first-parent", req.Commit, "--", lit}
 	}
@@ -418,11 +449,63 @@ func (c *Collector) LoadDiff(ctx context.Context, req model.DiffRequest) model.D
 	if err != nil && !(req.Side == model.SideUntracked && exitCode(err) == 1) {
 		return model.Diff{Unavailable: "diff failed: " + err.Error()}
 	}
+	if req.Side != model.SideCommit && !c.stillMatches(lc.path, req, rec, out) {
+		return model.Diff{Unavailable: changedWhileLoading}
+	}
 	d := ClassifyDiff(out, truncated, 0)
 	if d.Unavailable != "" {
 		d.Size = fileSize(ctx, lc, req)
 	}
 	return d
+}
+
+// stillMatches reports whether a diff git produced belongs to the version
+// rec: the version is still the latest and dirty, the working file still
+// has the content it had, and the blobs git compared are the ones polled.
+func (c *Collector) stillMatches(dir string, req model.DiffRequest, rec verRec, out []byte) bool {
+	c.mu.Lock()
+	now := c.vers[verKey{req.Worktree, req.Path}]
+	c.mu.Unlock()
+	if now.seq != rec.seq || now.ended {
+		return false
+	}
+	from, to := diffBlobs(out)
+	switch req.Side {
+	case model.SideStaged:
+		return len(out) > 0 && oidMatches(from, rec.fp.HeadOID) && oidMatches(to, rec.fp.IndexOID)
+	case model.SideUnstaged:
+		return len(out) > 0 && oidMatches(from, rec.fp.IndexOID) && workIDOf(dir, req.Path) == rec.fp.Work
+	default: // untracked
+		return workIDOf(dir, req.Path) == rec.fp.Work
+	}
+}
+
+// diffBlobs returns the abbreviated blob names of a single-file diff's
+// "index <from>..<to>" line, empty when there is none (pure renames, mode
+// changes) or it names several parents (conflicts).
+func diffBlobs(out []byte) (from, to string) {
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "@@") {
+			break
+		}
+		rest, ok := strings.CutPrefix(line, "index ")
+		if !ok {
+			continue
+		}
+		rest, _, _ = strings.Cut(rest, " ")
+		from, to, ok = strings.Cut(rest, "..")
+		if !ok || strings.Contains(from, ",") {
+			return "", ""
+		}
+		return from, to
+	}
+	return "", ""
+}
+
+// oidMatches reports whether an abbreviated blob name from a diff names
+// full; either being unknown counts as a match.
+func oidMatches(abbrev, full string) bool {
+	return abbrev == "" || full == "" || strings.HasPrefix(full, abbrev)
 }
 
 // fileSize is the size reported with an unavailable preview: the working

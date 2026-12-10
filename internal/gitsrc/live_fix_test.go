@@ -227,3 +227,87 @@ func TestHeadInfoRejectsTruncatedLists(t *testing.T) {
 		t.Fatalf("truncated list accepted: %+v", h)
 	}
 }
+
+func TestUntrackedFileNamedDash(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "a\n"})
+	write(t, dir, "-", "dash content\n")
+	l, id := startLive(t, dir)
+	l.waitFor("untracked -", func() bool { return l.latest(id, "-").State == model.Untracked })
+	if d := l.diff(model.DiffRequest{Worktree: id, Path: "-", Side: model.SideUntracked, VersionSeq: 1}); hunkText(d) != "+dash content\n" {
+		t.Fatalf("diff = %+v", d)
+	}
+}
+
+// manual is a collector that only polls when the test says so.
+type manual struct {
+	c  *Collector
+	co *checkout
+	st *model.State
+	id string
+}
+
+func newManual(t *testing.T, dir string) *manual {
+	t.Helper()
+	repos, err := Discover(context.Background(), []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &manual{c: New(repos, time.Hour, func(context.Context, any) {}), st: model.NewState()}
+	ups, err := m.c.Initial(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.st.ApplyUpdate(ups[0])
+	m.co = m.c.initial[repos[0].Name][0]
+	m.id = m.co.tr.ident.ID
+	return m
+}
+
+func (m *manual) poll(t *testing.T) {
+	t.Helper()
+	u := m.c.poll(context.Background(), m.co)
+	if u.Worktree.Err != "" {
+		t.Fatal(u.Worktree.Err)
+	}
+	m.st.ApplyUpdate(u)
+}
+
+func (m *manual) load(side model.DiffSide, path string, seq int) model.Diff {
+	return m.c.LoadDiff(context.Background(), model.DiffRequest{Worktree: m.id, Path: path, Side: side, VersionSeq: seq})
+}
+
+// TestLoadDiffMatchesItsVersion: a preview never shows bytes newer than
+// the version asking for it.
+func TestLoadDiffMatchesItsVersion(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "one\n", "s.txt": "s\n"})
+	write(t, dir, "a.txt", "two\n")
+	write(t, dir, "s.txt", "s2\n")
+	gitT(t, dir, "add", "s.txt")
+	m := newManual(t, dir)
+	if d := m.load(model.SideUnstaged, "a.txt", 1); hunkText(d) != "-one\n+two\n" {
+		t.Fatalf("current version diff = %+v", d)
+	}
+
+	// Edited after the poll: the working tree no longer matches v1.
+	write(t, dir, "a.txt", "three\n")
+	if d := m.load(model.SideUnstaged, "a.txt", 1); d.Unavailable != changedWhileLoading {
+		t.Fatalf("edited between polls: %+v", d)
+	}
+	// Re-staged after the poll: the index no longer matches v1.
+	write(t, dir, "s.txt", "s3\n")
+	gitT(t, dir, "add", "s.txt")
+	if d := m.load(model.SideStaged, "s.txt", 1); d.Unavailable != changedWhileLoading {
+		t.Fatalf("restaged between polls: %+v", d)
+	}
+	// Committed (and polled): the version ended; nothing live to show.
+	gitT(t, dir, "commit", "-qm", "s", "s.txt")
+	m.poll(t)
+	if v, _ := m.st.LatestVersion(m.id, "s.txt"); v.State != model.Committed {
+		t.Fatalf("s.txt = %+v", v)
+	}
+	if d := m.load(model.SideStaged, "s.txt", 1); !strings.HasPrefix(d.Unavailable, "no longer changed") {
+		t.Fatalf("ended version: %+v", d)
+	}
+}
