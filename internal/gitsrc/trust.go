@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -31,12 +29,13 @@ var baseConfig = []string{
 }
 
 // guard neutralises the program-running drivers a checkout's own config
-// defines. It is re-read whenever one of the config files it came from
-// changes.
+// defines. It is read again before every poll and every diff: config can
+// change or become active at any time (an includeIf for a branch the
+// checkout switches to, an include target created later, a rewrite that
+// keeps size and mtime), and no file metadata reliably says so.
 type guard struct {
-	args     []string          // extra -c arguments for every call in the checkout
-	disabled bool              // some helper was neutralised: status may differ from plain git
-	files    map[string]string // config file → stat when read ("absent" when missing)
+	args     []string // extra -c arguments for every call in the checkout
+	disabled bool     // some helper was neutralised: status may differ from plain git
 }
 
 // untrustedScope reports whether a --show-scope value names checkout config.
@@ -45,37 +44,20 @@ func untrustedScope(scope string) bool { return scope == "local" || scope == "wo
 // readGuard reads the checkout's config without running anything (listing
 // config never invokes helpers) and builds its guard.
 func readGuard(ctx context.Context, dir string) (*guard, error) {
-	out, truncated, err := git(ctx, dir, nil, 4<<20, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-	if err != nil {
-		return nil, err
-	}
-	dirs := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
-	if truncated || len(dirs) != 2 {
-		return nil, fmt.Errorf("rev-parse: unexpected output %q", out)
-	}
-	g := &guard{files: map[string]string{}}
-	g.watch(filepath.Join(dirs[1], "config"))
-	g.watch(filepath.Join(dirs[0], "config.worktree"))
-
-	out, truncated, err = git(ctx, dir, nil, 4<<20, "config", "--list", "--show-scope", "--show-origin", "-z")
+	out, truncated, err := git(ctx, dir, nil, 4<<20, "config", "--list", "--show-scope", "--show-origin", "-z")
 	if err != nil {
 		return nil, err
 	}
 	if truncated {
 		return nil, errors.New("config over 4 MB")
 	}
+	g := &guard{}
 	filters, diffs := map[string]bool{}, map[string]bool{}
 	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	for i := 0; i+2 < len(fields); i += 3 {
-		scope, origin, kv := fields[i], fields[i+1], fields[i+2]
+		scope, kv := fields[i], fields[i+2] // fields[i+1] is the origin
 		if !untrustedScope(scope) {
 			continue
-		}
-		if file, ok := strings.CutPrefix(origin, "file:"); ok {
-			if !filepath.IsAbs(file) {
-				file = filepath.Join(dir, file)
-			}
-			g.watch(file)
 		}
 		key, val, _ := strings.Cut(kv, "\n")
 		section, rest, _ := strings.Cut(key, ".")
@@ -109,26 +91,6 @@ func readGuard(ctx context.Context, dir string) (*guard, error) {
 	}
 	g.disabled = g.disabled || len(filters)+len(diffs) > 0
 	return g, nil
-}
-
-func (g *guard) watch(file string) { g.files[file] = statKey(file) }
-
-// stale reports whether a config file the guard was built from changed.
-func (g *guard) stale() bool {
-	for f, st := range g.files {
-		if statKey(f) != st {
-			return true
-		}
-	}
-	return false
-}
-
-func statKey(file string) string {
-	fi, err := os.Stat(file)
-	if err != nil {
-		return "absent"
-	}
-	return fmt.Sprintf("%d:%d", fi.ModTime().UnixNano(), fi.Size())
 }
 
 func isFalse(v string) bool {

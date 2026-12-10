@@ -27,16 +27,21 @@ timeline filters, `f` follow/pause/catch up, `n`/`p` next/previous file, `+`/`-`
 
 Live mode only reads: every git call uses `--no-optional-locks`, never a pager, never prompts and
 has no network access. A monitored checkout's own configuration (`.git/config`,
-`config.worktree` and anything they include) is **untrusted**, because RepoLens is meant to watch
+`config.worktree`, and every file they include, including `includeIf` files that only apply on
+some branch or directory) is **untrusted**, because RepoLens is meant to watch
 agent workspaces and cloned repositories, and git can run programs named there:
 
 - always disabled: `core.fsmonitor` hooks, pagers (`--no-pager`, `GIT_PAGER=cat`),
   signature checks in `git log` (`log.showSignature=false`), external diff tools
   (`--no-ext-diff`, `GIT_EXTERNAL_DIFF` unset) and textconv (`--no-textconv`); `GIT_ASKPASS` and
   `SSH_ASKPASS` are unset;
-- per checkout: before its first scan RepoLens lists its config (listing runs nothing) and
-  blanks every `filter.<name>.clean/smudge/process` and `diff.<name>.command/textconv` it defines,
-  on every call; the list is re-read when one of those config files changes;
+- per checkout: before every scan and every diff RepoLens lists the config git would apply at
+  that moment (`git config --list --show-scope`; listing runs nothing) and blanks every
+  `filter.<name>.clean/smudge/process` and `diff.<name>.command/textconv` the checkout's own
+  scopes define, for the calls that follow. Re-listing each time, rather than watching files,
+  covers includes that become active on a branch switch, include targets created later and
+  rewrites that keep a file's size and mtime; it costs one extra `git config` call (about 1 ms)
+  per poll;
 - git never runs inside a submodule, where configuration that was never read applies: dirty
   submodules are not inspected (`--ignore-submodules=dirty`) and a submodule change is shown as
   the commit ids it moved between (`--submodule=short`, `diff.submodule=short`,
@@ -44,8 +49,8 @@ agent workspaces and cloned repositories, and git can run programs named there:
 
 A checkout whose helpers were neutralised shows `[helpers disabled]`: its status can differ from
 plain git (a file whose clean filter would hide a change shows as modified). Your global and system
-git config is trusted. The config files are re-checked before every scan; a program added in the
-milliseconds between that check and the git call is not covered, but whatever can write those
+git config is trusted. The config is listed again before every scan and diff; a program added in
+the milliseconds between that listing and the git calls that follow is not covered, but whatever can write those
 files can already run commands as you.
 
 ## Develop

@@ -111,26 +111,17 @@ func TestRepoConfigNeverRunsPrograms(t *testing.T) {
 	}
 }
 
-// TestGuardRereadsChangedConfig: a filter added after the guard was built
-// makes it stale; the new guard neutralises it.
+// TestGuardRereadsChangedConfig: a guard read after a filter was added
+// neutralises it.
 func TestGuardRereadsChangedConfig(t *testing.T) {
 	liveEnv(t)
 	dir := filepath.Join(t.TempDir(), "r")
 	gitT(t, filepath.Dir(dir), "init", "-q", dir)
 	g, err := readGuard(context.Background(), dir)
-	if err != nil || g.disabled || len(g.args) != 0 || g.stale() {
+	if err != nil || g.disabled || len(g.args) != 0 {
 		t.Fatalf("clean guard = %+v, %v", g, err)
 	}
-	time.Sleep(10 * time.Millisecond) // distinct mtime
-	f, err := os.OpenFile(filepath.Join(dir, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.WriteString("[filter \"Lfs.x\"]\n\tprocess = /bin/false\n")
-	f.Close()
-	if !g.stale() {
-		t.Fatal("guard not stale after config change")
-	}
+	appendFile(t, filepath.Join(dir, ".git", "config"), "[filter \"Lfs.x\"]\n\tprocess = /bin/false\n")
 	if g, err = readGuard(context.Background(), dir); err != nil || !g.disabled ||
 		!strings.Contains(strings.Join(g.args, " "), "filter.Lfs.x.process=") {
 		t.Fatalf("guard = %+v, %v", g, err)

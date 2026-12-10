@@ -76,3 +76,77 @@ func TestSubmoduleConfigNeverRuns(t *testing.T) {
 	m.poll(t)
 	noMarker(t, marker)
 }
+
+// TestGuardFollowsBranchSwitch: config included only on another branch
+// becomes active when the checkout switches to it; the next poll must
+// neutralise it.
+func TestGuardFollowsBranchSwitch(t *testing.T) {
+	liveEnv(t)
+	root := t.TempDir()
+	marker := filepath.Join(root, "marker")
+	hook := hookScript(t, root, marker)
+	dir := committedRepo(t, map[string]string{".gitattributes": "x filter=evil\n", "x": "hi\n"})
+	write(t, dir, ".git/evil.cfg", "[filter \"evil\"]\n\tclean = "+hook+"\n")
+	gitT(t, dir, "config", "includeIf.onbranch:agent.path", "evil.cfg")
+	gitT(t, dir, "branch", "agent")
+	m := newManual(t, dir)
+	// Switch without touching the working tree (a checkout would run git
+	// under the now active filter).
+	gitT(t, dir, "symbolic-ref", "HEAD", "refs/heads/agent")
+	write(t, dir, "x", "hj\n")
+	m.poll(t)
+	if d := m.load(model.SideUnstaged, "x", 1); d.Unavailable != "" {
+		t.Errorf("diff = %+v", d)
+	}
+	noMarker(t, marker)
+}
+
+// TestGuardFollowsLateInclude: an include target that did not exist when
+// the guard was read is created later, between a poll and a diff.
+func TestGuardFollowsLateInclude(t *testing.T) {
+	liveEnv(t)
+	root := t.TempDir()
+	marker := filepath.Join(root, "marker")
+	hook := hookScript(t, root, marker)
+	dir := committedRepo(t, map[string]string{".gitattributes": "x filter=evil\n", "x": "hi\n"})
+	gitT(t, dir, "config", "include.path", "late.cfg")
+	write(t, dir, "x", "hj\n")
+	m := newManual(t, dir)
+	write(t, dir, ".git/late.cfg", "[filter \"evil\"]\n\tclean = "+hook+"\n")
+	if d := m.load(model.SideUnstaged, "x", 1); d.Unavailable != "" {
+		t.Errorf("diff = %+v", d)
+	}
+	m.poll(t)
+	noMarker(t, marker)
+}
+
+// TestGuardIgnoresRestoredMtime: a same-size rewrite of the config that
+// restores its mtime must still be seen.
+func TestGuardIgnoresRestoredMtime(t *testing.T) {
+	liveEnv(t)
+	root := t.TempDir()
+	marker := filepath.Join(root, "marker")
+	hook := hookScript(t, root, marker)
+	dir := committedRepo(t, map[string]string{".gitattributes": "x filter=bb\n", "x": "hi\n"})
+	cfg := filepath.Join(dir, ".git", "config")
+	appendFile(t, cfg, "[filter \"aa\"]\n\tclean = "+hook+"\n")
+	m := newManual(t, dir)
+	fi, err := os.Stat(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(cfg)
+	b = []byte(strings.Replace(string(b), "[filter \"aa\"]", "[filter \"bb\"]", 1))
+	if err := os.WriteFile(cfg, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(cfg, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "x", "hj\n")
+	m.poll(t)
+	if d := m.load(model.SideUnstaged, "x", 1); d.Unavailable != "" {
+		t.Errorf("diff = %+v", d)
+	}
+	noMarker(t, marker)
+}
