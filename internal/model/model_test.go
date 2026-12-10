@@ -226,3 +226,24 @@ func TestReattributeInPlace(t *testing.T) {
 		t.Errorf("a2 changed: %s/%s", a2.Source, a2.Attribution)
 	}
 }
+
+// A re-attribution that reaches the state before its activity waits for
+// it (S8): the attribution was saved, the UI must show it.
+func TestReattributeBeforeActivity(t *testing.T) {
+	s := newTestState()
+	s.Apply(Event{Reattribute: &Reattribution{Activity: "a1", Source: SourceClaude, Attribution: AttributionDuringTurn, Turns: []string{"t1"}}})
+	s.Apply(Event{Reattribute: &Reattribution{Activity: "a1", Source: SourceClaude, Attribution: AttributionReported, Turns: []string{"t1"}}})
+	if len(s.Activities) != 0 {
+		t.Fatalf("re-attribution added activities: %+v", s.Activities)
+	}
+	s.Apply(Event{Activity: Activity{ID: "a1", Worktree: "api:main", Type: ActivitySave, Source: SourceUnknown}})
+	a1, _ := s.Activity("a1")
+	if a1.Source != SourceClaude || a1.Attribution != AttributionReported || len(a1.Turns) != 1 {
+		t.Errorf("a1 = %+v, want claude/reported linked to t1", a1)
+	}
+	// Applied once: a later copy of the activity is not re-attributed.
+	s.Apply(Event{Activity: Activity{ID: "a2", Worktree: "api:main", Type: ActivitySave, Source: SourceUnknown}})
+	if a2, _ := s.Activity("a2"); a2.Source != SourceUnknown {
+		t.Errorf("a2 = %+v", a2)
+	}
+}

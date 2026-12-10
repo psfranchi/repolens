@@ -5,6 +5,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 )
@@ -227,7 +228,14 @@ type State struct {
 	// Interactions are agent turns by ID (live agent monitoring).
 	Interactions map[string]Interaction
 	reviewed     map[reviewKey]string // review pointer: (worktree, path) → version ID
+	// waiting holds re-attributions that arrived before their activity
+	// (the attributor can be faster than the collector), oldest first.
+	waiting []Reattribution
 }
+
+// maxWaiting bounds re-attributions waiting for an activity that never
+// arrives.
+const maxWaiting = 256
 
 // NewState returns an empty State ready for use.
 func NewState() *State {
@@ -456,13 +464,15 @@ func (s *State) Apply(e Event) {
 	}
 	if e.Activity.ID != "" && !s.replaceAgent(e.Activity) {
 		s.Activities = append(s.Activities, e.Activity)
+		s.applyWaiting(e.Activity.ID)
 	}
 	if r := e.Reattribute; r != nil {
 		s.reattribute(*r)
 	}
 }
 
-// reattribute applies a Reattribution to the activity it names, if known.
+// reattribute applies a Reattribution to the activity it names, or keeps
+// it until that activity arrives.
 func (s *State) reattribute(r Reattribution) {
 	for i := range s.Activities {
 		if a := &s.Activities[i]; a.ID == r.Activity {
@@ -470,6 +480,26 @@ func (s *State) reattribute(r Reattribution) {
 			a.Turns = mergeTurns(a.Turns, r.Turns)
 			return
 		}
+	}
+	if len(s.waiting) >= maxWaiting {
+		s.waiting = s.waiting[1:]
+	}
+	s.waiting = append(s.waiting, r)
+}
+
+// applyWaiting applies, in arrival order, the re-attributions waiting for
+// activity id.
+func (s *State) applyWaiting(id string) {
+	var mine []Reattribution
+	s.waiting = slices.DeleteFunc(s.waiting, func(r Reattribution) bool {
+		if r.Activity == id {
+			mine = append(mine, r)
+			return true
+		}
+		return false
+	})
+	for _, r := range mine {
+		s.reattribute(r)
 	}
 }
 
