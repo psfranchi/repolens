@@ -71,3 +71,14 @@ its sandbox (`-s read-only` / `workspace-write`).
 
 - Per-role Claude models live in `.agents/agents/<role>.md` (`model_claude`); then `python3 scripts/agentic_sync.py`.
 - Move a row between engines here when experience says so; record why in one line under the table.
+
+## 6. Operating mode (user decision, 2026-12-10)
+
+- **Ask less.** Run plan → build → verify → review → fix without approval stops. Commit verified
+  milestone work (user authorized commits). Stop only for: push (user owns it; hook-enforced),
+  irreversible or public actions, new paid/external services, and genuine product forks.
+- **Product goal:** a viable AI-era tool: people run coding agents and monitor what they changed
+  across projects. Agent visibility is core; both adapters (Codex exec, Claude hooks) are release
+  blockers, not extras.
+- **Dogfood:** RepoLens development itself (Claude + Codex agents in this repo) is the first real
+  monitored workload. From milestone 2 on, run RepoLens against this repo.
