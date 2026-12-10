@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -207,18 +208,30 @@ type watchSet struct {
 	rescan chan struct{} // events were lost: rescan now
 
 	mu          sync.Mutex
-	first, last time.Time // the current burst
-	created     []string  // directories created since the last poll
-	gone        []string  // watched directories removed or renamed since the last poll
+	first, last time.Time       // the current burst
+	created     []string        // directories created since the last poll
+	gone        []string        // watched directories removed or renamed since the last poll
+	queued      map[string]bool // created and gone, deduplicated
 
-	mode string // non-empty: this checkout polls (the label it shows)
+	mode    string      // non-empty: this checkout polls (the label it shows)
+	polling atomic.Bool // mode is set: events are ignored
 }
+
+// maxPendingPaths caps the directories queued between polls; past it the
+// checkout's next wake is a full replan.
+const maxPendingPaths = 1024
 
 // event records an event for the checkout's loop. Only metadata is read:
 // whether a created path is a real directory (not a symlink to one).
 func (s *watchSet) event(ev fsnotify.Event) {
+	if s.polling.Load() {
+		return // the checkout polls; its interval covers the change
+	}
+	s.mu.Lock()
+	known := s.queued["c"+ev.Name]
+	s.mu.Unlock()
 	var dir bool
-	if ev.Has(fsnotify.Create) && !s.inGitdir(ev.Name) {
+	if ev.Has(fsnotify.Create) && !known && !s.inGitdir(ev.Name) {
 		fi, err := os.Lstat(ev.Name)
 		dir = err == nil && fi.IsDir()
 	}
@@ -229,13 +242,28 @@ func (s *watchSet) event(ev fsnotify.Event) {
 		s.first = now
 	}
 	s.last = now
-	if dir {
-		s.created = append(s.created, ev.Name)
-	}
-	if watchedGone {
-		s.gone = append(s.gone, ev.Name)
+	full := false
+	for _, q := range []struct {
+		on   bool
+		list *[]string
+		key  string
+	}{{dir, &s.created, "c" + ev.Name}, {watchedGone, &s.gone, "g" + ev.Name}} {
+		switch {
+		case !q.on || s.queued[q.key]:
+		case len(s.created)+len(s.gone) >= maxPendingPaths:
+			full = true
+		default:
+			if s.queued == nil {
+				s.queued = map[string]bool{}
+			}
+			s.queued[q.key] = true
+			*q.list = append(*q.list, ev.Name)
+		}
 	}
 	s.mu.Unlock()
+	if full {
+		signal(s.rescan) // too much to follow one by one: replan
+	}
 	signal(s.wake)
 }
 
@@ -291,7 +319,7 @@ func (s *watchSet) pending() (created, gone []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	created, gone = s.created, s.gone
-	s.created, s.gone = nil, nil
+	s.created, s.gone, s.queued = nil, nil, nil
 	return created, gone
 }
 
@@ -406,6 +434,7 @@ func (s *watchSet) free() int {
 // fallback gives up watching: the checkout polls every interval, labelled.
 func (s *watchSet) fallback(mode string) {
 	s.mode = mode
+	s.polling.Store(true)
 	s.drop(s.all())
 }
 
