@@ -83,13 +83,23 @@ func git(ctx context.Context, dir string, guard []string, limit int, args ...str
 	return stdout.buf.Bytes(), stdout.truncated, &gitError{msg: msg, code: code}
 }
 
-// gitEnv is the environment minus variables that make git run programs.
+// gitEnv is the environment minus variables that make git run programs, and
+// minus inherited repository and config overrides (RepoLens may be started
+// from a git hook or an agent's shell): those would point a scan at another
+// repository or inject config. GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM
+// only choose the user's own config files and are kept.
 func gitEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "GIT_EXTERNAL_DIFF", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PAGER", "PAGER":
+		case "GIT_EXTERNAL_DIFF", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PAGER", "PAGER",
+			"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+			"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+			"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT":
+			continue
+		}
+		if strings.HasPrefix(k, "GIT_CONFIG_KEY_") || strings.HasPrefix(k, "GIT_CONFIG_VALUE_") {
 			continue
 		}
 		env = append(env, kv)

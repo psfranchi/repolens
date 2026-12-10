@@ -56,15 +56,14 @@ type checkout struct {
 	key   string // WorktreeID of its path; the tracker's ID adds the registration
 	tr    *tracker
 	path  string
-	guard *guard // nil until the first scan reads the checkout's config
 	work  workCache
 	polls int
 }
 
-// liveCheckout is what LoadDiff needs to run git in a checkout.
+// liveCheckout is what LoadDiff needs to run git in a checkout. It holds no
+// guard: LoadDiff reads the checkout's config again before every diff.
 type liveCheckout struct {
-	path  string
-	guard []string
+	path string
 }
 
 // New returns a collector for repos that polls every interval and hands
@@ -241,20 +240,18 @@ func (c *Collector) scan(ctx context.Context, co *checkout) (model.Update, error
 	if st, err := os.Stat(co.path); err != nil || !st.IsDir() {
 		return model.Update{}, errors.New(missingError)
 	}
-	if co.guard == nil || co.guard.stale() {
-		g, err := readGuard(ctx, co.path)
-		if err != nil {
-			return model.Update{}, err
-		}
-		co.guard = g
-		co.tr.ident.HelpersDisabled = g.disabled
-		c.mu.Lock()
-		c.live[co.tr.ident.ID] = liveCheckout{path: co.path, guard: g.args}
-		c.mu.Unlock()
+	// The guard is read on every poll: see guard.
+	g, err := readGuard(ctx, co.path)
+	if err != nil {
+		return model.Update{}, err
 	}
+	co.tr.ident.HelpersDisabled = g.disabled
+	c.mu.Lock()
+	c.live[co.tr.ident.ID] = liveCheckout{path: co.path}
+	c.mu.Unlock()
 	// Dirty submodules are not inspected: that would run git inside them,
 	// under configuration this guard has not read.
-	out, truncated, err := git(ctx, co.path, co.guard.args, maxStatusBytes, "status", "--porcelain=v2", "-z", "--branch",
+	out, truncated, err := git(ctx, co.path, g.args, maxStatusBytes, "status", "--porcelain=v2", "-z", "--branch",
 		"--untracked-files=all", "--ignore-submodules=dirty")
 	if err != nil {
 		return model.Update{}, err
@@ -268,7 +265,7 @@ func (c *Collector) scan(ctx context.Context, co *checkout) (model.Update, error
 	}
 	var head *HeadInfo
 	if co.tr.started && !snap.Unborn && snap.OID != co.tr.snap.OID {
-		if head, err = headInfo(ctx, co.path, co.guard.args, snap.OID, co.tr.snap); err != nil {
+		if head, err = headInfo(ctx, co.path, g.args, snap.OID, co.tr.snap); err != nil {
 			return model.Update{}, err
 		}
 	}
@@ -433,19 +430,25 @@ func (c *Collector) LoadDiff(ctx context.Context, req model.DiffRequest) model.D
 	var args []string
 	switch req.Side {
 	case model.SideUnstaged:
-		args = []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "--", lit}
+		args = []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--ignore-submodules=dirty", "--", lit}
 	case model.SideStaged:
-		args = []string{"diff", "--cached", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--", lit}
+		args = []string{"diff", "--cached", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--", lit}
 		if req.OrigPath != "" {
 			args = append(args, ":(literal)"+req.OrigPath)
 		}
 	case model.SideUntracked:
 		// "./": a file named "-" would otherwise be read as stdin.
-		args = []string{"diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", "/dev/null", "./" + req.Path}
+		args = []string{"diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--", "/dev/null", "./" + req.Path}
 	case model.SideCommit:
-		args = []string{"show", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", "--diff-merges=first-parent", req.Commit, "--", lit}
+		args = []string{"show", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--diff-merges=first-parent", req.Commit, "--", lit}
 	}
-	out, truncated, err := git(ctx, lc.path, lc.guard, maxDiffBytes, args...)
+	// The guard is read again: the checkout's config may have changed, or
+	// become active, since the last poll.
+	g, err := readGuard(ctx, lc.path)
+	if err != nil {
+		return model.Diff{Unavailable: "diff failed: " + err.Error()}
+	}
+	out, truncated, err := git(ctx, lc.path, g.args, maxDiffBytes, args...)
 	if err != nil && !(req.Side == model.SideUntracked && exitCode(err) == 1) {
 		return model.Diff{Unavailable: "diff failed: " + err.Error()}
 	}
@@ -454,7 +457,7 @@ func (c *Collector) LoadDiff(ctx context.Context, req model.DiffRequest) model.D
 	}
 	d := ClassifyDiff(out, truncated, 0)
 	if d.Unavailable != "" {
-		d.Size = fileSize(ctx, lc, req)
+		d.Size = fileSize(ctx, lc.path, g.args, req)
 	}
 	return d
 }
@@ -510,16 +513,16 @@ func oidMatches(abbrev, full string) bool {
 
 // fileSize is the size reported with an unavailable preview: the working
 // file, or the blob in the commit.
-func fileSize(ctx context.Context, lc liveCheckout, req model.DiffRequest) int64 {
+func fileSize(ctx context.Context, dir string, guard []string, req model.DiffRequest) int64 {
 	if req.Side == model.SideCommit {
-		out, _, err := git(ctx, lc.path, lc.guard, 1<<10, "cat-file", "-s", req.Commit+":"+req.Path)
+		out, _, err := git(ctx, dir, guard, 1<<10, "cat-file", "-s", req.Commit+":"+req.Path)
 		if err != nil {
 			return 0
 		}
 		n, _ := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
 		return n
 	}
-	if fi, err := os.Lstat(filepath.Join(lc.path, req.Path)); err == nil {
+	if fi, err := os.Lstat(filepath.Join(dir, req.Path)); err == nil {
 		return fi.Size()
 	}
 	return 0

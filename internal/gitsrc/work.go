@@ -67,11 +67,16 @@ func contentID(path string, fi os.FileInfo) string {
 	case !fi.Mode().IsRegular() || fi.Size() > maxHashBytes:
 		return meta
 	}
-	f, err := os.Open(path)
+	// The path may have been swapped since fi was read: never follow a
+	// symlink nor wait on a FIFO, and hash only the regular file fi listed.
+	f, err := os.OpenFile(path, os.O_RDONLY|openNoWait, 0)
 	if err != nil {
 		return meta
 	}
 	defer f.Close()
+	if now, err := f.Stat(); err != nil || !now.Mode().IsRegular() || !os.SameFile(fi, now) {
+		return meta
+	}
 	h := sha256.New()
 	if _, err := io.Copy(h, io.LimitReader(f, maxHashBytes+1)); err != nil {
 		return meta
