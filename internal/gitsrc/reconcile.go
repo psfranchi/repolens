@@ -9,12 +9,23 @@ import (
 )
 
 // Fingerprint identifies one observed state of a dirty path: its status
-// letters, index blob and working-file metadata. A new fingerprint is a new
-// file version.
+// letters, the inputs of both comparisons (HEAD blob or rename source, index
+// blob) and the working file's content. A new fingerprint is a new file
+// version.
 type Fingerprint struct {
-	X, Y     byte
-	IndexOID string
-	Stat     string // "mtime-ns:size" from Lstat, or "absent"
+	X, Y          byte
+	AlsoUntracked bool // an untracked file sits at a path whose deletion is staged
+	OrigPath      string
+	HeadOID       string
+	IndexOID      string
+	Work          string // working content identity (see workID), or "absent"
+}
+
+// fingerprint is the fingerprint of a snapshot entry whose working content
+// identity is work.
+func fingerprint(e entry, s Snapshot, work string) Fingerprint {
+	return Fingerprint{X: e.X, Y: e.Y, AlsoUntracked: e.alsoUntracked, OrigPath: e.OrigPath,
+		HeadOID: s.HeadOID[e.Path], IndexOID: s.IndexOID[e.Path], Work: work}
 }
 
 // HeadInfo describes a new HEAD commit, fetched when HEAD moved.
@@ -59,7 +70,7 @@ func newTracker(ident model.Worktree) *tracker {
 
 // reconcile folds one successful poll into the tracker and returns the
 // resulting update. It does no IO: fp holds the fingerprint of every path in
-// cur, head is set when HEAD moved to a commit.
+// cur (see fingerprint), head is set when HEAD moved to a commit.
 func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadInfo, now time.Time) model.Update {
 	u := model.Update{Worktree: t.header(cur, now)}
 	if !t.started {
@@ -77,19 +88,19 @@ func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadIn
 
 	inCur := map[string]bool{}
 	var saved, staged []model.FileVersion
-	for _, f := range cur.Files {
-		inCur[f.Path] = true
-		old, had := t.fp[f.Path]
-		nfp := fp[f.Path]
+	for _, e := range cur.entries() {
+		inCur[e.Path] = true
+		old, had := t.fp[e.Path]
+		nfp := fp[e.Path]
 		if had && old == nfp {
 			continue
 		}
-		v := t.version(f, cur, now, "")
+		v := t.version(e, cur, now, "")
 		switch {
-		case had && old.Stat == nfp.Stat && headMoved:
+		case had && old.Work == nfp.Work && headMoved:
 			// Explained by the HEAD move (e.g. the staged half was committed).
 			u.Events = append(u.Events, model.Event{Version: &v})
-		case had && old.Stat == nfp.Stat:
+		case had && old.Work == nfp.Work:
 			staged = append(staged, v) // working file untouched: index change
 		default:
 			saved = append(saved, v)
@@ -122,9 +133,9 @@ func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadIn
 // one activity. A clean checkout produces no events.
 func (t *tracker) startup(u *model.Update, cur Snapshot, now time.Time) {
 	var vs []model.FileVersion
-	for _, f := range cur.Files {
-		vs = append(vs, t.version(f, cur, now, "At startup (dirty)"))
-		u.Worktree.DirtyAtStart = append(u.Worktree.DirtyAtStart, f.Path)
+	for _, e := range cur.entries() {
+		vs = append(vs, t.version(e, cur, now, "At startup (dirty)"))
+		u.Worktree.DirtyAtStart = append(u.Worktree.DirtyAtStart, e.Path)
 	}
 	summary := fmt.Sprintf("%d %s dirty at startup", len(vs), pluralFile(len(vs)))
 	t.activity(u, model.ActivitySave, vs, summary, now)
@@ -179,10 +190,11 @@ func (t *tracker) commit(h *HeadInfo) model.Commit {
 
 // version records a new version of a dirty path, with lazy diffs for the
 // sides it has and labels naming what they compare.
-func (t *tracker) version(f model.FileStatus, cur Snapshot, now time.Time, from string) model.FileVersion {
+func (t *tracker) version(f entry, cur Snapshot, now time.Time, from string) model.FileVersion {
 	t.seq[f.Path]++
 	seq := t.seq[f.Path]
-	v := model.FileVersion{ID: model.VersionID(t.ident.ID, f.Path, seq), Worktree: t.ident.ID, Path: f.Path, Seq: seq, ObservedAt: now}
+	v := model.FileVersion{ID: model.VersionID(t.ident.ID, f.Path, seq), Worktree: t.ident.ID, Path: f.Path, Seq: seq,
+		ObservedAt: now, OrigPath: f.OrigPath}
 	head := "HEAD " + short(cur.OID)
 	if cur.Unborn {
 		head = "HEAD (no commits)"
@@ -191,6 +203,9 @@ func (t *tracker) version(f model.FileStatus, cur Snapshot, now time.Time, from 
 	switch {
 	case f.Untracked:
 		v.State, v.From, v.To, v.Diff = model.Untracked, "untracked", "working tree", lazy
+	case f.alsoUntracked:
+		v.State, v.From, v.To, v.StagedDiff, v.Diff = model.Staged, head, "index, untracked file kept", lazy, lazy
+		v.WorkingUntracked = true
 	case f.Conflict || f.X == '.':
 		v.State, v.From, v.To, v.Diff = model.Uncommitted, "Index", "working tree", lazy
 	case f.Y == '.':

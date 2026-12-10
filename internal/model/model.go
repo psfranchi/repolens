@@ -125,6 +125,11 @@ type FileVersion struct {
 	CommitSHA  string
 	Diff       Diff // fixtures: the change; live: index → working tree
 	StagedDiff Diff // live only: HEAD → index
+	// Live only: OrigPath is the rename source of the staged side;
+	// WorkingUntracked means Diff shows an untracked file at the path
+	// (nothing → working tree) next to its staged deletion.
+	OrigPath         string
+	WorkingUntracked bool
 }
 
 // Label is the short version name, e.g. "v2".

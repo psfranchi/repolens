@@ -1,0 +1,124 @@
+package gitsrc
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/psfranchi/repolens/internal/model"
+)
+
+// startLive registers dir, applies Initial and starts polling every 20ms.
+func startLive(t *testing.T, dir string) (*live, string) {
+	t.Helper()
+	repos, err := Discover(context.Background(), []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &live{t: t, st: model.NewState(), msg: make(chan any, 1024)}
+	l.c = New(repos, 20*time.Millisecond, func(ctx context.Context, m any) { sendTo(ctx, l.msg, m) })
+	ups, err := l.c.Initial(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range ups {
+		l.st.ApplyUpdate(u)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	l.c.Start(ctx)
+	t.Cleanup(func() { cancel(); l.c.Close() })
+	return l, WorktreeID(repos[0].Name, dir)
+}
+
+// committedRepo creates a repository with the files committed.
+func committedRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "repo")
+	gitT(t, filepath.Dir(dir), "init", "-q", dir)
+	for name, content := range files {
+		write(t, dir, name, content)
+	}
+	gitT(t, dir, "add", ".")
+	gitT(t, dir, "commit", "-qm", "init")
+	return dir
+}
+
+// drain applies every update that arrives within d.
+func (l *live) drain(d time.Duration) {
+	deadline := time.After(d)
+	for {
+		select {
+		case m := <-l.msg:
+			l.st.ApplyUpdate(m.(model.Update))
+		case <-deadline:
+			return
+		}
+	}
+}
+
+func (l *live) versions(id, path string) int {
+	n := 0
+	for _, v := range l.st.Versions {
+		if v.Worktree == id && v.Path == path {
+			n++
+		}
+	}
+	return n
+}
+
+func TestLiveStagedDeletionWithUntrackedFile(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"x.txt": "kept\n"})
+	l, id := startLive(t, dir)
+	gitT(t, dir, "rm", "-q", "--cached", "x.txt")
+	l.waitFor("staged deletion", func() bool { return l.matchesGit(id, dir) && l.latest(id, "x.txt").Seq == 1 })
+	l.drain(100 * time.Millisecond)
+	v := l.latest(id, "x.txt")
+	if n := l.versions(id, "x.txt"); n != 1 || v.State != model.Staged || !v.WorkingUntracked {
+		t.Fatalf("%d versions, latest %+v", n, v)
+	}
+	if got := l.st.ToReview(id); len(got) != 1 || got[0].ID != v.ID {
+		t.Fatalf("to review = %+v", got)
+	}
+	st := l.diff(model.DiffRequest{Worktree: id, Path: "x.txt", Side: model.SideStaged, VersionSeq: v.Seq})
+	un := l.diff(model.DiffRequest{Worktree: id, Path: "x.txt", Side: model.SideUntracked, VersionSeq: v.Seq})
+	if hunkText(st) != "-kept\n" || hunkText(un) != "+kept\n" {
+		t.Fatalf("staged %+v\nuntracked %+v", st, un)
+	}
+}
+
+func TestLiveContentIdentity(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "one\n"})
+	l, id := startLive(t, dir)
+	path := filepath.Join(dir, "a.txt")
+	write(t, dir, "a.txt", "two\n")
+	l.waitFor("edit", func() bool { return l.latest(id, "a.txt").Seq == 1 })
+
+	// Touch without a change: no new version.
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	l.drain(300 * time.Millisecond)
+	if v := l.latest(id, "a.txt"); v.Seq != 1 {
+		t.Fatalf("touch made a version: %+v", v)
+	}
+
+	// Same size, same mtime, different bytes: a new version.
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "a.txt", "tw0\n")
+	if err := os.Chtimes(path, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	l.waitFor("same-size rewrite", func() bool { return l.latest(id, "a.txt").Seq == 2 })
+	if d := l.diff(model.DiffRequest{Worktree: id, Path: "a.txt", Side: model.SideUnstaged, VersionSeq: 2}); !strings.Contains(hunkText(d), "+tw0") {
+		t.Fatalf("diff = %+v", d)
+	}
+}

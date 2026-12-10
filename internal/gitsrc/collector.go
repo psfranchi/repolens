@@ -45,6 +45,8 @@ type checkout struct {
 	tr    *tracker
 	path  string
 	guard *guard // nil until the first scan reads the checkout's config
+	work  workCache
+	polls int
 }
 
 // liveCheckout is what LoadDiff needs to run git in a checkout.
@@ -242,7 +244,7 @@ func (c *Collector) scan(ctx context.Context, co *checkout) (model.Update, error
 			return model.Update{}, err
 		}
 	}
-	u := reconcile(co.tr, snap, fingerprints(co.path, snap), head, time.Now())
+	u := reconcile(co.tr, snap, co.fingerprints(snap), head, time.Now())
 	c.mu.Lock()
 	for _, e := range u.Events {
 		if v := e.Version; v != nil {
@@ -253,15 +255,20 @@ func (c *Collector) scan(ctx context.Context, co *checkout) (model.Update, error
 	return u, nil
 }
 
-// fingerprints Lstats every path in the snapshot.
-func fingerprints(dir string, s Snapshot) map[string]Fingerprint {
-	fp := make(map[string]Fingerprint, len(s.Files))
-	for _, f := range s.Files {
-		st := "absent"
-		if fi, err := os.Lstat(filepath.Join(dir, f.Path)); err == nil {
-			st = fmt.Sprintf("%d:%d", fi.ModTime().UnixNano(), fi.Size())
-		}
-		fp[f.Path] = Fingerprint{X: f.X, Y: f.Y, IndexOID: s.IndexOID[f.Path], Stat: st}
+// fingerprints identifies every path in the snapshot, hashing the working
+// content of paths whose metadata changed.
+func (co *checkout) fingerprints(s Snapshot) map[string]Fingerprint {
+	es := s.entries()
+	paths := make([]string, len(es))
+	for i, e := range es {
+		paths[i] = e.Path
+	}
+	co.polls++
+	var ids map[string]string
+	ids, co.work = workIDs(co.path, paths, co.work, co.polls%rehashEvery == 0)
+	fp := make(map[string]Fingerprint, len(es))
+	for _, e := range es {
+		fp[e.Path] = fingerprint(e, s, ids[e.Path])
 	}
 	return fp
 }

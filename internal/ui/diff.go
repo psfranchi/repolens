@@ -99,7 +99,11 @@ func (m *Model) diffLayout(s screen, w int) (header, body []string) {
 	}
 	body = append(body, styleInfo.Render("HEAD → index (staged)"))
 	body = append(body, renderDiffBody(v.Path, v.StagedDiff, s.context)...)
-	body = append(body, "", styleInfo.Render("Index → working tree (unstaged)"))
+	second := "Index → working tree (unstaged)"
+	if v.WorkingUntracked {
+		second = "Untracked file in the working tree"
+	}
+	body = append(body, "", styleInfo.Render(second))
 	if !present(v.Diff) {
 		return header, append(body, styleDim.Render("  no unstaged changes"))
 	}
@@ -250,13 +254,16 @@ func (m *Model) loadCurrent() tea.Cmd {
 		req := model.DiffRequest{Worktree: v.Worktree, Path: v.Path, VersionSeq: v.Seq}
 		if v.StagedDiff.Lazy {
 			r := req
-			r.Side, r.OrigPath = model.SideStaged, m.origPath(v.Worktree, v.Path)
+			r.Side, r.OrigPath = model.SideStaged, v.OrigPath
+			if r.OrigPath == "" {
+				r.OrigPath = m.origPath(v.Worktree, v.Path)
+			}
 			cmds = append(cmds, m.load(r, diffLoadedMsg{version: v.ID, staged: true}))
 		}
 		if v.Diff.Lazy {
 			r := req
 			r.Side = model.SideUnstaged
-			if v.State == model.Untracked {
+			if v.State == model.Untracked || v.WorkingUntracked {
 				r.Side = model.SideUntracked
 			}
 			cmds = append(cmds, m.load(r, diffLoadedMsg{version: v.ID}))

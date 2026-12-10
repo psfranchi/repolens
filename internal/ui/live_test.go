@@ -250,6 +250,20 @@ func TestLivePartialShowsBothSides(t *testing.T) {
 		"Index → working tree (unstaged)", "+ new a.go", "partially staged, not committed")
 }
 
+func TestLiveStagedDeletionWithUntrackedFile(t *testing.T) {
+	m, src := newLive(t, 80, 30)
+	v := liveVersion(liveA, "a.go", 2, model.Staged, fixedNow)
+	v.To, v.Diff, v.WorkingUntracked, v.OrigPath = "index, untracked file kept", model.Diff{Lazy: true}, true, "old.go"
+	send(m, saveUpdate(liveWorktree(liveA, "alpha", "main", false, model.FileStatus{Path: "a.go", X: 'D', Y: '.'},
+		model.FileStatus{Path: "a.go", X: '?', Y: '?', Untracked: true}), v, "a#2"))
+	pressRun(m, "enter", "enter")
+	if len(src.calls) != 2 || src.calls[0].Side != model.SideStaged || src.calls[0].OrigPath != "old.go" ||
+		src.calls[1].Side != model.SideUntracked {
+		t.Fatalf("calls = %+v", src.calls)
+	}
+	mustContain(t, m, "HEAD → index (staged)", "Untracked file in the working tree")
+}
+
 func TestLiveCommitFileLoadsLazily(t *testing.T) {
 	m, src := newLive(t, 80, 24)
 	c := model.Commit{SHA: "fed4321", Worktree: liveA, Subject: "fix it", Author: "T", Time: fixedNow,

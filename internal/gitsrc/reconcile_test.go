@@ -23,13 +23,15 @@ type poll struct {
 	detached bool
 	unborn   bool
 	files    []model.FileStatus
-	stat     map[string]string // path → stat; default "s1"
+	stat     map[string]string // path → working content identity; default "s1"
 	index    map[string]string // path → index OID; default "i1"
+	heads    map[string]string // path → HEAD blob OID; default none
 	head     *HeadInfo
 }
 
 func (p poll) snapshot() (Snapshot, map[string]Fingerprint) {
-	s := Snapshot{OID: p.oid, Branch: p.branch, Detached: p.detached, Unborn: p.unborn, Files: p.files, IndexOID: map[string]string{}}
+	s := Snapshot{OID: p.oid, Branch: p.branch, Detached: p.detached, Unborn: p.unborn, Files: p.files,
+		IndexOID: map[string]string{}, HeadOID: p.heads}
 	if s.OID == "" && !s.Unborn {
 		s.OID = oid1
 	}
@@ -38,14 +40,17 @@ func (p poll) snapshot() (Snapshot, map[string]Fingerprint) {
 	}
 	fp := map[string]Fingerprint{}
 	for _, f := range p.files {
-		st, ix := "s1", "i1"
-		if v, ok := p.stat[f.Path]; ok {
+		s.IndexOID[f.Path] = "i1"
+		if v, ok := p.index[f.Path]; ok {
+			s.IndexOID[f.Path] = v
+		}
+	}
+	for _, e := range s.entries() {
+		st := "s1"
+		if v, ok := p.stat[e.Path]; ok {
 			st = v
 		}
-		if v, ok := p.index[f.Path]; ok {
-			ix = v
-		}
-		fp[f.Path] = Fingerprint{X: f.X, Y: f.Y, IndexOID: ix, Stat: st}
+		fp[e.Path] = fingerprint(e, s, st)
 	}
 	return s, fp
 }
@@ -134,6 +139,19 @@ func TestReconcile(t *testing.T) {
 			[]string{"save[a.txt@v1 Uncommitted] "}},
 		{"rename", []poll{{}, {files: []model.FileStatus{{Path: "b.txt", OrigPath: "a.txt", X: 'R', Y: '.'}}}},
 			[]string{"save[b.txt@v1 Staged] "}},
+		{"staged deletion with the file kept", []poll{{}, {files: []model.FileStatus{fs("x", 'D', '.'), untracked("x")}}},
+			[]string{"save[x@v1 Staged] "}},
+		{"startup staged deletion with the file kept", []poll{{files: []model.FileStatus{fs("x", 'D', '.'), untracked("x")}}},
+			[]string{"save[x@v1 Staged] 1 file dirty at startup"}},
+		{"soft reset under a staged file", []poll{
+			{files: []model.FileStatus{staged("a.txt")}, heads: map[string]string{"a.txt": "h1"}},
+			{oid: oid2, files: []model.FileStatus{staged("a.txt")}, heads: map[string]string{"a.txt": "h2"},
+				head: &HeadInfo{OID: oid2, Parents: []string{"zzz"}}}},
+			[]string{"head[] HEAD moved to 2222222 (reset/rebase?)", "-[a.txt@v2 Staged]"}},
+		{"rename source changed", []poll{
+			{files: []model.FileStatus{{Path: "b.txt", OrigPath: "a.txt", X: 'R', Y: '.'}}},
+			{files: []model.FileStatus{{Path: "b.txt", OrigPath: "c.txt", X: 'R', Y: '.'}}}},
+			[]string{"stage[b.txt@v2 Staged] "}},
 		{"branch switch", []poll{{}, {oid: oid2, branch: "feat", head: &HeadInfo{OID: oid2}}},
 			[]string{"head[] switched to feat at 2222222"}},
 		{"reset", []poll{{}, {oid: oid2, head: &HeadInfo{OID: oid2, Parents: []string{"zzz"}}}},
@@ -246,5 +264,30 @@ func TestWorthSendingIgnoresTimings(t *testing.T) {
 	c := run(t, tr, poll{files: []model.FileStatus{modified("x")}})
 	if !tr.worthSending(c) {
 		t.Fatal("status change not sent")
+	}
+}
+
+func TestReconcileStagedDeletionWithUntrackedFile(t *testing.T) {
+	u := run(t, newTestTracker(), poll{}, poll{files: []model.FileStatus{fs("x", 'D', '.'), untracked("x")}})
+	if len(u.Events) != 1 {
+		t.Fatalf("events = %+v", u.Events)
+	}
+	v := u.Events[0].Version
+	if v.State != model.Staged || !v.WorkingUntracked || !v.StagedDiff.Lazy || !v.Diff.Lazy || v.From != "HEAD 1111111" {
+		t.Fatalf("version = %+v", v)
+	}
+}
+
+func TestReconcileCarriesComparisonInputs(t *testing.T) {
+	tr := newTestTracker()
+	run(t, tr, poll{files: []model.FileStatus{{Path: "b.txt", OrigPath: "a.txt", X: 'R', Y: '.'}}})
+	u := run(t, tr, poll{files: []model.FileStatus{{Path: "b.txt", OrigPath: "c.txt", X: 'R', Y: '.'}}})
+	if v := u.Events[0].Version; v.OrigPath != "c.txt" {
+		t.Fatalf("version = %+v", v)
+	}
+	u = run(t, tr, poll{oid: oid2, files: []model.FileStatus{{Path: "b.txt", OrigPath: "c.txt", X: 'R', Y: '.'}},
+		heads: map[string]string{"b.txt": "h2"}, head: &HeadInfo{OID: oid2, Parents: []string{"zzz"}}})
+	if v := u.Events[1].Version; v.From != "HEAD 2222222" || v.Seq != 3 {
+		t.Fatalf("after reset = %+v", v)
 	}
 }

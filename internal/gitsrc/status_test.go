@@ -1,6 +1,7 @@
 package gitsrc
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -66,6 +67,7 @@ func TestParseStatus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			got.HeadOID = nil // checked in TestParseStatusHeadOID
 			tc.want.IndexOID = tc.index
 			if tc.want.IndexOID == nil {
 				tc.want.IndexOID = map[string]string{}
@@ -74,6 +76,25 @@ func TestParseStatus(t *testing.T) {
 				t.Errorf("got  %+v\nwant %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestParseStatusHeadOID(t *testing.T) {
+	got, err := ParseStatus(readTestdata(t, "status_staged.z"))
+	if err != nil || got.HeadOID["a.txt"] != blobA {
+		t.Fatalf("HeadOID = %v, %v", got.HeadOID, err)
+	}
+}
+
+func TestEntriesMergeStagedDeletionWithUntrackedFile(t *testing.T) {
+	s := Snapshot{Files: []model.FileStatus{fs("a", 'M', '.'), fs("x", 'D', '.'), untracked("x"), untracked("n")}}
+	var got []string
+	for _, e := range s.entries() {
+		got = append(got, fmt.Sprintf("%c%c %s %t", e.X, e.Y, e.Path, e.alsoUntracked))
+	}
+	want := []string{"M. a false", "D. x true", "?? n false"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("entries = %q", got)
 	}
 }
 
