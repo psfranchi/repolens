@@ -54,9 +54,13 @@ agent workspaces and cloned repositories, and git can run programs named there:
 
 A checkout whose helpers were neutralised shows `[helpers disabled]`: its status can differ from
 plain git (a file whose clean filter would hide a change shows as modified). Your global and system
-git config is trusted. The config is listed again before every scan and diff; a program added in
-the milliseconds between that listing and the git calls that follow is not covered, but whatever
-can write those files can already run commands as you.
+git config is trusted. The config is listed again before every scan and diff, but a window of a
+few milliseconds remains between that listing and each git call that follows. A sandboxed agent
+(for example in a container with only the checkout mounted) that rapidly rewrites `.git/config`,
+or flips `HEAD` to activate an `includeIf "onbranch:…"` include, could win that race and get a
+filter or diff driver run on the host, outside its sandbox. Git offers no switch to ignore a
+repository's local config, so RepoLens cannot close the window itself. For sandboxed agents,
+mount `.git` read-only inside the sandbox, or run RepoLens inside the sandbox.
 
 Trusting your global config has a residual: a filter you configured globally (for example
 git-lfs's `filter.lfs.*`) still runs on a monitored checkout's content whenever that checkout's
