@@ -1,0 +1,162 @@
+package agent
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// claudePayload is the subset of a Claude Code hook payload RepoLens
+// reads (docs/research/agent-hooks.md). tool_input and tool_response are
+// decoded only into the fields below: contents never leave the parser.
+type claudePayload struct {
+	SessionID    string          `json:"session_id"`
+	Cwd          string          `json:"cwd"`
+	Event        string          `json:"hook_event_name"`
+	PromptID     string          `json:"prompt_id"`
+	AgentID      string          `json:"agent_id"`
+	AgentType    string          `json:"agent_type"`
+	ToolName     string          `json:"tool_name"`
+	ToolUseID    string          `json:"tool_use_id"`
+	ToolInput    json.RawMessage `json:"tool_input"`
+	ToolResponse json.RawMessage `json:"tool_response"`
+	DurationMS   int64           `json:"duration_ms"`
+	Error        any             `json:"error"`
+	IsInterrupt  bool            `json:"is_interrupt"`
+	Prompt       string          `json:"prompt"`
+	LastMessage  string          `json:"last_assistant_message"`
+	Reason       string          `json:"reason"`
+	Background   json.RawMessage `json:"background_tasks"` // decoded leniently
+}
+
+type claudeToolInput struct {
+	FilePath     string `json:"file_path"`
+	NotebookPath string `json:"notebook_path"`
+	Command      string `json:"command"`
+}
+
+type claudeToolResponse struct {
+	Type string `json:"type"` // Write: "create" or "update"
+}
+
+// taskNotification starts the prompt Claude Code submits itself when a
+// background subagent finishes.
+const taskNotification = "<task-notification>"
+
+// ParseClaude reads one Claude Code hook payload received at recv.
+func ParseClaude(raw []byte, recv time.Time, opt Options) Event {
+	ev := Event{Provider: Claude, Kind: KindUnknown, RecvAt: recv}
+	var p claudePayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		ev.Status = StatusUnknown
+		return ev
+	}
+	ev.SessionID, ev.Name, ev.TurnKey = p.SessionID, p.Event, p.PromptID
+	ev.Cwd = absPath(p.Cwd, "")
+	ev.AgentID, ev.AgentType = p.AgentID, p.AgentType
+	switch p.Event {
+	case "SessionStart":
+		ev.Kind = KindSessionStart
+	case "SessionEnd":
+		ev.Kind, ev.Summary = KindSessionEnd, Command(p.Reason)
+	case "UserPromptSubmit":
+		ev.Kind = KindPrompt
+		if strings.HasPrefix(strings.TrimSpace(p.Prompt), taskNotification) {
+			ev.Continuation = true // agent-made: never user text
+		} else if opt.Text {
+			ev.Prompt = Text(p.Prompt)
+		}
+	case "PostToolUse", "PostToolUseFailure":
+		ev.Kind, ev.Tool, ev.ToolUseID, ev.Duration = KindTool, p.ToolName, p.ToolUseID, p.DurationMS
+		claudeTool(&ev, p, opt)
+	case "SubagentStart":
+		ev.Kind = KindSubagentStart
+	case "SubagentStop":
+		ev.Kind, ev.Status = KindSubagentStop, StatusCompleted
+	case "Stop":
+		ev.Kind, ev.Status = KindStop, StatusCompleted
+		ev.Background = runningTasks(p.Background)
+		if opt.Text {
+			ev.Response = Text(p.LastMessage)
+		}
+	case "StopFailure":
+		ev.Kind, ev.Status, ev.Summary = KindStopFailure, StatusFailed, errorText(p.Error)
+	case "Interrupt":
+		ev.Kind, ev.Status = KindInterrupt, StatusInterrupted
+	}
+	if ev.SessionID == "" {
+		ev.Kind = KindUnknown // nothing to attach it to
+	}
+	return ev
+}
+
+// claudeTool fills a tool event: status, a command summary and the files
+// a file tool reported changing (on success only).
+func claudeTool(ev *Event, p claudePayload, opt Options) {
+	var in claudeToolInput
+	_ = json.Unmarshal(p.ToolInput, &in) // absent or odd input: no paths, no summary
+	if in.Command != "" {
+		ev.Summary = Command(in.Command)
+	}
+	if p.Event == "PostToolUseFailure" {
+		ev.Status = StatusFailed
+		if p.IsInterrupt {
+			ev.Status = StatusInterrupted
+		}
+		if ev.Summary == "" {
+			ev.Summary = errorText(p.Error)
+		}
+		return
+	}
+	ev.Status = StatusCompleted
+	switch p.ToolName {
+	case "Write":
+		var resp claudeToolResponse
+		_ = json.Unmarshal(p.ToolResponse, &resp)
+		op := OpUpdate
+		if resp.Type == "create" {
+			op = OpAdd
+		}
+		addPath(ev, in.FilePath, op, opt)
+	case "Edit", "MultiEdit":
+		addPath(ev, in.FilePath, OpUpdate, opt)
+	case "NotebookEdit":
+		addPath(ev, in.NotebookPath, OpUpdate, opt)
+	}
+}
+
+func addPath(ev *Event, p string, op Op, opt Options) {
+	if p = absPath(p, ev.Cwd); p != "" {
+		ev.Paths = append(ev.Paths, change(p, "", op, opt))
+	}
+}
+
+// runningTasks lists the ids of background tasks still running; an
+// unreadable list is empty.
+func runningTasks(raw json.RawMessage) []string {
+	var tasks []struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	_ = json.Unmarshal(raw, &tasks)
+	var ids []string
+	for _, t := range tasks {
+		if t.ID != "" && (t.Status == "running" || t.Status == "") {
+			ids = append(ids, t.ID)
+		}
+	}
+	return ids
+}
+
+// errorText summarizes an error field: a string, or a JSON value.
+func errorText(v any) string {
+	switch e := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return Command(e)
+	default:
+		b, _ := json.Marshal(e)
+		return Command(string(b))
+	}
+}

@@ -1,0 +1,9 @@
+not json
+[]
+{}
+{"hook_event_name":"PostToolUse","tool_name":"Write"}
+{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Write","tool_input":"oops","tool_response":7}
+{"session_id":"s","hook_event_name":"SomethingNew","x":1}
+{"session_id":42,"hook_event_name":"Stop"}
+{"session_id":"s","hook_event_name":"Stop","background_tasks":"nope"}
+{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":

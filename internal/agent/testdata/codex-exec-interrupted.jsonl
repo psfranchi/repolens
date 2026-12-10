@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"01a2615b-5244-7a12-a1d4-5707b5a990dc"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll run `sleep 60` in the repository and wait for it to finish."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/usr/bin/zsh -c 'sleep 60'","aggregated_output":"","exit_code":null,"status":"in_progress"}}

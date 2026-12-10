@@ -1,0 +1,116 @@
+// Package agent turns coding-agent activity (Claude Code hooks, Codex
+// hooks, Codex exec JSON lines) into sanitized Events, and carries them
+// from the `repolens ingest` hook command to the monitor through an
+// append-only spool.
+//
+// Parsers never fail: a payload they cannot read becomes a KindUnknown
+// event, so the monitor can count it without losing anything else. File
+// contents, edit strings, patch bodies and command output are dropped at
+// parse time; commands are truncated and redacted; prompt and response
+// text is kept only when the caller asks for it.
+//
+// The package imports only model, snapshot and the standard library.
+package agent
+
+import "time"
+
+// Provider is the agent that produced an event.
+type Provider string
+
+const (
+	Claude Provider = "claude"
+	Codex  Provider = "codex"
+)
+
+// Kind is what an event marks in a session.
+type Kind string
+
+const (
+	KindSessionStart  Kind = "session_start"
+	KindSessionEnd    Kind = "session_end"
+	KindPrompt        Kind = "prompt"
+	KindTool          Kind = "tool"
+	KindSubagentStart Kind = "subagent_start"
+	KindSubagentStop  Kind = "subagent_stop"
+	KindStop          Kind = "stop"
+	KindStopFailure   Kind = "stop_failure"
+	KindInterrupt     Kind = "interrupt"
+	KindUnknown       Kind = "unknown" // unreadable or not one RepoLens uses
+)
+
+// Status is how a tool call or turn ended.
+type Status string
+
+const (
+	StatusCompleted   Status = "completed"
+	StatusFailed      Status = "failed"
+	StatusInterrupted Status = "interrupted"
+	StatusUnknown     Status = "unknown"
+)
+
+// Op is what the agent reported doing to a file.
+type Op string
+
+const (
+	OpAdd    Op = "add"
+	OpUpdate Op = "update"
+	OpDelete Op = "delete"
+	OpRename Op = "rename" // From is the old path
+)
+
+// PathChange is one file an agent reported changing. Path is absolute.
+type PathChange struct {
+	Path string `json:"path"`
+	Op   Op     `json:"op"`
+	From string `json:"from,omitempty"` // OpRename: the old absolute path
+	// Excluded: the path matches the snapshot exclusions; it is recorded
+	// but its content is never shown.
+	Excluded bool `json:"excluded,omitempty"`
+}
+
+// Event is one sanitized agent event.
+type Event struct {
+	Provider  Provider `json:"provider"`
+	SessionID string   `json:"session_id,omitempty"`
+	// TurnKey identifies the user turn inside the session: Claude
+	// prompt_id, Codex turn_id, or the exec turn sequence ("1", "2", …).
+	TurnKey string `json:"turn_key,omitempty"`
+	// Continuation: a prompt the agent made itself (Claude
+	// <task-notification> after a background subagent), not user input.
+	Continuation bool   `json:"continuation,omitempty"`
+	Kind         Kind   `json:"kind"`
+	Name         string `json:"name,omitempty"` // provider event name, e.g. "PostToolUse"
+	Tool         string `json:"tool,omitempty"`
+	ToolUseID    string `json:"tool_use_id,omitempty"`
+	AgentID      string `json:"agent_id,omitempty"` // set inside a subagent
+	AgentType    string `json:"agent_type,omitempty"`
+	Status       Status `json:"status,omitempty"`
+	// Summary is short and redacted: a truncated shell command, an end
+	// reason or an error.
+	Summary  string       `json:"summary,omitempty"`
+	Paths    []PathChange `json:"paths,omitempty"`
+	Cwd      string       `json:"cwd,omitempty"`
+	RecvAt   time.Time    `json:"recv_at"`
+	Duration int64        `json:"duration_ms,omitempty"` // provider-reported; start ≈ RecvAt − Duration
+	ExitCode *int         `json:"exit_code,omitempty"`   // shell commands, when known
+	// Background lists subagents/tasks still running at a Stop: the turn's
+	// window stays open until they stop.
+	Background []string `json:"background,omitempty"`
+	// Prompt and Response are stored only when the repository opted in to
+	// agent text (Options.Text); redacted and capped.
+	Prompt   string `json:"prompt,omitempty"`
+	Response string `json:"response,omitempty"`
+}
+
+// Start estimates when the event's work started from its duration.
+func (e Event) Start() time.Time {
+	return e.RecvAt.Add(-time.Duration(e.Duration) * time.Millisecond)
+}
+
+// StreamParser reads a line-oriented event stream (Codex exec --json),
+// one line at a time, and finishes at end of input. It never fails:
+// unreadable lines become KindUnknown events.
+type StreamParser interface {
+	Line(line []byte, recv time.Time) []Event
+	End(recv time.Time) []Event
+}
