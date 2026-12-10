@@ -163,8 +163,15 @@ func firstParentArg(on bool) []string {
 
 // changedFiles maps each of rng's newest n commits to the paths it
 // changed (against its first parent; a root commit lists all its files).
+// Renames are listed as their two paths (--no-renames): a rename source
+// that leaves status was committed too.
+//
+// With -z each commit is "\x00\x01<sha>\x00" (the format's leading NUL
+// makes an empty field, which no path can be), then "\n<path>\x00" for the
+// first path and "<path>\x00" for the rest. Headers and paths are told apart
+// by position, never by content.
 func changedFiles(ctx context.Context, dir string, guard []string, rng string, n int, firstParent bool) (map[string][]string, error) {
-	args := []string{"log", "-z", "--name-only", "--root", "--format=%x01%H", "--diff-merges=first-parent",
+	args := []string{"log", "-z", "--name-only", "--no-renames", "--root", "--format=%x00%x01%H", "--diff-merges=first-parent",
 		fmt.Sprintf("--max-count=%d", n)}
 	args = append(args, firstParentArg(firstParent)...)
 	out, truncated, err := git(ctx, dir, guard, maxListBytes, append(args, rng, "--")...)
@@ -174,19 +181,29 @@ func changedFiles(ctx context.Context, dir string, guard []string, rng string, n
 	if truncated {
 		return nil, errors.New("log: commit file lists over the limit")
 	}
+	return parseChangedFiles(strings.Split(string(out), "\x00")), nil
+}
+
+func parseChangedFiles(fields []string) map[string][]string {
 	files := map[string][]string{}
-	sha := ""
-	for _, f := range strings.Split(string(out), "\x00") {
-		if c, ok := strings.CutPrefix(f, "\x01"); ok {
-			sha = c
+	sha, first := "", false
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if f == "" {
+			if i+1 < len(fields) && strings.HasPrefix(fields[i+1], "\x01") {
+				sha, first = fields[i+1][1:], true
+				i++
+			}
 			continue
 		}
-		// The first path after a commit header starts with a newline.
-		if f = strings.TrimPrefix(f, "\n"); f != "" && sha != "" {
+		if first {
+			f, first = strings.TrimPrefix(f, "\n"), false
+		}
+		if sha != "" && f != "" {
 			files[sha] = append(files[sha], f)
 		}
 	}
-	return files, nil
+	return files
 }
 
 func countCommits(ctx context.Context, dir string, guard []string, rng string, extra ...string) (int, error) {
