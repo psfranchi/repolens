@@ -77,3 +77,7 @@ go test ./internal/ui -update   # regenerate golden views after an intended UI c
 ```
 
 Usability test script: [`docs/m1-usability-test.md`](docs/m1-usability-test.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
