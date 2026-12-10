@@ -24,10 +24,14 @@ type execItem struct {
 
 type codexExecStream struct {
 	cwd, session, turn, response string
-	opt                          Options
-	seq                          int
-	pending                      map[string]Event
-	done                         map[string]bool
+	// invocation names this exec run inside its thread (from when its
+	// thread started): turn keys are <thread>#<invocation>#<seq>, so a
+	// resumed thread never reuses an earlier run's keys.
+	invocation string
+	opt        Options
+	seq        int
+	pending    map[string]Event
+	done       map[string]bool
 }
 
 // NewCodexExecStream parses the JSON lines from one Codex exec invocation.
@@ -54,12 +58,13 @@ func (s *codexExecStream) Line(line []byte, recv time.Time) []Event {
 	case "thread.started":
 		if p.ThreadID != "" && s.turn == "" {
 			s.session, s.seq = p.ThreadID, 0
+			s.invocation = strconv.FormatInt(recv.UnixNano(), 36)
 			ev.SessionID, ev.Kind, ev.Status = s.session, KindSessionStart, ""
 		}
 	case "turn.started":
 		if s.session != "" && s.turn == "" {
 			s.seq++
-			s.turn = s.session + "#" + strconv.Itoa(s.seq)
+			s.turn = s.session + "#" + s.invocation + "#" + strconv.Itoa(s.seq)
 			s.pending = make(map[string]Event)
 			s.done = make(map[string]bool)
 			ev.TurnKey, ev.Kind, ev.Status = s.turn, KindPrompt, ""

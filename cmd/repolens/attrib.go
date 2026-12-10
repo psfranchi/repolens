@@ -124,6 +124,7 @@ func (a *attributor) run(ctx context.Context) {
 func (a *attributor) drain(ctx context.Context, attribute bool) {
 	var refs []store.TurnRef
 	st, err := a.spool.Drain(a.now(), func(recs []agent.Record) error {
+		recs = a.tracker.Normalize(recs) // store and tracker agree on turns
 		if _, err := a.store.IngestEvents(ctx, recs); err != nil {
 			return err
 		}

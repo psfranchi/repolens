@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,7 +83,7 @@ func TestCodexExecFixtures(t *testing.T) {
 				ev := &want[i]
 				ev.Provider, ev.SessionID, ev.Cwd = Codex, tc.session, "/work/repo"
 				if i > 0 {
-					ev.TurnKey = tc.session + "#1"
+					ev.TurnKey = tc.session + "#" + strconv.FormatInt(recv.UnixNano(), 36) + "#1"
 				}
 				if ev.RecvAt.IsZero() {
 					ev.RecvAt = recv
@@ -173,7 +174,7 @@ func TestCodexExecFailureAndPrivacy(t *testing.T) {
 			if stop := events[5]; stop.Kind != KindStopFailure || stop.Status != StatusFailed || stop.Response != tc.response {
 				t.Errorf("failed stop = %+v", stop)
 			}
-			if events[6].TurnKey != "t#2" || events[7].Response != "" {
+			if events[6].TurnKey != "t#"+strconv.FormatInt(recv.UnixNano(), 36)+"#2" || events[7].Response != "" {
 				t.Errorf("second turn = %+v", events[6:])
 			}
 			raw, err := json.Marshal(events)
@@ -198,5 +199,23 @@ func TestCodexExecItemDuration(t *testing.T) {
 	got := p.Line([]byte(`{"type":"item.completed","item":{"id":"cmd","type":"command_execution","exit_code":0}}`), recv.Add(1500*time.Millisecond))
 	if len(got) != 1 || got[0].Duration != 1500 || !got[0].Start().Equal(recv) {
 		t.Fatalf("got %+v, want a 1500 ms call started at %v", got, recv)
+	}
+}
+
+// Each exec invocation numbers its turns in its own namespace: resuming a
+// thread never reuses an earlier invocation's turn keys (S5).
+func TestCodexExecTurnNamespacePerInvocation(t *testing.T) {
+	keys := map[string]bool{}
+	for i, start := range []time.Time{time.Unix(100, 0), time.Unix(200, 0)} {
+		p := NewCodexExecStream("/repo", Options{})
+		p.Line([]byte(`{"type":"thread.started","thread_id":"thr"}`), start)
+		got := p.Line([]byte(`{"type":"turn.started"}`), start)
+		if len(got) != 1 || !strings.HasPrefix(got[0].TurnKey, "thr#") || !strings.HasSuffix(got[0].TurnKey, "#1") {
+			t.Fatalf("invocation %d: turn %+v, want thr#<invocation>#1", i, got)
+		}
+		keys[got[0].TurnKey] = true
+	}
+	if len(keys) != 2 {
+		t.Fatalf("resumed thread reused a turn key: %v", keys)
 	}
 }

@@ -163,13 +163,58 @@ func NewTracker() *Tracker {
 	return &Tracker{sessions: map[sessionKey]*session{}, windows: map[TurnRef]*window{}}
 }
 
-// Add feeds spooled agent records, in receive order.
+// Add feeds spooled agent records (normalized or not), in receive order.
 func (t *Tracker) Add(recs []Record) {
-	sorted := slices.Clone(recs)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].RecvNS < sorted[j].RecvNS })
-	for _, r := range sorted {
+	for _, r := range t.Normalize(recs) {
 		t.add(r)
 	}
+}
+
+// Normalize sorts records by receipt and settles which turn each belongs
+// to, so the store and the tracker see the same turns; it changes no
+// state and is idempotent.
+//
+// Codex hooks and a `codex exec --json` stream can describe the same
+// thread, with different turn keys (turn_id vs the exec invocation's
+// sequence). The exec stream then owns the turn lifecycle: hook lifecycle
+// events are dropped and hook tool calls move to the exec stream's
+// current turn.
+// TODO(m45 phase 0 Codex capture): this assumes a hook session_id equals
+// the exec thread_id; confirm with a real trusted capture.
+func (t *Tracker) Normalize(recs []Record) []Record {
+	sorted := slices.Clone(recs)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].RecvNS < sorted[j].RecvNS })
+	exec := map[sessionKey]bool{}
+	current := map[sessionKey]string{}
+	for sk, s := range t.sessions {
+		exec[sk], current[sk] = s.exec, s.current
+	}
+	for _, r := range sorted {
+		if r.Client == "codex-exec" && r.Event.Provider == Codex {
+			exec[sessionKey{Codex, r.Event.SessionID}] = true
+		}
+	}
+	out := sorted[:0]
+	for _, r := range sorted {
+		e := r.Event
+		sk := sessionKey{e.Provider, e.SessionID}
+		if e.Provider == Codex && e.SessionID != "" && exec[sk] {
+			if r.Client == "codex-exec" {
+				if e.TurnKey != "" && (e.Kind == KindPrompt || current[sk] == "") {
+					current[sk] = e.TurnKey
+				}
+			} else {
+				if lifecycle[e.Kind] {
+					continue
+				}
+				if current[sk] != "" {
+					r.Event.TurnKey = current[sk]
+				}
+			}
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // lifecycle kinds open, close or hold a turn's window.
@@ -194,26 +239,14 @@ func (t *Tracker) add(r Record) {
 		s.cwd = filepath.Clean(e.Cwd)
 	}
 	turnKey := e.TurnKey
-	// Codex hooks and a `codex exec --json` stream can describe the same
-	// thread, with different turn keys (turn_id vs exec sequence). The
-	// exec stream then owns the turn lifecycle; hook tool events still
-	// report files, attached to the exec stream's current turn.
-	// TODO(m45 phase 0 Codex capture): this assumes a hook session_id
-	// equals the exec thread_id; confirm with a real trusted capture.
-	if e.Provider == Codex {
-		switch {
-		case r.Client == "codex-exec" && !s.exec:
-			s.exec = true
-			for ref, w := range t.windows {
-				if ref.Provider == Codex && ref.SessionID == e.SessionID && w.client != "codex-exec" {
-					delete(t.windows, ref)
-				}
+	// An exec stream owns its thread's lifecycle (see Normalize): drop the
+	// windows hooks opened before it was seen.
+	if e.Provider == Codex && r.Client == "codex-exec" && !s.exec {
+		s.exec = true
+		for ref, w := range t.windows {
+			if ref.Provider == Codex && ref.SessionID == e.SessionID && w.client != "codex-exec" {
+				delete(t.windows, ref)
 			}
-		case r.Client != "codex-exec" && s.exec:
-			if lifecycle[e.Kind] {
-				return
-			}
-			turnKey = s.current
 		}
 	}
 	if e.Kind == KindSessionEnd {

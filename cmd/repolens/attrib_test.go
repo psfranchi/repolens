@@ -323,3 +323,31 @@ func TestAttributorShowsTurnsAndHealth(t *testing.T) {
 		t.Fatalf("changed health not sent: %#v", out.msgs)
 	}
 }
+
+// The store records Codex hook events the way the tracker sees them: tool
+// calls in the exec turn, no hook lifecycle (S5).
+func TestAttributorStoresNormalizedCodexEvents(t *testing.T) {
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	fs := newFakeAgentStore()
+	spool := agent.SpoolIn(t.TempDir())
+	a := newAttributor(fs, spool, func(any) {})
+	a.now = func() time.Time { return now }
+	codex := func(client, turn string, kind agent.Kind, ms int) agent.Record {
+		return agent.NewRecord(client, agent.Event{Provider: agent.Codex, SessionID: "thr", TurnKey: turn, Kind: kind,
+			Cwd: "/work/repo", RecvAt: now.Add(time.Duration(ms) * time.Millisecond)})
+	}
+	spool.Append([]agent.Record{
+		codex("codex-exec", "thr#x#1", agent.KindPrompt, 0),
+		codex("codex", "turn-abc", agent.KindPrompt, 10),
+		codex("codex", "turn-abc", agent.KindTool, 20),
+		codex("codex", "turn-abc", agent.KindStop, 30),
+	})
+	a.drain(context.Background(), true)
+	var got []string
+	for _, r := range fs.ingested {
+		got = append(got, r.Client+":"+string(r.Event.Kind)+":"+r.Event.TurnKey)
+	}
+	if want := []string{"codex-exec:prompt:thr#x#1", "codex:tool:thr#x#1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored %v, want %v", got, want)
+	}
+}

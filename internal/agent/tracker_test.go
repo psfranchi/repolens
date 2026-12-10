@@ -401,3 +401,32 @@ func TestTrackerSubagentStopBeforeStop(t *testing.T) {
 		t.Fatalf("finished task held the window open: %+v", v)
 	}
 }
+
+// Normalize gives persistence and tracking the same view of a Codex
+// thread seen by hooks and an exec stream: hook tool calls belong to the
+// exec turn, hook lifecycle events are dropped (S5).
+func TestTrackerNormalizeCodexHooksIntoExec(t *testing.T) {
+	tr := NewTracker()
+	recs := []Record{
+		ev("codex", Codex, "thr", "turn-abc", KindPrompt, 0),
+		ev("codex-exec", Codex, "thr", "thr#x#1", KindPrompt, 0.1),
+		ev("codex", Codex, "thr", "turn-abc", KindTool, 3, wrote("/work/repo/a.txt")),
+		ev("codex", Codex, "thr", "turn-abc", KindStop, 4),
+		ev("claude", Claude, "thr", "p1", KindPrompt, 5),
+	}
+	got := tr.Normalize(recs)
+	var keys []string
+	for _, r := range got {
+		keys = append(keys, r.Client+":"+string(r.Event.Kind)+":"+r.Event.TurnKey)
+	}
+	want := []string{"codex-exec:prompt:thr#x#1", "codex:tool:thr#x#1", "claude:prompt:p1"}
+	if !reflect.DeepEqual(keys, want) {
+		t.Fatalf("normalized %v, want %v", keys, want)
+	}
+	// A later batch: the tracker remembers the exec session.
+	tr.Add(got)
+	later := tr.Normalize([]Record{ev("codex", Codex, "thr", "turn-def", KindTool, 6, wrote("/work/repo/b.txt"))})
+	if len(later) != 1 || later[0].Event.TurnKey != "thr#x#1" {
+		t.Fatalf("later hook tool %+v", later)
+	}
+}

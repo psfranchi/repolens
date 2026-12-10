@@ -73,7 +73,8 @@ type Event struct {
 	Provider  Provider `json:"provider"`
 	SessionID string   `json:"session_id,omitempty"`
 	// TurnKey identifies the user turn inside the session: Claude
-	// prompt_id, Codex turn_id, or the exec turn sequence ("1", "2", …).
+	// prompt_id, Codex turn_id, or for an exec stream
+	// "<thread>#<invocation>#<seq>" (see NewCodexExecStream).
 	TurnKey string `json:"turn_key,omitempty"`
 	// Continuation: a prompt the agent made itself (Claude
 	// <task-notification> after a background subagent), not user input.
