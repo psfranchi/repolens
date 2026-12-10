@@ -7,6 +7,7 @@ placeholder prompts and assistant text.
 |------|--------|
 | `claude-session.jsonl` | Real Claude Code 2.1.341 hooks: Write, `rm`, background subagent, task-notification, SessionEnd |
 | `claude-tools.jsonl` | Real Claude Code 2.1.341 hooks: Read, Edit, PostToolUseFailure (Bash, Read), NotebookEdit, StopFailure |
-| `codex-hooks.synthetic.jsonl` | **Synthetic**: built from the Codex 0.175 hooks docs. Replace with a real capture once the user has trusted the hooks (`/hooks`) in a scratch repo |
+| `codex-hooks.jsonl` | Real Codex 0.175 hooks (trusted project, `codex exec`): apply_patch add + update, `rm`, Stop, two SessionEnds. Doc-only shapes are inline in `TestParseCodexHookDocShapes` |
+| `codex-exec-hooks-run.jsonl` | The `codex exec --json` 0.175 stream of the same run (thread_id = the hooks' session_id) |
 | `codex-exec-{readonly,write,interrupted}.jsonl` | Real `codex exec --json` 0.172 streams (docs/research/codex-exec-jsonl.md) |
 | `malformed.jsonl` | Lines every parser must turn into unknown events without failing |

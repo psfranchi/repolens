@@ -482,3 +482,34 @@ func TestCloseTurns(t *testing.T) {
 		t.Fatalf("turns %q", got)
 	}
 }
+
+// D10: the real Codex 0.175 capture ends with two SessionEnds; the second
+// names a session that sent nothing else. Neither a SessionEnd of an unknown
+// session nor a repeated one adds a session or an event.
+func TestIngestCodexSessionEndDedupe(t *testing.T) {
+	a := newAgentDB(t)
+	f, err := os.Open(filepath.Join("..", "agent", "testdata", "codex-hooks.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var recs []agent.Record
+	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, 1<<20)
+	for i := 0; sc.Scan(); i++ {
+		recs = append(recs, agent.NewRecord("codex", agent.ParseCodexHook(sc.Bytes(), t0.Add(time.Duration(i)*100*time.Millisecond), agent.Options{})))
+	}
+	again := recs[17]
+	again.RecvNS += int64(200 * time.Millisecond)
+	again.Event.RecvAt = again.Event.RecvAt.Add(200 * time.Millisecond)
+	a.ingest(append(recs, again))
+	if n := a.count(`SELECT count(*) FROM sessions`); n != 1 {
+		t.Errorf("%d sessions, want the one that ran", n)
+	}
+	if n := a.count(`SELECT count(*) FROM agent_events WHERE kind = 'session_end'`); n != 1 {
+		t.Errorf("%d session ends stored, want 1", n)
+	}
+	if n := a.count(`SELECT count(*) FROM agent_events WHERE kind = 'tool' AND exit_code = 0`); n != 2 {
+		t.Errorf("%d tools with exit code 0, want the two apply_patch calls", n)
+	}
+}

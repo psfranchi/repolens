@@ -70,6 +70,10 @@ func (s *Store) IngestEvents(ctx context.Context, recs []agent.Record) (IngestRe
 	return res, err
 }
 
+// sessionEndRepeat: a SessionEnd this soon after the session's last one
+// repeats it.
+const sessionEndRepeat = 5 * time.Second
+
 type outcome int
 
 const (
@@ -160,6 +164,22 @@ func ingestOne(ctx context.Context, tx *sql.Tx, wts worktreeSet, r agent.Record)
 	}
 	if n > 0 {
 		return duplicate, nil
+	}
+	if e.Kind == agent.KindSessionEnd {
+		// Codex can end a session twice in a row, or end one that sent
+		// nothing else: neither adds a session or an event. (A resumed
+		// session ending again later still counts.)
+		var ends sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM agent_events
+				WHERE session_id = s.id AND kind = ? AND recv_at >= ?)
+			FROM sessions s WHERE s.provider = ? AND s.provider_session_id = ?`,
+			string(agent.KindSessionEnd), r.RecvNS-int64(sessionEndRepeat), string(e.Provider), e.SessionID).Scan(&ends)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && ends.Int64 > 0) {
+			return duplicate, nil
+		}
+		if err != nil {
+			return 0, err
+		}
 	}
 	at := r.RecvNS
 	cwdWT, _, cwdOK := wts.containing(e.Cwd)

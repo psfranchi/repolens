@@ -11,8 +11,10 @@ assistant text → placeholders. Exec JSONL (no hooks) is in [`codex-exec-jsonl.
   then tiny `claude -p --model haiku --permission-mode acceptEdits` runs: Write + `rm` + background
   subagent; Read + Edit + failing Bash + Read of a missing file; Read + NotebookEdit; two
   concurrent sessions in the same checkout; SIGINT during a long Bash call; an unknown model.
-- Codex hooks: **from the docs only** (`learn.chatgpt.com/docs/hooks`). A real capture is pending
-  the user's one-time `/hooks` trust step in a scratch repo; agents must not bypass trust.
+- Codex hooks 0.175: the docs (`learn.chatgpt.com/docs/hooks`) plus one real capture after the
+  user's one-time `/hooks` trust step in a scratch repo: `codex exec --json` writing `hello.txt`
+  with `apply_patch` (add, then update) and deleting it with `rm`, with a logging command
+  registered for every hook event. Hooks and exec stream were captured from the same run.
 - Codex exec `--json` 0.175: one write run (`apply_patch` add + `rm`). Same schema as 0.172.
 
 ## Claude Code 2.1.341
@@ -91,54 +93,73 @@ The background-subagent sequence (Write → `rm` → async Agent → Stop with `
 SubagentStop → `<task-notification>` prompt → Stop → SessionEnd) is the fixture
 `internal/agent/testdata/claude-session.jsonl`.
 
-## Codex 0.175 hooks (from docs; capture pending user trust step)
+## Codex 0.175 hooks
 
 Config: `~/.codex/hooks.json` (user), `.codex/hooks.json` (trusted project), or `[hooks]` in
 `config.toml`; structure `hooks → event → [{matcher, hooks: [{type: "command", command, timeout, async}]}]`.
 Trust: every non-managed hook must be trusted in `/hooks`; trust is recorded per hook hash, so a
 changed or new entry is skipped until re-trusted. `codex exec` cannot prompt for trust: untrusted
-hooks never run there. Timeouts in seconds, default 600; `SessionEnd`/`Interrupt` default 1, max 3.
-`async: true` is documented (background, cannot block).
+hooks never run there; **trusted hooks do fire under `codex exec`** (captured). Timeouts in
+seconds, default 600; `SessionEnd`/`Interrupt` max 3 (exec reports "clamping SessionEnd hook
+timeout to 3s" as an `error` item on its JSON stream). `async: true` is documented.
 
-Common fields: `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `model`; turn-scoped
-events add `turn_id` (the turn key).
+Common fields: `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `model`,
+`permission_mode`; turn-scoped events add `turn_id` (a UUID, the turn key; same value on every
+event of the turn). No timestamps.
 
-| Event | Specific fields |
+| Event | Specific fields (captured unless marked docs) |
 |-------|-----------------|
-| `SessionStart` | `source` (`startup`/`resume`/`clear`/`compact`/`fork`), `permission_mode` |
-| `SessionEnd` | `reason` (always `other`) |
+| `SessionStart` | `source` (`startup`; docs: `resume`/`clear`/`compact`/`fork`) |
+| `SessionEnd` | `reason` (`other`). **Fired twice** at the end of the exec run: once for the run's session, once for another session id that sent no other event. The store ignores a SessionEnd of a session it never saw and one repeating the session's last end within 5 s |
 | `UserPromptSubmit` | `turn_id`, `prompt` |
-| `PreToolUse` / `PermissionRequest` | `turn_id`, `tool_name`, `tool_use_id`, `tool_input` |
-| `PostToolUse` | + `tool_response` |
-| `SubagentStart` | `turn_id`, `agent_id`, `agent_type` |
-| `SubagentStop` | + `agent_transcript_path`, `stop_hook_active`, `last_assistant_message` |
+| `PreToolUse` | `turn_id`, `tool_name`, `tool_use_id` (`exec-<uuid>`), `tool_input`, `tool_target_is_remote` |
+| `PostToolUse` | + `tool_response`: a **string**, `"Exit code: N\nWall time: …\nOutput:\n…"` for `apply_patch`; empty for the `rm` Bash call. RepoLens reads only the leading `Exit code: N` (status failed when N ≠ 0) |
 | `Stop` | `turn_id`, `stop_hook_active`, `last_assistant_message` |
-| `Interrupt` | `turn_id` |
-| `Pre/PostModelRequest`, `Pre/PostCompact` | not used by RepoLens |
+| `Pre/PostModelRequest` | `kind`, `request_id`, `attempt_number`, `thread_id` (= `session_id`), `turn_id`; Post adds `status`, `token_usage`, `response_id`. Not used |
+| `SubagentStart` / `SubagentStop` | docs: `turn_id`, `agent_id`, `agent_type` (+ `agent_transcript_path`, `last_assistant_message` on Stop). Not captured |
+| `Interrupt` | docs: `turn_id`. Not captured |
 
-`apply_patch` reports `tool_name: "apply_patch"` with the patch text in `tool_input.command`
-(also `Bash` uses `tool_input.command`). Changed files come from the patch headers
-(`*** Add File: p`, `*** Update File: p`, `*** Delete File: p`, `*** Move to: q`), resolved
-against `cwd` when relative. Open questions for the real capture: are header paths relative;
-does a hook `session_id` equal the exec `thread_id`; do hooks fire under `codex exec` in a trusted
-project; can a sandboxed hook write the spool dir; when does `Interrupt` fire; exact
-`tool_response` shape for `apply_patch`. The parser fixture `codex-hooks.jsonl` is marked
-`synthetic` until then.
+`apply_patch` reports `tool_name: "apply_patch"` with the patch text in `tool_input.command`; the
+Bash tool reports `tool_name: "Bash"`, `tool_input.command` the plain command (`rm hello.txt`).
+Patch header paths are **relative to `cwd`** (`*** Add File: hello.txt`); RepoLens resolves them
+against `cwd` and keeps only the headers.
+
+Correlation with `codex exec --json`: the hook `session_id` **equals** the exec stream's
+`thread.started.thread_id` (and the model-request hooks' `thread_id`). The exec stream then owns
+the turn lifecycle (`agent.Tracker.Normalize`): hook lifecycle events are dropped and hook tool
+calls move to the exec turn. Fixtures: `internal/agent/testdata/codex-hooks.jsonl` (hook payloads)
+and `codex-exec-hooks-run.jsonl` (the exec stream of the same run).
+
+Sample (sanitized, one turn):
+
+```jsonl
+{"session_id":"01a26232-…","cwd":"<repo>","hook_event_name":"UserPromptSubmit","turn_id":"01a26232-c051-…","prompt":"<prompt>"}
+{"session_id":"01a26232-…","cwd":"<repo>","hook_event_name":"PostToolUse","turn_id":"01a26232-c051-…","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Add File: hello.txt\n+hi\n*** End Patch"},"tool_response":"Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nA hello.txt\n","tool_use_id":"exec-83fecda0-…"}
+{"session_id":"01a26232-…","cwd":"<repo>","hook_event_name":"PostToolUse","turn_id":"01a26232-c051-…","tool_name":"Bash","tool_input":{"command":"rm hello.txt"},"tool_response":"","tool_use_id":"exec-ff1aa2ee-…"}
+{"session_id":"01a26232-…","cwd":"<repo>","hook_event_name":"Stop","turn_id":"01a26232-c051-…","stop_hook_active":false,"last_assistant_message":"<text>"}
+{"session_id":"01a26232-…","cwd":"<repo>","hook_event_name":"SessionEnd","reason":"other"}
+{"session_id":"01a26231-…","cwd":"<repo>","hook_event_name":"SessionEnd","reason":"other"}
+```
+
+Still open: hooks in a sandboxed interactive session writing the spool dir, when `Interrupt`
+fires, subagent payloads.
 
 ## Comparison
 
-| | Claude hooks 2.1.341 | Codex hooks 0.175 (docs) | Codex exec `--json` 0.175 |
+| | Claude hooks 2.1.341 | Codex hooks 0.175 | Codex exec `--json` 0.175 |
 |---|---|---|---|
 | Session id | `session_id` | `session_id` | `thread.started.thread_id` |
 | Turn key | `prompt_id` | `turn_id` | none: count `turn.started` |
 | Timestamps | none | none | none |
 | cwd | every event | every event | none (caller supplies) |
-| Reported file changes | Write/Edit/NotebookEdit paths (absolute) | `apply_patch` headers | `file_change.changes[]` `{path, kind}` (absolute) |
+| Reported file changes | Write/Edit/NotebookEdit paths (absolute) | `apply_patch` headers (relative to `cwd`) | `file_change.changes[]` `{path, kind}` (absolute) |
 | Shell commands | Bash `tool_input.command` | Bash `tool_input.command` | `command_execution.command`, `exit_code`, `status` |
-| Tool failure | `PostToolUseFailure` | (not documented separately) | `status: failed` |
+| Tool failure | `PostToolUseFailure` | `tool_response` `Exit code: N` ≠ 0 | `status: failed` |
 | Turn end | `Stop` / `StopFailure` | `Stop` / `Interrupt` | `turn.completed`; interrupted = EOF without it |
 | Shell deletes reported | no | no | no |
 | Content in payloads | file content, original file, stdout | patch bodies, outputs | `aggregated_output`, agent text |
 
-Privacy rule for all three: keep tool name, paths, a truncated redacted command and status;
+Privacy rule for all three: keep tool name, paths, a truncated redacted command and status
+(Claude Bash/Agent: its `tool_input.description` instead when present, redacted, ≤ 120 runes;
+a leading `cd <dir> &&` dropped and paths under `cwd` shown relative);
 drop file contents, old/new strings, patch bodies and command output at parse time.

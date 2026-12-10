@@ -348,8 +348,8 @@ func TestTrackerIdleClose(t *testing.T) {
 }
 
 func TestTrackerCodexExecOwnsLifecycle(t *testing.T) {
-	// A hook session_id equal to the exec thread_id (assumed; see the
-	// TODO in tracker.go): one window, from the exec stream.
+	// A hook session_id equals the exec thread_id (see
+	// TestCodexHooksAndExecShareThread): one window, from the exec stream.
 	tr := NewTracker()
 	tr.Add([]Record{
 		ev("codex", Codex, "thr", "turn-abc", KindPrompt, 0),

@@ -2,6 +2,8 @@ package agent
 
 import (
 	"encoding/json"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -78,17 +80,39 @@ func codexTool(ev *Event, p codexPayload, opt Options) {
 	if p.ToolName == "apply_patch" {
 		ev.Paths = PatchPaths(cmd, ev.Cwd, opt)
 	} else if cmd != "" {
-		ev.Summary = Command(cmd)
+		ev.Summary, ev.GitCommit = ShellSummary(cmd, ev.Cwd), gitCommit.MatchString(cmd)
+	}
+	if code, ok := codexExitCode(p.ToolResponse); ok {
+		ev.ExitCode = &code
+		if code != 0 {
+			ev.Status = StatusFailed
+		}
+	}
+}
+
+// exitCodeLine starts Codex's tool_response text: "Exit code: N\n...".
+var exitCodeLine = regexp.MustCompile(`^Exit code: (-?\d+)`)
+
+// codexExitCode reads a tool's exit code from its response: a string
+// starting "Exit code: N" (Codex 0.175), or an object with exit_code (the
+// docs). Nothing else of the response is read.
+func codexExitCode(raw json.RawMessage) (int, bool) {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		m := exitCodeLine.FindStringSubmatch(text)
+		if m == nil {
+			return 0, false
+		}
+		n, err := strconv.Atoi(m[1])
+		return n, err == nil
 	}
 	var resp struct {
 		ExitCode *int `json:"exit_code"`
 	}
-	if json.Unmarshal(p.ToolResponse, &resp) == nil && resp.ExitCode != nil {
-		ev.ExitCode = resp.ExitCode
-		if *resp.ExitCode != 0 {
-			ev.Status = StatusFailed
-		}
+	if json.Unmarshal(raw, &resp) == nil && resp.ExitCode != nil {
+		return *resp.ExitCode, true
 	}
+	return 0, false
 }
 
 // commandString reads a command given as a string or an argv array.

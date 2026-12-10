@@ -33,6 +33,7 @@ type claudeToolInput struct {
 	FilePath     string `json:"file_path"`
 	NotebookPath string `json:"notebook_path"`
 	Command      string `json:"command"`
+	Description  string `json:"description"` // Bash: Claude's own one-line description
 }
 
 type claudeToolResponse struct {
@@ -96,7 +97,10 @@ func claudeTool(ev *Event, p claudePayload, opt Options) {
 	var in claudeToolInput
 	_ = json.Unmarshal(p.ToolInput, &in) // absent or odd input: no paths, no summary
 	if in.Command != "" {
-		ev.Summary = Command(in.Command)
+		ev.Summary, ev.GitCommit = ShellSummary(in.Command, ev.Cwd), gitCommit.MatchString(in.Command)
+	}
+	if in.Description != "" {
+		ev.Summary = Description(in.Description, ev.Cwd)
 	}
 	if p.Event == "PostToolUseFailure" {
 		ev.Status = StatusFailed

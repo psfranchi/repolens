@@ -215,9 +215,9 @@ func (t *Tracker) Add(recs []Record) {
 // thread, with different turn keys (turn_id vs the exec invocation's
 // sequence). The exec stream then owns the turn lifecycle: hook lifecycle
 // events are dropped and hook tool calls move to the exec stream's
-// current turn.
-// TODO(m45 phase 0 Codex capture): this assumes a hook session_id equals
-// the exec thread_id; confirm with a real trusted capture.
+// current turn. A hook session_id equals the exec thread_id (confirmed
+// with Codex 0.175: testdata/codex-hooks.jsonl and
+// codex-exec-hooks-run.jsonl are one run).
 func (t *Tracker) Normalize(recs []Record) []Record {
 	sorted := slices.Clone(recs)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].RecvNS < sorted[j].RecvNS })
@@ -330,7 +330,7 @@ func (t *Tracker) add(r Record) {
 	}
 	switch e.Kind {
 	case KindTool:
-		if gitCommit.MatchString(e.Summary) {
+		if e.GitCommit || gitCommit.MatchString(e.Summary) {
 			w.gitCommit = true
 		}
 		t.call(ref, e)

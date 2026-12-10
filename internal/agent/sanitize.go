@@ -11,9 +11,10 @@ import (
 
 // Limits of what an event keeps.
 const (
-	MaxCommand = 200     // runes of a shell command or error summary
-	MaxText    = 4 << 10 // bytes of prompt or response text
-	redacted   = "[REDACTED]"
+	MaxCommand     = 200     // runes of a shell command or error summary
+	MaxDescription = 120     // runes of an agent's description of a command
+	MaxText        = 4 << 10 // bytes of prompt or response text
+	redacted       = "[REDACTED]"
 )
 
 // Options configure parsing.
@@ -54,6 +55,41 @@ func Redact(s string) string {
 func Command(s string) string {
 	s = strings.Join(strings.Fields(Redact(s)), " ")
 	return truncateRunes(s, MaxCommand)
+}
+
+// leadingCd matches a command's leading `cd <dir> &&`: agents prefix
+// commands with the directory they already run in.
+var leadingCd = regexp.MustCompile(`^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*`)
+
+// ShellSummary is a shell command as a tool summary: without a leading
+// `cd <dir> &&`, paths under cwd relative, then as Command keeps it.
+func ShellSummary(cmd, cwd string) string {
+	return relative(Command(leadingCd.ReplaceAllString(cmd, "")), cwd)
+}
+
+// Description is an agent's own description of a tool call (metadata, not
+// file content) as a summary: one line, redacted, paths under cwd
+// relative, at most MaxDescription runes.
+func Description(s, cwd string) string {
+	s = strings.Join(strings.Fields(Redact(s)), " ")
+	return truncateRunes(relative(s, cwd), MaxDescription)
+}
+
+// relative drops cwd + "/" from paths in s (the checkout reads as relative
+// paths); cwd itself alone becomes ".".
+func relative(s, cwd string) string {
+	if cwd == "" || cwd == "/" || !filepath.IsAbs(cwd) {
+		return s
+	}
+	re := regexp.MustCompile(regexp.QuoteMeta(filepath.ToSlash(cwd)) + `(/|$|[\s"';|&)])`)
+	return re.ReplaceAllStringFunc(s, func(m string) string {
+		switch next := m[len(m)-len(strings.TrimPrefix(m, filepath.ToSlash(cwd))):]; next {
+		case "/":
+			return ""
+		default:
+			return "." + next
+		}
+	})
 }
 
 // Text is prompt or response text as an event keeps it: redacted, at most

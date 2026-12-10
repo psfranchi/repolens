@@ -92,12 +92,12 @@ func TestParseClaudeSession(t *testing.T) {
 		"unknown", // PreToolUse: not used
 		"tool Write completed add:/work/repo/hello.txt",
 		"unknown",
-		"tool Bash completed rm hello.txt", // shell delete: a command, never a path
+		"tool Bash completed Delete hello.txt from the repo directory", // shell delete: a command, never a path
 		"unknown",
 		"subagent_start @ac2e227cc077858e0",
-		"tool Agent completed",
+		"tool Agent completed Run ls and return output",
 		"unknown @ac2e227cc077858e0",
-		"tool Bash completed ls @ac2e227cc077858e0",
+		"tool Bash completed List files in current directory @ac2e227cc077858e0",
 		"stop completed bg=ac2e227cc077858e0",
 		"subagent_stop completed @ac2e227cc077858e0",
 		"prompt continuation",
@@ -131,7 +131,7 @@ func TestParseClaudeTools(t *testing.T) {
 		"prompt",
 		"tool Read completed", // reads change nothing
 		"tool Edit completed update:/work/repo/a.txt",
-		"tool Bash failed false",
+		"tool Bash failed Run false command",
 		"tool Read failed File does not exist. Note: your current working directory is /work/repo.",
 		"stop completed",
 		"session_end other",
@@ -166,7 +166,7 @@ func TestParseDropsContents(t *testing.T) {
 	}{
 		{"claude-session.jsonl", ParseClaude, []string{`"hi"`, "seed.txt", "transcript", "outputFile", "originalFile"}},
 		{"claude-tools.jsonl", ParseClaude, []string{"line2", "LINE1", "x = 1", "y = 2", "structuredPatch", "transcript"}},
-		{"codex-hooks.synthetic.jsonl", ParseCodexHook, []string{"return a", "+hi", "secret output", "not-a-real-value", "transcript"}},
+		{"codex-hooks.jsonl", ParseCodexHook, []string{"+hi", "+hello", "Wall time", "Success.", "transcript", "token_usage"}},
 	} {
 		for i, e := range parseAll(t, tc.file, tc.parse, Options{}) {
 			b, _ := json.Marshal(e)
@@ -179,29 +179,77 @@ func TestParseDropsContents(t *testing.T) {
 	}
 }
 
-func TestParseCodexHookSynthetic(t *testing.T) {
-	evs := parseAll(t, "codex-hooks.synthetic.jsonl", ParseCodexHook, Options{Policy: snapshot.Policy{Exclude: []string{"notes.txt"}}})
+// TestParseCodexHook: a real Codex 0.175 hook capture (codex exec in a
+// trusted project): apply_patch add + update with paths relative to cwd,
+// `rm` through Bash, tool_response a string starting "Exit code: N",
+// Pre* and model-request events unused, SessionEnd fired twice.
+func TestParseCodexHook(t *testing.T) {
+	evs := parseAll(t, "codex-hooks.jsonl", ParseCodexHook, Options{})
 	wantBriefs(t, evs, []string{
 		"session_start",
 		"prompt",
-		"tool apply_patch completed add:/work/repo/hello.txt update:/work/repo/src/calc.go rename:/work/repo/new.go</work/repo/old.go delete:/work/repo/notes.txt(excluded)",
-		"tool Bash failed bash -lc rm notes.txt && GITHUB_TOKEN=[REDACTED] git push",
-		"subagent_start @agent-1",
-		"subagent_stop completed @agent-1",
+		"unknown", "unknown", "unknown", // PreModelRequest, PreToolUse, PostModelRequest
+		"tool apply_patch completed add:/work/repo/hello.txt",
+		"unknown", "unknown", "unknown",
+		"tool apply_patch completed update:/work/repo/hello.txt",
+		"unknown", "unknown", "unknown",
+		"tool Bash completed rm hello.txt",
+		"unknown", "unknown",
 		"stop completed",
-		"interrupt interrupted",
+		"session_end other",
 		"session_end other",
 	})
-	if evs[1].TurnKey == "" || evs[6].TurnKey != evs[1].TurnKey || evs[0].TurnKey != "" {
-		t.Errorf("turn keys %q %q %q", evs[0].TurnKey, evs[1].TurnKey, evs[6].TurnKey)
+	if evs[1].TurnKey == "" || evs[5].TurnKey != evs[1].TurnKey || evs[16].TurnKey != evs[1].TurnKey || evs[0].TurnKey != "" {
+		t.Errorf("turn keys %q %q %q", evs[0].TurnKey, evs[1].TurnKey, evs[16].TurnKey)
 	}
-	if evs[3].ExitCode == nil || *evs[3].ExitCode != 1 {
-		t.Errorf("exit code %v", evs[3].ExitCode)
+	if evs[5].ExitCode == nil || *evs[5].ExitCode != 0 || evs[13].ExitCode != nil {
+		t.Errorf("exit codes %v %v", evs[5].ExitCode, evs[13].ExitCode)
 	}
 	for _, e := range evs {
 		if e.Provider != Codex || e.Prompt != "" || e.Response != "" {
 			t.Errorf("%s: provider %q text %q/%q", e.Name, e.Provider, e.Prompt, e.Response)
 		}
+	}
+}
+
+// Shapes from the Codex docs the real capture did not exercise: an argv
+// command, a failing "Exit code: N" (and the documented exit_code object),
+// a rename, subagents, an interrupt. Outputs and secrets never survive.
+func TestParseCodexHookDocShapes(t *testing.T) {
+	const head = `"session_id": "s", "cwd": "/work/repo", "turn_id": "t1", `
+	patch := `*** Begin Patch\n*** Update File: old.go\n*** Move to: new.go\n*** Delete File: notes.txt\n*** End Patch\n`
+	lines := []string{
+		`{` + head + `"hook_event_name": "PostToolUse", "tool_name": "apply_patch", "tool_use_id": "c1", "tool_input": {"command": "` + patch + `"}, "tool_response": "Exit code: 0\nOutput:\nsecret output"}`,
+		`{` + head + `"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "c2", "tool_input": {"command": ["bash", "-lc", "cd /work/repo && GITHUB_TOKEN=not-a-real-value git commit -m x"]}, "tool_response": "Exit code: 1\nWall time: 0 seconds\nOutput:\nsecret output"}`,
+		`{` + head + `"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "c3", "tool_input": {"command": "false"}, "tool_response": {"exit_code": 2, "output": "secret output"}}`,
+		`{` + head + `"hook_event_name": "SubagentStart", "agent_id": "agent-1", "agent_type": "worker"}`,
+		`{` + head + `"hook_event_name": "SubagentStop", "agent_id": "agent-1", "agent_type": "worker", "last_assistant_message": "ok"}`,
+		`{` + head + `"hook_event_name": "Interrupt"}`,
+	}
+	var got []string
+	for i, l := range lines {
+		e := ParseCodexHook([]byte(l), recv, Options{Policy: snapshot.Policy{Exclude: []string{"notes.txt"}}})
+		got = append(got, brief(e))
+		b, _ := json.Marshal(e)
+		for _, bad := range []string{"secret output", "not-a-real-value"} {
+			if strings.Contains(string(b), bad) {
+				t.Errorf("line %d keeps %q", i, bad)
+			}
+		}
+		if i == 1 && (e.ExitCode == nil || *e.ExitCode != 1 || !e.GitCommit) {
+			t.Errorf("failing commit: exit %v git commit %v", e.ExitCode, e.GitCommit)
+		}
+	}
+	want := []string{
+		"tool apply_patch completed rename:/work/repo/new.go</work/repo/old.go delete:/work/repo/notes.txt(excluded)",
+		"tool Bash failed bash -lc cd . && GITHUB_TOKEN=[REDACTED] git commit -m x",
+		"tool Bash failed false",
+		"subagent_start @agent-1",
+		"subagent_stop completed @agent-1",
+		"interrupt interrupted",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
