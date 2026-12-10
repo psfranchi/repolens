@@ -162,6 +162,9 @@ func liveLabels(wt model.Worktree, w int) []string {
 	if wt.HelpersDisabled {
 		out = append(out, label(styleWarn, "helpers disabled"))
 	}
+	if wt.WatchMode != "" {
+		out = append(out, label(styleWarn, wt.WatchMode))
+	}
 	if wt.Err != "" {
 		msg := ansi.Truncate(wt.Err, max(w-16, 10), "…")
 		out = append(out, label(styleDel, "error: "+msg))

@@ -39,6 +39,9 @@ func committedRepo(t *testing.T, files map[string]string) string {
 	dir := filepath.Join(t.TempDir(), "repo")
 	gitT(t, filepath.Dir(dir), "init", "-q", dir)
 	for name, content := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		write(t, dir, name, content)
 	}
 	gitT(t, dir, "add", ".")

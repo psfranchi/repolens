@@ -90,7 +90,7 @@ registering them.
 	name := fs.String("scenario", "journey", "fixture scenario to load (no paths only)")
 	clock := fs.String("clock", "2026-12-10T14:20", "fixture: fixed \"now\" (YYYY-MM-DDTHH:MM, local time) so elapsed times are deterministic")
 	speed := fs.Float64("speed", 1, "fixture: playback speed of scripted events (0 = only the '.' key steps them)")
-	interval := fs.Duration("interval", time.Second, "live: how often each checkout is polled")
+	interval := fs.Duration("interval", time.Second, "live: how often each checkout is polled when filesystem events are off or unavailable")
 	db := fs.String("db", "", "history database file (default $REPOLENS_DATA_DIR/repolens.db, else $XDG_DATA_HOME/repolens/repolens.db)")
 	if err := fs.Parse(args); err != nil {
 		return parseStatus(err)
@@ -281,6 +281,13 @@ const version = "m3"
 // snapshot budget.
 const maintainEvery = time.Hour
 
+// watchOptions turns the watch config into collector options. LoadConfig
+// has validated the rescan duration; 0 means the default.
+func watchOptions(w snapshot.WatchConfig) gitsrc.WatchOptions {
+	rescan, _ := time.ParseDuration(w.Rescan)
+	return gitsrc.WatchOptions{Enabled: w.Enabled, Rescan: rescan, MaxWatches: w.MaxWatches}
+}
+
 func runLive(r liveRun) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -292,7 +299,7 @@ func runLive(r liveRun) error {
 	}
 	defer j.Close(context.Background())
 	c := gitsrc.NewWith(r.Repos, r.Interval, func(_ context.Context, msg any) { out.send(msg) },
-		gitsrc.Options{Journal: j, Snapshots: r.Config})
+		gitsrc.Options{Journal: j, Snapshots: r.Config, Watch: watchOptions(r.Config.Watch)})
 	var dirs []string
 	for _, repo := range r.Repos {
 		dirs = append(dirs, repo.CommonDir)

@@ -67,8 +67,11 @@ type Worktree struct {
 	// HelpersDisabled: the checkout's own config names programs git would
 	// run (filters, diff drivers, fsmonitor); they were neutralised.
 	HelpersDisabled bool
-	RefreshedAt     time.Time
-	RefreshTook     time.Duration
+	// WatchMode: why the checkout is polled although filesystem events
+	// are on (e.g. "polling: inotify limit"); empty otherwise.
+	WatchMode   string
+	RefreshedAt time.Time
+	RefreshTook time.Duration
 }
 
 // Activity is one timeline entry. A burst of rapid saves is a single

@@ -42,6 +42,10 @@ type Collector struct {
 	started bool                    // Start was called: notices go out directly
 	notices []model.Notice          // raised before Start
 
+	watch     *watcher        // nil: every checkout polls every interval
+	unwatched string          // label of polling checkouts when the watcher could not start
+	polled    func(id string) // tests: called after every poll
+
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
@@ -54,6 +58,8 @@ type Options struct {
 	Clock func() time.Time
 	// Snapshots decides which content is stored; zero means the defaults.
 	Snapshots snapshot.Config
+	// Watch turns on filesystem-event wakeups; zero polls every interval.
+	Watch WatchOptions
 }
 
 type verKey struct{ worktree, path string }
@@ -79,6 +85,7 @@ type checkout struct {
 	lastPoll  time.Time // start of the last poll, for suspend detection
 	lastBeat  time.Time // last heartbeat recorded
 	writeFail bool      // the last write failed (one notice per failure streak)
+	watchMode string    // shown when the checkout polls although watching is on
 }
 
 // liveCheckout is what LoadDiff needs to run git in a checkout. It holds no
@@ -163,8 +170,22 @@ func (c *Collector) PollNow(ctx context.Context) []model.Update {
 }
 
 // Start polls in the background until ctx is cancelled or Close is called.
+// With watching on, checkouts are polled when their files change.
 func (c *Collector) Start(ctx context.Context) {
 	ctx, c.cancel = context.WithCancel(ctx)
+	if c.opt.Watch.Enabled {
+		w, err := newWatcher(c.opt.Watch)
+		if err != nil {
+			c.unwatched = unwatchedMode(err)
+		} else {
+			c.watch = w
+			c.wg.Add(1)
+			go func() {
+				defer c.wg.Done()
+				w.run(ctx)
+			}()
+		}
+	}
 	c.mu.Lock()
 	c.started = true
 	notices := c.notices
@@ -192,6 +213,9 @@ func (c *Collector) Close() {
 		c.cancel()
 	}
 	c.wg.Wait()
+	if c.watch != nil {
+		c.watch.src.Close()
+	}
 }
 
 // add enrolls a checkout with the journal and rehydrates its tracker. A
@@ -299,11 +323,30 @@ func (c *Collector) projectLoop(ctx context.Context, r Repo, initial []*checkout
 	}
 }
 
-// worktreeLoop polls one checkout every interval and sends what changed.
+// worktreeLoop polls one checkout and sends what changed: every interval,
+// or, with watching, after a burst of filesystem events settles and at
+// every safety rescan (which also replans the watches).
 func (c *Collector) worktreeLoop(ctx context.Context, co *checkout, polled bool) {
 	defer c.wg.Done()
+	co.watchMode = c.unwatched
+	var s *watchSet
+	if c.watch != nil {
+		s = c.watch.join(co.path)
+		defer s.leave()
+		c.replan(ctx, co, s)
+		co.watchMode = s.mode
+		polled = false // catch what changed before the watches existed
+	}
 	tick := time.NewTicker(c.interval)
 	defer tick.Stop()
+	var rescan, beat <-chan time.Time
+	if s != nil {
+		r := time.NewTicker(c.watch.rescan)
+		defer r.Stop()
+		b := time.NewTicker(heartbeatEvery)
+		defer b.Stop()
+		rescan, beat = r.C, b.C
+	}
 	for {
 		if !polled {
 			u := c.poll(ctx, co)
@@ -315,12 +358,43 @@ func (c *Collector) worktreeLoop(ctx context.Context, co *checkout, polled bool)
 			}
 		}
 		polled = false
+		var tickC, rescanC <-chan time.Time
+		var wake, lost chan struct{}
+		if s == nil || s.mode != "" {
+			tickC = tick.C
+		} else {
+			rescanC, wake, lost = rescan, s.wake, s.rescan
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-tickC:
+		case <-beat:
+			wctx, cancel := context.WithTimeout(ctx, writeTimeout)
+			c.heartbeat(wctx, co, c.now())
+			cancel()
+			polled = true
+		case <-rescanC:
+			c.replan(ctx, co, s)
+		case <-lost:
+			c.replan(ctx, co, s)
+		case <-wake:
+			if polled = !s.settle(ctx); !polled {
+				c.update(ctx, co, s)
+			}
+		}
+		if s != nil {
+			co.watchMode = s.mode
 		}
 	}
+}
+
+// cadence is how often a checkout is polled at least.
+func (c *Collector) cadence() time.Duration {
+	if c.watch != nil {
+		return max(c.interval, c.watch.rescan)
+	}
+	return c.interval
 }
 
 // poll reads the checkout's status (and the new HEAD commit when it moved)
@@ -331,7 +405,7 @@ func (c *Collector) worktreeLoop(ctx context.Context, co *checkout, polled bool)
 // the update, with a notice.
 func (c *Collector) poll(ctx context.Context, co *checkout) model.Update {
 	began := c.now()
-	if !co.lastPoll.IsZero() && began.Sub(co.lastPoll) > max(suspendAfter, 4*c.interval) {
+	if !co.lastPoll.IsZero() && began.Sub(co.lastPoll) > max(suspendAfter, 4*c.cadence()) {
 		co.tr.gap(wasSuspended, co.lastPoll, began)
 	}
 	co.lastPoll = began
@@ -343,6 +417,10 @@ func (c *Collector) poll(ctx context.Context, co *checkout) model.Update {
 	}
 	c.persist(ctx, co, &u, began)
 	u.Worktree.RefreshTook = c.now().Sub(began)
+	u.Worktree.WatchMode = co.watchMode
+	if c.polled != nil {
+		c.polled(co.tr.ident.ID)
+	}
 	return u
 }
 
@@ -370,11 +448,19 @@ func (c *Collector) persist(ctx context.Context, co *checkout, u *model.Update, 
 			co.lastBeat = now // a write proves the stretch as well as a heartbeat
 		}
 	}
+	c.heartbeat(wctx, co, now)
+}
+
+// heartbeat records that the checkout is still monitored, when one is due.
+func (c *Collector) heartbeat(ctx context.Context, co *checkout, now time.Time) {
+	if !co.record {
+		return
+	}
 	if co.lastBeat.IsZero() {
 		co.lastBeat = now
 	}
 	if now.Sub(co.lastBeat) >= heartbeatEvery {
-		if err := c.journal.Heartbeat(wctx, co.tr.ident.ID); err == nil {
+		if err := c.journal.Heartbeat(ctx, co.tr.ident.ID); err == nil {
 			co.lastBeat = now
 		}
 	}
