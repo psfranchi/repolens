@@ -16,7 +16,7 @@ go run ./cmd/repolens --speed 0        # events only when you press "."
 go build -o bin/repolens ./cmd/repolens
 ```
 
-Flags: `--scenario journey`, `--clock 2026-12-10T14:20` (fixed "now"), `--speed N`
+Flags: `--scenario journey|agents`, `--clock 2026-12-10T14:20` (fixed "now"), `--speed N`
 (playback speed of scripted events; `0` = manual).
 
 Keys: `↑↓`/`jk` move, `tab` switch pane, `enter` open, `esc` back, `space` expand, `1`–`4`

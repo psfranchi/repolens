@@ -48,8 +48,10 @@ func ByName(name string, now time.Time) (Scenario, error) {
 	switch name {
 	case "journey":
 		return Journey(now), nil
+	case "agents":
+		return Agents(now), nil
 	}
-	return Scenario{}, fmt.Errorf("unknown scenario %q (available: journey)", name)
+	return Scenario{}, fmt.Errorf("unknown scenario %q (available: journey, agents)", name)
 }
 
 // Journey is the plan's example user journey: API and web worktrees, a web
