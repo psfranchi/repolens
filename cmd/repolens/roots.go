@@ -12,7 +12,8 @@ import (
 // writeRoots rewrites <data dir>/roots.json, the checkouts whose agent
 // events `repolens ingest` keeps: every registered repository's checkouts
 // plus extra (the checkouts a monitor is watching now). A failure only
-// warns: ingest then keeps events as metadata only.
+// warns: ingest then drops events (missing roots.json) or uses the last
+// written list.
 func (c cli) writeRoots(ctx context.Context, s *store.Store, extra []string) {
 	if err := writeRootsFile(ctx, s, extra); err != nil {
 		fmt.Fprintln(c.stderr, "repolens: agent roots:", err)

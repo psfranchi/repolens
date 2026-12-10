@@ -50,24 +50,62 @@ func (h *harness) writeRoots(roots agent.Roots) {
 	}
 }
 
-func TestIngestClaudeWithoutRootsKeepsMetadataOnly(t *testing.T) {
+// TestIngestWithoutRootsDropsAndCounts: without a readable roots.json
+// nothing is known to be monitored, so events are dropped and counted
+// (fail closed; security review F5).
+func TestIngestWithoutRootsDropsAndCounts(t *testing.T) {
 	h := newHarness(t)
 	h.stdin = claudePayload("/work/repo", "UserPromptSubmit")
 	if code := h.run("ingest", "--client", "claude"); code != 0 || h.stdout.Len()+h.stderr.Len() != 0 {
 		t.Fatalf("exit %d, out %q err %q", code, h.stdout.String(), h.stderr.String())
 	}
-	recs := h.spooled()
-	if len(recs) != 1 || recs[0].Client != "claude" || recs[0].Event.Kind != agent.KindPrompt || recs[0].Event.SessionID != "s1" {
-		t.Fatalf("spooled %+v", recs)
+	if recs := h.spooled(); len(recs) != 0 {
+		t.Fatalf("spooled %+v without roots.json", recs)
 	}
-	if recs[0].Event.Prompt != "" {
-		t.Error("prompt text kept without roots.json")
-	}
-	if recs[0].RecvNS == 0 || time.Since(recs[0].Event.RecvAt) > time.Minute {
-		t.Errorf("recv %d", recs[0].RecvNS)
+	if d := agent.SpoolIn(h.dataDir()).Drops(); d != 1 {
+		t.Errorf("drops = %d, want 1", d)
 	}
 	if exists(h.defaultDB()) || exists(store.LockPath(h.defaultDB())) {
 		t.Error("ingest created the database or its lock")
+	}
+	// An unreadable roots.json fails closed too.
+	if err := os.WriteFile(filepath.Join(h.dataDir(), agent.RootsFile), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.stdin = claudePayload("/work/repo", "UserPromptSubmit")
+	h.run("ingest", "--client", "claude")
+	if recs := h.spooled(); len(recs) != 0 || agent.SpoolIn(h.dataDir()).Drops() != 2 {
+		t.Fatalf("unreadable roots: spooled %d, drops %d", len(recs), agent.SpoolIn(h.dataDir()).Drops())
+	}
+}
+
+// TestIngestDropsPathsOutsideRoots: reported paths in no monitored
+// checkout are never stored (security review F5).
+func TestIngestDropsPathsOutsideRoots(t *testing.T) {
+	h := newHarness(t)
+	h.writeRoots(agent.Roots{{Path: "/work/repo"}, {Path: "/work/repo-feat"}})
+	write := func(path string) string {
+		b, _ := json.Marshal(map[string]any{
+			"session_id": "s1", "cwd": "/work/repo", "hook_event_name": "PostToolUse", "prompt_id": "p1",
+			"tool_name": "Write", "tool_use_id": "u-" + path, "tool_input": map[string]any{"file_path": path, "content": "x"},
+		})
+		return string(b)
+	}
+	for _, p := range []string{"/work/repo/a.go", "/work/repo-feat/b.go", "/home/u/.ssh/config", "../../etc/passwd"} {
+		h.stdin = write(p)
+		h.run("ingest", "--client", "claude")
+	}
+	var got []string
+	for _, r := range h.spooled() {
+		for _, p := range r.Event.Paths {
+			got = append(got, p.Path)
+		}
+	}
+	if want := []string{"/work/repo/a.go", "/work/repo-feat/b.go"}; !slices.Equal(got, want) {
+		t.Errorf("stored paths %v, want %v", got, want)
+	}
+	if log := h.ingestLog(); !strings.Contains(log, "dropped 1 reported paths") || strings.Contains(log, ".ssh") {
+		t.Errorf("log %q", log)
 	}
 }
 
@@ -94,15 +132,15 @@ func TestIngestRoots(t *testing.T) {
 
 func TestIngestMalformedAndOversized(t *testing.T) {
 	h := newHarness(t)
+	h.writeRoots(agent.Roots{{Path: "/w"}})
 	h.stdin = "{not json " + promptMarker
 	h.run("ingest", "--client", "codex")
 	h.stdin = `{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"` + strings.Repeat("x", maxHookPayload) + `"}`
 	if code := h.run("ingest", "--client", "claude"); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	recs := h.spooled()
-	if len(recs) != 2 || recs[0].Event.Kind != agent.KindUnknown || recs[0].Event.Provider != agent.Codex || recs[1].Event.Kind != agent.KindUnknown {
-		t.Fatalf("spooled %+v, want two unknown events", recs)
+	if recs := h.spooled(); len(recs) != 0 {
+		t.Fatalf("spooled %+v: unreadable events have no cwd inside a root", recs)
 	}
 	log := h.ingestLog()
 	if !strings.Contains(log, "unreadable payload") || !strings.Contains(log, "payload over") {
@@ -185,6 +223,7 @@ func TestIngestCodexExecTee(t *testing.T) {
 	newExecStream = nil
 	stream := "{\"type\":\"thread.started\"}\n\n" + strings.Repeat("y", 100<<10) + "\n{\"type\":\"turn.started\"}"
 	h := newHarness(t)
+	h.writeRoots(agent.Roots{{Path: "/w"}})
 	h.stdin = stream
 	if code := h.run("ingest", "--client", "codex-exec", "--tee", "--cwd", "/w"); code != 0 || h.stdout.String() != stream {
 		t.Fatalf("exit %d, tee passed %d of %d bytes", code, h.stdout.Len(), len(stream))

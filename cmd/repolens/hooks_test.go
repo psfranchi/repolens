@@ -72,9 +72,16 @@ func TestHooksInstallClaudeUser(t *testing.T) {
 	if readText(t, file) != herdrClaude || exists(file+".repolens.bak") {
 		t.Fatal("dry run wrote")
 	}
+	roots := filepath.Join(h.dataDir(), agent.RootsFile)
+	if exists(roots) {
+		t.Fatal("dry run wrote roots.json")
+	}
 
 	if code := h.run("hooks", "install", "--client", "claude"); code != 0 {
 		t.Fatalf("install: %d %s", code, h.stderr.String())
+	}
+	if _, err := agent.LoadRoots(roots); err != nil { // ingest fails closed without it
+		t.Fatalf("install did not write roots.json: %v", err)
 	}
 	got := readText(t, file)
 	if !strings.Contains(got, `"bash \"$HOME/.claude/herdr.sh\" 2>/dev/null \u0026\u0026 echo ok \/x"`) || !strings.Contains(got, `"model": "opus"`) {

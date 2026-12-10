@@ -121,7 +121,7 @@ func (c cli) ingest(args []string) (code int) {
 }
 
 // loadRoots reads roots.json; rootsKnown false means it is missing or
-// unreadable (events are then kept, as metadata only).
+// unreadable (events are then dropped and counted).
 func (in *ingestInput) loadRoots() {
 	in.rootsStamp = stampOf(in.rootsFile)
 	roots, err := agent.LoadRoots(in.rootsFile)
@@ -191,14 +191,62 @@ type ingestInput struct {
 }
 
 // admit decides whether events from dir are kept and with text: outside
-// the roots they are dropped; without a roots file they are kept as
-// metadata only.
+// the roots they are dropped. Without a readable roots file nothing is
+// known to be monitored, so they are dropped too (fail closed; the
+// caller counts those drops).
 func (in ingestInput) admit(dir string) (keep, text bool) {
 	if !in.rootsKnown {
-		return true, false
+		return false, false
 	}
 	root, ok := in.roots.Match(dir)
 	return ok, ok && root.AgentText
+}
+
+// countUnrooted counts n events dropped because roots.json is missing or
+// unreadable, so health shows that ingest is not set up.
+func (in ingestInput) countUnrooted(n int) {
+	if in.rootsKnown || n == 0 {
+		return
+	}
+	if err := in.spool.CountDrops(n); err != nil {
+		in.log.printf("spool: %v", err)
+	}
+}
+
+// scope drops the reported paths that lie in no monitored checkout
+// (~/.ssh/config, /tmp/x): they are never stored. A rename from outside
+// keeps its new path, as an add. Returns how many paths it dropped.
+func (in ingestInput) scope(ev *agent.Event) int {
+	kept, dropped := ev.Paths[:0], 0
+	for _, p := range ev.Paths {
+		if _, ok := in.roots.Match(p.Path); !ok {
+			dropped++
+			continue
+		}
+		if p.From != "" {
+			if _, ok := in.roots.Match(p.From); !ok {
+				p.From, p.Op = "", agent.OpAdd
+			}
+		}
+		kept = append(kept, p)
+	}
+	if len(kept) == 0 {
+		kept = nil
+	}
+	ev.Paths = kept
+	return dropped
+}
+
+// scoped applies scope to evs and logs the count (never the paths).
+func (in ingestInput) scoped(evs []agent.Event) []agent.Event {
+	n := 0
+	for i := range evs {
+		n += in.scope(&evs[i])
+	}
+	if n > 0 {
+		in.log.printf("dropped %d reported paths outside the monitored checkouts", n)
+	}
+	return evs
 }
 
 // hook ingests one hook payload.
@@ -219,18 +267,19 @@ func (in ingestInput) hook(stdin io.Reader, client string) {
 	}
 	opt := agent.Options{Policy: in.policy}
 	ev := parse(raw, in.recv, opt)
+	if ev.Kind == agent.KindUnknown && ev.Name == "" {
+		in.log.printf("unreadable payload (%d bytes)", len(raw))
+	}
 	keep, text := in.admit(ev.Cwd)
 	if !keep {
+		in.countUnrooted(1)
 		return
 	}
 	if text {
 		opt.Text = true
 		ev = parse(raw, in.recv, opt)
 	}
-	if ev.Kind == agent.KindUnknown && ev.Name == "" {
-		in.log.printf("unreadable payload (%d bytes)", len(raw))
-	}
-	in.append([]agent.Event{ev})
+	in.append(in.scoped([]agent.Event{ev}))
 }
 
 // execStream ingests a Codex exec --json stream line by line, copying it
@@ -252,6 +301,7 @@ func (in ingestInput) execStream(stdin io.Reader, stdout io.Writer, tee bool, cw
 			}
 		}
 		if !keep {
+			in.countUnrooted(len(evs))
 			return
 		}
 		if !text {
@@ -259,7 +309,7 @@ func (in ingestInput) execStream(stdin io.Reader, stdout io.Writer, tee bool, cw
 				evs[i].Prompt, evs[i].Response = "", ""
 			}
 		}
-		in.append(evs)
+		in.append(in.scoped(evs))
 	}
 	var parser agent.StreamParser
 	if keep && newExecStream != nil {

@@ -126,6 +126,10 @@ func encodeRecord(r Record) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
+// CountDrops adds n events dropped before reaching the spool to the drop
+// counter.
+func (s Spool) CountDrops(n int) error { return s.addDrops(n) }
+
 // addDrops adds n to the drop counter under the spool lock.
 func (s Spool) addDrops(n int) error {
 	if n == 0 {

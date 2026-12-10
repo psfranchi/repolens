@@ -114,6 +114,9 @@ func (c cli) hooks(db string, args []string) int {
 				return code
 			}
 		}
+		if action == "install" && !dry {
+			c.installRoots(dbPath)
+		}
 		return 0
 	case "status":
 		return c.hooksStatus(targets, dbPath)
@@ -253,6 +256,19 @@ func (c cli) changeHooks(t hookTarget, action, exe, db string, dry, follow bool)
 		}
 	}
 	return 0
+}
+
+// installRoots writes roots.json next to the database: without it ingest
+// drops every event (fail closed), so hooks work from the first event on
+// for the repositories already added.
+func (c cli) installRoots(dbPath string) {
+	s, err := store.Open(dbPath, store.Options{})
+	if err != nil {
+		fmt.Fprintln(c.stderr, "repolens: agent roots:", err)
+		return
+	}
+	defer s.Close()
+	c.writeRoots(context.Background(), s, nil)
 }
 
 // agenticBase reports whether the checkout uses the agentic_base template,
