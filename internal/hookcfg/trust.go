@@ -1,6 +1,7 @@
 package hookcfg
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode"
@@ -48,4 +49,43 @@ func snake(event string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// RemoveShifts lists, as "<trust key> -> <group>:<handler>", the other
+// handlers whose position Remove would change in the hook config read from
+// file: Codex then needs them trusted again (/hooks).
+func RemoveShifts(file string, existing []byte, client Client) ([]string, error) {
+	_, hooks, err := parse(existing)
+	if err != nil || hooks == nil {
+		return nil, err
+	}
+	var shifts []string
+	for _, field := range *hooks {
+		groups, _ := field.value.([]any)
+		removedGroups := 0
+		for gi, group := range groups {
+			_, handlers := groupHandlers(group)
+			owned := 0
+			for _, handler := range handlers {
+				if _, _, ok := ownedCommand(handler, client); ok {
+					owned++
+				}
+			}
+			if len(handlers) > 0 && owned == len(handlers) {
+				removedGroups++ // Remove drops the emptied group
+				continue
+			}
+			ownedBefore := 0
+			for hi, handler := range handlers {
+				if _, _, ok := ownedCommand(handler, client); ok {
+					ownedBefore++
+					continue
+				}
+				if removedGroups > 0 || ownedBefore > 0 {
+					shifts = append(shifts, fmt.Sprintf("%s:%s:%d:%d -> %d:%d", file, snake(field.key), gi, hi, gi-removedGroups, hi-ownedBefore))
+				}
+			}
+		}
+	}
+	return shifts, nil
 }

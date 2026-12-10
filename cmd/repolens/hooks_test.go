@@ -32,6 +32,19 @@ const herdrClaude = `{
 }
 `
 
+// hooksHarness is a harness whose hook commands run a binary named
+// repolens (the test binary is not one: entries would not count as ours).
+func hooksHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	exe := filepath.Join(h.env["HOME"], "bin", "repolens")
+	writeFile(t, exe, "#!/bin/sh\n")
+	original := ingestExecutable
+	t.Cleanup(func() { ingestExecutable = original })
+	ingestExecutable = func() (string, error) { return exe, nil }
+	return h
+}
+
 func readText(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -42,7 +55,7 @@ func readText(t *testing.T, path string) string {
 }
 
 func TestHooksInstallClaudeUser(t *testing.T) {
-	h := newHarness(t)
+	h := hooksHarness(t)
 	file := filepath.Join(h.env["HOME"], ".claude", "settings.json")
 	writeFile(t, file, herdrClaude)
 	if err := os.Chmod(file, 0o640); err != nil {
@@ -102,7 +115,7 @@ func TestHooksInstallClaudeUser(t *testing.T) {
 }
 
 func TestHooksInstallCodexHomeAndStatus(t *testing.T) {
-	h := newHarness(t)
+	h := hooksHarness(t)
 	codexHome := filepath.Join(h.env["HOME"], "codex-home")
 	h.env["CODEX_HOME"] = codexHome
 	if code := h.run("hooks", "install", "--client", "codex"); code != 0 {
@@ -156,7 +169,7 @@ func TestHooksInstallCodexHomeAndStatus(t *testing.T) {
 }
 
 func TestHooksProject(t *testing.T) {
-	h := newHarness(t)
+	h := hooksHarness(t)
 	repo := gitRepo(t, filepath.Join(t.TempDir(), "r"))
 	if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
@@ -198,7 +211,7 @@ func TestHooksUsageErrors(t *testing.T) {
 }
 
 func TestHooksRefuseMalformedConfig(t *testing.T) {
-	h := newHarness(t)
+	h := hooksHarness(t)
 	file := filepath.Join(h.env["HOME"], ".claude", "settings.json")
 	writeFile(t, file, `{"hooks": [`)
 	if code := h.run("hooks", "install", "--client", "claude"); code != 2 {
@@ -259,5 +272,86 @@ func TestAgentTextCommand(t *testing.T) {
 	}
 	if code := h.run("agent-text", repo, "maybe"); code != 2 {
 		t.Fatalf("bad value: exit %d", code)
+	}
+}
+
+// A symlinked config (dotfiles) is refused unless --follow-symlink, which
+// edits the link's target in place and keeps the link (C3).
+func TestHooksSymlinkedConfig(t *testing.T) {
+	h := hooksHarness(t)
+	target := filepath.Join(h.env["HOME"], "dotfiles", "claude-settings.json")
+	writeFile(t, target, herdrClaude)
+	link := filepath.Join(h.env["HOME"], ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("hooks", "install", "--client", "claude"); code == 0 {
+		t.Fatal("installed through a symlink without --follow-symlink")
+	}
+	if msg := h.stderr.String(); !strings.Contains(msg, target) || !strings.Contains(msg, "--follow-symlink") {
+		t.Fatalf("refusal does not point at the target: %q", msg)
+	}
+	if readText(t, target) != herdrClaude || exists(link+".repolens.bak") {
+		t.Fatal("refused install wrote")
+	}
+	for _, action := range []string{"install", "remove"} {
+		if code := h.run("hooks", action, "--client", "claude", "--follow-symlink"); code != 0 {
+			t.Fatalf("%s --follow-symlink: %d %s", action, code, h.stderr.String())
+		}
+		if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s replaced the link: %v %v", action, fi, err)
+		}
+	}
+	if readText(t, target) != herdrClaude {
+		t.Fatalf("install + remove through the link did not round trip:\n%s", readText(t, target))
+	}
+}
+
+// A config changed by someone else while RepoLens edits it is left alone
+// (C3).
+func TestHooksAbortOnConcurrentChange(t *testing.T) {
+	h := hooksHarness(t)
+	file := filepath.Join(h.env["HOME"], ".claude", "settings.json")
+	writeFile(t, file, herdrClaude)
+	theirs := strings.Replace(herdrClaude, `"opus"`, `"sonnet"`, 1)
+	original := hooksBeforePublish
+	t.Cleanup(func() { hooksBeforePublish = original })
+	hooksBeforePublish = func(path string) {
+		if err := os.WriteFile(path, []byte(theirs), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := h.run("hooks", "install", "--client", "claude"); code == 0 {
+		t.Fatal("install overwrote a concurrent change")
+	}
+	if !strings.Contains(h.stderr.String(), "changed while") {
+		t.Errorf("message %q", h.stderr.String())
+	}
+	if readText(t, file) != theirs {
+		t.Fatalf("concurrent change lost:\n%s", readText(t, file))
+	}
+}
+
+// Removing RepoLens entries placed before other Codex hooks warns that
+// those need /hooks trust again (C4).
+func TestHooksCodexRemoveWarnsAboutTrustShifts(t *testing.T) {
+	h := hooksHarness(t)
+	codexHome := filepath.Join(h.env["HOME"], "codex-home")
+	h.env["CODEX_HOME"] = codexHome
+	file := filepath.Join(codexHome, "hooks.json")
+	exe, _ := ingestExecutable()
+	ours := `{"hooks": [{"type": "command", "command": "'` + exe + `' ingest --client codex || true", "timeout": 5}]}`
+	writeFile(t, file, `{"hooks": {"Stop": [`+ours+`, {"hooks": [{"type": "command", "command": "herdr hook stop"}]}]}}`)
+	if code := h.run("hooks", "remove", "--client", "codex"); code != 0 {
+		t.Fatalf("remove: %d %s", code, h.stderr.String())
+	}
+	if msg := h.stderr.String(); !strings.Contains(msg, "/hooks") || !strings.Contains(msg, file+":stop:1:0 -> 0:0") {
+		t.Fatalf("no trust warning: %q", msg)
+	}
+	if got := readText(t, file); !strings.Contains(got, "herdr hook stop") || strings.Contains(got, "ingest") {
+		t.Fatalf("remove result:\n%s", got)
 	}
 }

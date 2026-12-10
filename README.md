@@ -67,6 +67,26 @@ git-lfs's `filter.lfs.*`) still runs on a monitored checkout's content whenever 
 `.gitattributes` names it, as it would for plain git. Only drivers the checkout's own config
 defines are neutralised.
 
+## Agent hook configs
+
+`repolens hooks install|remove --client claude|codex` edits the client's hook config
+(`~/.claude/settings.json`, `$CODEX_HOME/hooks.json` or `~/.codex/hooks.json`; `--project` for
+the checkout's own), backing the previous file up to `<file>.repolens.bak`:
+
+- RepoLens only touches handlers whose command is exactly the form it writes,
+  `'<path>/repolens' ingest --client <client> [--db '<file>'] || true`. Your own wrappers, even
+  ones that call repolens, are never replaced or removed.
+- A config that is a symlink (for example into a dotfiles repository) is refused;
+  `--follow-symlink` edits the link's target in place and keeps the link.
+- Right before replacing the file RepoLens checks that nobody changed it since it was read
+  (same file, size, time and content) and writes nothing if someone did. Claude Code and Codex
+  offer no lock, so a window of a few microseconds between that check and the rename remains: a
+  setting the client saves in exactly that window is overwritten. Avoid running
+  `hooks install`/`remove` while the client is changing its own settings.
+- Codex trusts each hook by its position: removing RepoLens entries that sit before other
+  entries moves those, and `hooks remove` warns that Codex will ask to trust them again
+  (`/hooks`).
+
 ## Develop
 
 ```bash

@@ -3,6 +3,7 @@ package hookcfg
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -62,15 +63,34 @@ func Entries(client Client, exe, dbPath string) []Entry {
 	return entries
 }
 
+// commandForm is the command Entries generates: '<exe>' ingest --client
+// <client> [--db '<path>'] || true, single-quoted as shellQuote does.
+var commandForm = regexp.MustCompile(`^'((?:[^']|'\\'')+)' ingest --client (claude|codex)(?: --db '(?:[^']|'\\'')+')? \|\| true$`)
+
+// ours reports whether command is a RepoLens handler for client: exactly
+// the form Entries generates, running a binary named repolens (another
+// path or --db is a stale install of ours). A user's wrapper that merely
+// mentions repolens is not.
+func ours(command string, client Client) bool {
+	m := commandForm.FindStringSubmatch(command)
+	if m == nil || m[2] != string(client) {
+		return false
+	}
+	exe := strings.ReplaceAll(m[1], `'\''`, "'")
+	base := exe[strings.LastIndexAny(exe, `/\`)+1:]
+	return base == "repolens" || base == "repolens.exe"
+}
+
+// ownedCommand returns a handler object, its command and whether it is a
+// RepoLens command handler.
 func ownedCommand(value any, client Client) (*object, string, bool) {
 	handler, ok := value.(*object)
 	if !ok {
 		return nil, "", false
 	}
 	command, _ := str(handler.get("command"))
-	owned := strings.Contains(command, "repolens") &&
-		strings.Contains(command, " ingest --client "+string(client))
-	return handler, command, owned
+	typ, _ := str(handler.get("type"))
+	return handler, command, typ == "command" && ours(command, client)
 }
 
 func groupHandlers(value any) (*object, []any) {

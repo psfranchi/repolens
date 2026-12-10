@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -127,13 +128,13 @@ func TestMergeGolden(t *testing.T) {
 }
 
 func TestStaleCommandAndMixedGroup(t *testing.T) {
-	input := []byte(`{"hooks":{"PostToolUse":[{"matcher":"*","meta":1E+02,"hooks":[{"type":"prompt","prompt":"keep"},{"timeout":2,"command":"'/old/repolens' ingest --client claude --old || true","type":"command","extra":true},{"command":"repolens ingest --client codex"}]}],"Stop":[]}}`)
+	input := []byte(`{"hooks":{"PostToolUse":[{"matcher":"*","meta":1E+02,"hooks":[{"type":"prompt","prompt":"keep"},{"timeout":2,"command":"'/old/repolens' ingest --client claude --db '/old.db' || true","type":"command","extra":true},{"command":"repolens ingest --client codex"}]}],"Stop":[]}}`)
 	entry := Entry{Event: "PostToolUse", Matcher: "*", Command: "'/new/repolens' ingest --client claude || true", Timeout: 5, Async: true}
 	merged, changed, err := Merge(input, Claude, []Entry{entry})
 	if err != nil || !changed {
 		t.Fatalf("Merge changed=%v err=%v", changed, err)
 	}
-	want, _, err := parse(bytes.Replace(input, []byte("'/old/repolens' ingest --client claude --old || true"), []byte(entry.Command), 1))
+	want, _, err := parse(bytes.Replace(input, []byte("'/old/repolens' ingest --client claude --db '/old.db' || true"), []byte(entry.Command), 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +146,7 @@ func TestStaleCommandAndMixedGroup(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("Remove changed=%v err=%v", changed, err)
 	}
-	want, _, err = parse(bytes.Replace(input, []byte(`{"timeout":2,"command":"'/old/repolens' ingest --client claude --old || true","type":"command","extra":true},`), nil, 1))
+	want, _, err = parse(bytes.Replace(input, []byte(`{"timeout":2,"command":"'/old/repolens' ingest --client claude --db '/old.db' || true","type":"command","extra":true},`), nil, 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,16 +178,16 @@ func TestInvalidConfig(t *testing.T) {
 }
 
 func TestStatus(t *testing.T) {
-	input := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"command":"unrelated"},{"command":"repolens ingest --client codex || true"}]}],"Stop":[{"hooks":[{"command":"repolens ingest --client claude || true"}]}],"Custom":[{"hooks":[{"command":"repolens ingest --client codex --old"}]}]}}`)
+	input := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"command":"unrelated"},{"type":"command","command":"'/r/repolens' ingest --client codex || true"}]}],"Stop":[{"hooks":[{"type":"command","command":"'/r/repolens' ingest --client claude || true"}]}],"Custom":[{"hooks":[{"type":"command","command":"'/old/repolens' ingest --client codex --db '/x' || true"}]}]}}`)
 	report, err := Status(input, Codex)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []EventStatus{
-		{Event: "SessionStart", Present: true, Command: "repolens ingest --client codex || true"},
+		{Event: "SessionStart", Present: true, Command: "'/r/repolens' ingest --client codex || true"},
 		{Event: "UserPromptSubmit"}, {Event: "PostToolUse"}, {Event: "SubagentStart"}, {Event: "SubagentStop"},
 		{Event: "Stop"}, {Event: "Interrupt"}, {Event: "SessionEnd"},
-		{Event: "Custom", Present: true, Command: "repolens ingest --client codex --old"},
+		{Event: "Custom", Present: true, Command: "'/old/repolens' ingest --client codex --db '/x' || true"},
 	}
 	if !reflect.DeepEqual(report.Events, want) {
 		t.Errorf("events = %+v, want %+v", report.Events, want)
@@ -194,10 +195,10 @@ func TestStatus(t *testing.T) {
 }
 
 func TestMergeMultipleEntries(t *testing.T) {
-	input := []byte(`{"hooks":{"Stop":[{"hooks":[{"command":"repolens ingest --client codex --second"}]}]}}`)
+	input := []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"'/second/repolens' ingest --client codex || true"}]}]}}`)
 	entries := []Entry{
-		{Event: "Stop", Command: "repolens ingest --client codex --first"},
-		{Event: "Stop", Command: "repolens ingest --client codex --second"},
+		{Event: "Stop", Command: "'/first/repolens' ingest --client codex || true"},
+		{Event: "Stop", Command: "'/second/repolens' ingest --client codex || true"},
 	}
 	merged, changed, err := Merge(input, Codex, entries)
 	if err != nil || !changed {
@@ -270,5 +271,60 @@ func TestCodexTrustKeys(t *testing.T) {
 	}
 	if !reflect.DeepEqual(keys, want) {
 		t.Fatalf("keys %q\nwant %q", keys, want)
+	}
+}
+
+// Only the exact command form Entries generates is RepoLens's: a user's
+// wrapper that mentions repolens and ingest is never replaced or removed
+// (C4). A stale form (another binary path or --db) still is ours.
+func TestOwnershipIsTheExactCommandForm(t *testing.T) {
+	foreign := []string{
+		`/home/u/bin/repolens-wrapper ingest --client codex || true`,
+		`'/home/u/bin/notrepolens' ingest --client codex || true`,
+		`echo repolens; '/bin/repolens' ingest --client codex || true`,
+		`'/bin/repolens' ingest --client codex --verbose || true`,
+		`'/bin/repolens' ingest --client codex`,
+		`repolens ingest --client codex || true`,
+	}
+	var groups []string
+	for _, c := range foreign {
+		groups = append(groups, `{"hooks":[{"type":"command","command":`+quote(c)+`}]}`)
+	}
+	input := []byte(`{"hooks":{"Stop":[` + strings.Join(groups, ",") + `]}}`)
+	if _, changed, err := Remove(input, Codex); err != nil || changed {
+		t.Fatalf("Remove touched a foreign hook: changed=%v err=%v", changed, err)
+	}
+	merged, _, err := Merge(input, Codex, Entries(Codex, "/new/repolens", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range foreign {
+		if !bytes.Contains(merged, []byte(quote(c))) {
+			t.Errorf("Merge replaced %s", c)
+		}
+	}
+	if keys, _ := CodexTrustKeys("f", input, Codex); len(keys) != 0 {
+		t.Errorf("foreign hooks counted as ours: %v", keys)
+	}
+	stale := []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"'/old/it'\\''s/repolens' ingest --client codex --db '/old/h.db' || true","timeout":5}]}]}}`)
+	if _, changed, err := Remove(stale, Codex); err != nil || !changed {
+		t.Fatalf("stale RepoLens command not ours: changed=%v err=%v", changed, err)
+	}
+}
+
+// Removing a RepoLens group that sits before other Codex entries shifts
+// their trust positions: Remove's caller must be able to warn (C4).
+func TestCodexRemoveShifts(t *testing.T) {
+	ours := `{"hooks":[{"type":"command","command":"'/bin/repolens' ingest --client codex || true","timeout":5}]}`
+	user := `{"hooks":[{"type":"command","command":"herdr hook"}]}`
+	mixed := `{"hooks":[{"type":"command","command":"'/bin/repolens' ingest --client codex || true"},{"type":"command","command":"other"}]}`
+	input := []byte(`{"hooks":{"Stop":[` + ours + `,` + user + `],"SessionEnd":[` + user + `,` + ours + `],"PostToolUse":[` + mixed + `]}}`)
+	shifts, err := RemoveShifts("/h/hooks.json", input, Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/h/hooks.json:stop:1:0 -> 0:0", "/h/hooks.json:post_tool_use:0:1 -> 0:0"}
+	if !reflect.DeepEqual(shifts, want) {
+		t.Fatalf("shifts %q, want %q", shifts, want)
 	}
 }
