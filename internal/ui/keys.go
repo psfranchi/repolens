@@ -1,6 +1,11 @@
 package ui
 
-import "charm.land/bubbles/v2/key"
+import (
+	"strings"
+
+	"charm.land/bubbles/v2/key"
+	"github.com/charmbracelet/x/ansi"
+)
 
 type keyMap struct {
 	Up, Down, Focus, Open, Back, Expand  key.Binding
@@ -38,14 +43,44 @@ func newKeyMap() keyMap {
 	}
 }
 
-// hints renders "key desc" pairs for the status bar.
-func hints(bs ...key.Binding) string {
-	out := ""
-	for i, b := range bs {
-		if i > 0 {
-			out += "  "
+// hints renders "key desc" pairs for the status bar within w cells. Bindings
+// are listed in priority order: when they do not all fit, the lowest-priority
+// ones are dropped whole, never cut, and "? help" is always kept.
+func hints(w int, bs ...key.Binding) string {
+	const sep = "  "
+	text := func(b key.Binding) string { return b.Help().Key + " " + b.Help().Desc }
+	isHelp := func(b key.Binding) bool { return b.Help().Key == "?" }
+	used, n := 0, 0 // cells and hints kept so far
+	add := func(b key.Binding) bool {
+		cost := ansi.StringWidth(text(b))
+		if n > 0 {
+			cost += len(sep)
 		}
-		out += b.Help().Key + " " + b.Help().Desc
+		if used+cost > w && !isHelp(b) {
+			return false
+		}
+		used, n = used+cost, n+1
+		return true
 	}
-	return out
+	keep := make([]bool, len(bs))
+	for i, b := range bs {
+		if isHelp(b) {
+			keep[i] = add(b)
+		}
+	}
+	for i, b := range bs {
+		if !isHelp(b) {
+			if !add(b) {
+				break
+			}
+			keep[i] = true
+		}
+	}
+	var out []string
+	for i, b := range bs {
+		if keep[i] {
+			out = append(out, text(b))
+		}
+	}
+	return strings.Join(out, sep)
 }

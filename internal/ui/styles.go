@@ -56,20 +56,30 @@ func spread(left, right string, w int) string {
 	return left + strings.Repeat(" ", gap) + right
 }
 
-// shortenPath keeps the end of a path, replacing leading directories with
-// "…/" until it fits w cells.
+// shortenPath fits a path into w cells without losing the start of its base
+// name: it elides middle directories ("src/…/__tests__/x.tsx"), then leading
+// ones ("…/x.tsx"), then drops them ("x.tsx"); only a base name that
+// alone does not fit is truncated, at its end.
 func shortenPath(p string, w int) string {
 	if ansi.StringWidth(p) <= w {
 		return p
 	}
 	parts := strings.Split(p, "/")
-	for i := 1; i < len(parts); i++ {
-		s := "…/" + strings.Join(parts[i:], "/")
-		if ansi.StringWidth(s) <= w {
+	base := parts[len(parts)-1]
+	for i := 2; i < len(parts); i++ { // keep the first directory and the tail from i
+		if s := parts[0] + "/…/" + strings.Join(parts[i:], "/"); ansi.StringWidth(s) <= w {
 			return s
 		}
 	}
-	return ansi.TruncateLeft(p, ansi.StringWidth(p)-w+1, "…")
+	for i := 1; i < len(parts); i++ { // drop the first directory too
+		if s := "…/" + strings.Join(parts[i:], "/"); ansi.StringWidth(s) <= w {
+			return s
+		}
+	}
+	if ansi.StringWidth(base) <= w {
+		return base
+	}
+	return ansi.Truncate(base, w, "…")
 }
 
 // wrapPath wraps a path over lines of width w, breaking after "/" where

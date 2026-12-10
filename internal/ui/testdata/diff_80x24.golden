@@ -21,4 +21,4 @@ HEAD 9f8e7d6 → observed 14:08:50
 + func (b *Bucket) Take(now time.Time) bool {                                   
       b.mu.Lock()                                                               
 READING (new events held) · 2 new · script 2/2                                  
-esc back  n next file  p prev file  r mark reviewed  + more context  - less con…
+esc back  n next file  p prev file  r mark reviewed  + more context  ? help     

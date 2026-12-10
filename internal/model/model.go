@@ -262,14 +262,19 @@ func (s *State) ToReview(worktree string) []FileVersion {
 // UnreadCount is the number of files in a worktree awaiting review.
 func (s *State) UnreadCount(worktree string) int { return len(s.ToReview(worktree)) }
 
-// MarkReviewed moves the review pointer of the version's path to exactly that
-// version. Newer versions of the same path stay unread.
+// MarkReviewed moves the review pointer of the version's path forward to
+// exactly that version. Newer versions of the same path stay unread; marking
+// an older version never moves the pointer back.
 func (s *State) MarkReviewed(versionID string) bool {
 	v, ok := s.Versions[versionID]
 	if !ok {
 		return false
 	}
-	s.reviewed[reviewKey{v.Worktree, v.Path}] = v.ID
+	k := reviewKey{v.Worktree, v.Path}
+	if cur, ok := s.reviewed[k]; ok && s.Versions[cur].Seq > v.Seq {
+		return true
+	}
+	s.reviewed[k] = v.ID
 	return true
 }
 

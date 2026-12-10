@@ -71,6 +71,8 @@ func (m *Model) timelineKey(msg tea.KeyPressMsg) {
 	p := m.pos(m.overview)
 	i := activityIndex(list, p.cursor)
 	switch {
+	case (key.Matches(msg, m.keys.Up) || key.Matches(msg, m.keys.Down)) && i < 0 && len(list) > 0:
+		p.cursor = list[0].ID // nothing selected yet (paused): start at the top
 	case key.Matches(msg, m.keys.Up) && i > 0:
 		p.cursor = list[i-1].ID
 	case key.Matches(msg, m.keys.Down) && i >= 0 && i < len(list)-1:
@@ -211,6 +213,13 @@ func (m *Model) syncTimeline(w, h int) {
 		ids[i] = it.id
 	}
 	cur := indexOf(ids, p.cursor)
+	if cur < 0 && !m.following {
+		// Paused: passive updates never select anything; j/k or catch-up do.
+		if indexOf(ids, p.top) < 0 {
+			p.top = ids[0]
+		}
+		return
+	}
 	if cur < 0 {
 		cur = 0
 		p.cursor = ids[0]
@@ -253,10 +262,12 @@ func (m *Model) renderTimeline(w, h int) []string {
 			top = i
 		}
 	}
+	// A block that does not fit is cut, never dropped: its first (selectable)
+	// line stays visible.
 	var body []string
 	shown := 0
-	for i := top; i < len(items) && len(body)+len(items[i].lines) <= h-2; i++ {
-		body = append(body, items[i].lines...)
+	for i := top; i < len(items) && len(body) < h-2; i++ {
+		body = append(body, items[i].lines[:min(len(items[i].lines), h-2-len(body))]...)
 		shown++
 	}
 	info := fmt.Sprintf("HEAD %s · %s · filter: %s", wt.Head, wt.Path, m.filter)

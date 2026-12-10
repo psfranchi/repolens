@@ -156,3 +156,17 @@ func TestParseHunks(t *testing.T) {
 		t.Error("Changed() wrong")
 	}
 }
+
+func TestMarkReviewedOlderVersionKeepsPointer(t *testing.T) {
+	s := newTestState()
+	v2 := version("b2", "api:main", "bucket.go", 2, t0.Add(2*time.Minute))
+	s.Apply(Event{Version: &v2, Activity: Activity{ID: "a", Worktree: "api:main"}})
+	s.MarkReviewed("b2")
+	s.MarkReviewed("b1") // re-reviewing the old version
+	if id, _ := s.ReviewedVersion("api:main", "bucket.go"); id != "b2" {
+		t.Fatalf("review pointer = %q, want b2", id)
+	}
+	if !s.IsReviewed(s.Versions["b2"]) {
+		t.Fatal("v2 unread again after re-reviewing v1")
+	}
+}

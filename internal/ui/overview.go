@@ -93,7 +93,11 @@ func (m *Model) worktreeLines(wt model.Worktree, w int) []string {
 	if hasLast {
 		when = m.elapsed(last.End)
 	}
-	line1 := spread(marker+wt.Branch+"  "+review, when, w)
+	// Review count and elapsed time are reserved first; the branch gets what
+	// is left.
+	room := w - ansi.StringWidth(marker) - 2 - ansi.StringWidth(review) - 1 - ansi.StringWidth(when)
+	branch := ansi.Truncate(wt.Branch, max(room, 1), "…")
+	line1 := spread(marker+branch+"  "+review, when, w)
 
 	var labels []string
 	if n := m.unackedIn(wt.ID); n > 0 {

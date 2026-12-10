@@ -170,8 +170,8 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 // applyNext applies the next scripted event. While the reader is on a detail
-// screen, paused, or looking at another worktree, the event only bumps the
-// "new" counter and never moves a cursor.
+// screen, paused, looking at another worktree, or filtering the event out, the
+// event only bumps the "new" counter and never moves a cursor.
 func (m *Model) applyNext() {
 	if m.next >= len(m.script) {
 		return
@@ -183,7 +183,7 @@ func (m *Model) applyNext() {
 	}
 	m.st.Apply(e)
 	id := e.Activity.ID
-	if m.following && len(m.stack) == 0 && e.Activity.Worktree == m.overview {
+	if m.following && len(m.stack) == 0 && e.Activity.Worktree == m.overview && m.filter.keep(e.Activity) {
 		m.pos(m.overview).cursor = id
 		return
 	}
@@ -240,8 +240,13 @@ func (m *Model) paneWidths() (left, right int) {
 	return left, m.width - left - 3
 }
 
-// sync clamps cursors and scroll offsets after any change.
+// sync clamps cursors and scroll offsets after any change. While a detail
+// screen is open the list underneath keeps its anchors untouched (even across
+// resizes); they are reconciled with the viewport when the detail is closed.
 func (m *Model) sync() {
+	if len(m.stack) > 0 {
+		return
+	}
 	left, right := m.paneWidths()
 	m.syncOverview(left, m.bodyHeight()-1)
 	m.syncTimeline(right, m.bodyHeight()-2)
@@ -339,11 +344,11 @@ func (m *Model) renderHints() string {
 	if len(m.stack) > 0 {
 		switch m.stack[len(m.stack)-1].kind {
 		case screenDiff:
-			return hints(k.Back, k.NextFile, k.PrevFile, k.Reviewed, k.MoreContext, k.LessContext, k.Down, k.Step, k.Help)
+			return hints(m.width, k.Back, k.NextFile, k.PrevFile, k.Reviewed, k.MoreContext, k.LessContext, k.Down, k.Step, k.Help)
 		case screenCommit:
-			return hints(k.Back, k.Timeline, k.NextFile, k.PrevFile, k.MoreContext, k.LessContext, k.Down, k.Step, k.Help)
+			return hints(m.width, k.Back, k.Timeline, k.NextFile, k.PrevFile, k.MoreContext, k.LessContext, k.Down, k.Step, k.Help)
 		default:
-			return hints(k.Back, k.Quit)
+			return hints(m.width, k.Back, k.Quit)
 		}
 	}
 	follow := k.Follow
@@ -356,9 +361,9 @@ func (m *Model) renderHints() string {
 		follow.SetHelp("f", "pause")
 	}
 	if m.focus == paneOverview {
-		return hints(k.Open, k.Focus, k.Down, follow, k.Step, k.Help, k.Quit)
+		return hints(m.width, k.Open, k.Focus, k.Down, follow, k.Step, k.Help, k.Quit)
 	}
-	return hints(k.Open, k.Back, k.Expand, k.FilterAll, k.FilterFiles, k.FilterCommit, k.FilterAgent, follow, k.Step, k.Help, k.Quit)
+	return hints(m.width, k.Open, k.Back, follow, k.Expand, k.FilterAll, k.FilterFiles, k.FilterCommit, k.FilterAgent, k.Step, k.Help, k.Quit)
 }
 
 func (m *Model) renderHelp(w, h int) []string {

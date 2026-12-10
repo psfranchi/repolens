@@ -25,7 +25,7 @@ func (m *Model) commitKey(s *screen, msg tea.KeyPressMsg) {
 	default:
 		m.detailCommonKey(s, msg)
 	}
-	header, body := m.commitLayout(*s, m.width)
+	header, body := m.commitLayout(*s, m.width, m.bodyHeight())
 	s.scroll = clampScroll(s.scroll, len(body), m.bodyHeight()-len(header))
 }
 
@@ -52,7 +52,9 @@ func (m *Model) commitSource(sha string) model.Source {
 	return model.SourceUnknown
 }
 
-func (m *Model) commitLayout(s screen, w int) (header, body []string) {
+// commitLayout returns the fixed heading and the scrollable patch of a commit
+// shown in h rows. The file list is bounded so the patch always gets room.
+func (m *Model) commitLayout(s screen, w, h int) (header, body []string) {
 	c := m.st.Commits[s.sha]
 	wt, _ := m.st.Worktree(c.Worktree)
 	header = append(header,
@@ -65,12 +67,19 @@ func (m *Model) commitLayout(s screen, w int) (header, body []string) {
 		parents += " · " + label(styleInfo, "merge: compared with first parent "+c.Parents[0])
 	}
 	header = append(header, parents, fmt.Sprintf("changed %d files:", len(c.Files)))
-	for i, f := range c.Files {
+	from, to := fileWindow(len(c.Files), s.idx, max(3, (h-len(header)-1)/2))
+	if from > 0 {
+		header = append(header, styleDim.Render(fmt.Sprintf("    ↑%d more", from)))
+	}
+	for i := from; i < to; i++ {
 		marker := "  "
 		if i == s.idx {
 			marker = "▸ "
 		}
-		header = append(header, "  "+marker+shortenPath(f.Path, w-4))
+		header = append(header, "  "+marker+shortenPath(c.Files[i].Path, w-4))
+	}
+	if below := len(c.Files) - to; below > 0 {
+		header = append(header, styleDim.Render(fmt.Sprintf("    ↓%d more", below)))
 	}
 	if len(c.Files) == 0 {
 		return header, nil
@@ -82,7 +91,18 @@ func (m *Model) commitLayout(s screen, w int) (header, body []string) {
 	return header, renderDiffBody(f.Path, f.Diff, s.context)
 }
 
+// fileWindow returns the range of n files to list in at most rows lines
+// (including "more" markers), keeping the selected file idx in view.
+func fileWindow(n, idx, rows int) (from, to int) {
+	if n <= rows {
+		return 0, n
+	}
+	shown := max(1, rows-2) // room for both markers
+	from = max(0, min(idx-shown/2, n-shown))
+	return from, from + shown
+}
+
 func (m *Model) renderCommit(s screen, w, h int) []string {
-	header, body := m.commitLayout(s, w)
+	header, body := m.commitLayout(s, w, h)
 	return window(header, body, s.scroll, h)
 }
