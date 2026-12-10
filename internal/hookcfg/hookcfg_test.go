@@ -1,0 +1,220 @@
+package hookcfg
+
+import (
+	"bytes"
+	"flag"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+var update = flag.Bool("update", false, "update hook config goldens")
+
+func TestEntries(t *testing.T) {
+	for _, tc := range []struct {
+		client Client
+		events []string
+	}{
+		{Claude, []string{"SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "SessionEnd", "Interrupt"}},
+		{Codex, []string{"SessionStart", "UserPromptSubmit", "PostToolUse", "SubagentStart", "SubagentStop", "Stop", "Interrupt", "SessionEnd"}},
+	} {
+		t.Run(string(tc.client), func(t *testing.T) {
+			entries := Entries(tc.client, "/opt/it's here/repolens", "/a b/my'db")
+			if len(entries) != len(tc.events) {
+				t.Fatalf("got %d entries, want %d", len(entries), len(tc.events))
+			}
+			for i, event := range tc.events {
+				want := Entry{Event: event, Timeout: 5, Async: tc.client == Claude && event != "Interrupt",
+					Command: `'/opt/it'\''s here/repolens' ingest --client ` + string(tc.client) + ` --db '/a b/my'\''db' || true`}
+				if event == "Interrupt" || (tc.client == Codex && event == "SessionEnd") {
+					want.Timeout = 2
+				}
+				if tc.client == Claude && (event == "PostToolUse" || event == "PostToolUseFailure") {
+					want.Matcher = "*"
+				}
+				if entries[i] != want {
+					t.Errorf("entry %d = %+v, want %+v", i, entries[i], want)
+				}
+			}
+			if command := Entries(tc.client, "repolens", "")[0].Command; command != "'repolens' ingest --client "+string(tc.client)+" || true" {
+				t.Errorf("command without DB = %q", command)
+			}
+		})
+	}
+}
+
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestMergeGolden(t *testing.T) {
+	for _, tc := range []struct {
+		name, fixture, input string
+		client               Client
+	}{
+		{name: "claude-project-settings", fixture: "claude-project-settings.json", client: Claude},
+		{name: "codex-project-hooks", fixture: "codex-project-hooks.json", client: Codex},
+		{name: "codex-user-hooks", fixture: "codex-user-hooks.json", client: Codex},
+		{name: "empty", input: " \n\t", client: Claude},
+		{name: "empty-object", input: "{}", client: Codex},
+		{name: "unknown", fixture: "unknown.json", client: Claude},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := []byte(tc.input)
+			if tc.fixture != "" {
+				input = readFile(t, tc.fixture)
+			}
+			entries := Entries(tc.client, "/opt/Repo Lens/repolens", "/tmp/Repo Lens/history.db")
+			merged, changed, err := Merge(input, tc.client, entries)
+			if err != nil || !changed {
+				t.Fatalf("Merge changed=%v err=%v", changed, err)
+			}
+			name := tc.name + ".merged.golden"
+			if *update {
+				if err := os.WriteFile(filepath.Join("testdata", name), merged, 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !bytes.Equal(merged, readFile(t, name)) {
+				t.Errorf("merged config differs from %s", name)
+			}
+			originalRoot, originalHooks, err := parse(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mergedRoot, mergedHooks, err := parse(merged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, field := range *originalRoot {
+				if (*mergedRoot)[i].key != field.key ||
+					(field.key != "hooks" && !reflect.DeepEqual((*mergedRoot)[i], field)) {
+					t.Errorf("root member %q changed or moved", field.key)
+				}
+			}
+			if originalHooks != nil {
+				for i, field := range *originalHooks {
+					if (*mergedHooks)[i].key != field.key {
+						t.Errorf("event %q moved", field.key)
+					}
+					groups := field.value.([]any)
+					got := mergedHooks.get(field.key).([]any)
+					if len(got) < len(groups) || !reflect.DeepEqual(got[:len(groups)], groups) {
+						t.Errorf("pre-existing groups for %s changed or moved", field.key)
+					}
+				}
+			}
+			again, changed, err := Merge(merged, tc.client, entries)
+			if err != nil || changed || !bytes.Equal(again, merged) {
+				t.Errorf("second Merge changed=%v err=%v", changed, err)
+			}
+			removed, changed, err := Remove(merged, tc.client)
+			if err != nil || !changed {
+				t.Fatalf("Remove changed=%v err=%v", changed, err)
+			}
+			removedRoot, _, err := parse(removed)
+			if err != nil || !reflect.DeepEqual(removedRoot, originalRoot) {
+				t.Errorf("round trip changed the original config: %s (err=%v)", removed, err)
+			}
+		})
+	}
+}
+
+func TestStaleCommandAndMixedGroup(t *testing.T) {
+	input := []byte(`{"hooks":{"PostToolUse":[{"matcher":"*","meta":1E+02,"hooks":[{"type":"prompt","prompt":"keep"},{"timeout":2,"command":"'/old/repolens' ingest --client claude --old || true","type":"command","extra":true},{"command":"repolens ingest --client codex"}]}],"Stop":[]}}`)
+	entry := Entry{Event: "PostToolUse", Matcher: "*", Command: "'/new/repolens' ingest --client claude || true", Timeout: 5, Async: true}
+	merged, changed, err := Merge(input, Claude, []Entry{entry})
+	if err != nil || !changed {
+		t.Fatalf("Merge changed=%v err=%v", changed, err)
+	}
+	want, _, err := parse(bytes.Replace(input, []byte("'/old/repolens' ingest --client claude --old || true"), []byte(entry.Command), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := parse(merged)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected only an in-place command update, got %s (err=%v)", merged, err)
+	}
+	removed, changed, err := Remove(merged, Claude)
+	if err != nil || !changed {
+		t.Fatalf("Remove changed=%v err=%v", changed, err)
+	}
+	want, _, err = parse(bytes.Replace(input, []byte(`{"timeout":2,"command":"'/old/repolens' ingest --client claude --old || true","type":"command","extra":true},`), nil, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err = parse(removed)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("expected only the Claude handler to be removed, got %s (err=%v)", removed, err)
+	}
+	again, changed, err := Remove(removed, Claude)
+	if err != nil || changed || !bytes.Equal(again, removed) {
+		t.Errorf("second Remove changed=%v err=%v", changed, err)
+	}
+}
+
+func TestInvalidConfig(t *testing.T) {
+	for _, input := range []string{`{`, `{"hooks":{`, `{"hooks":{"Stop":[1,]}}`, `{} {}`, `[]`, `null`, `{"hooks":null}`, `{"hooks":[]}`, `{"hooks":false}`} {
+		t.Run(input, func(t *testing.T) {
+			data := []byte(input)
+			if out, changed, err := Merge(data, Codex, Entries(Codex, "repolens", "")); err == nil || changed || out != nil {
+				t.Errorf("Merge = %q, %v, %v", out, changed, err)
+			}
+			if out, changed, err := Remove(data, Codex); err == nil || changed || out != nil {
+				t.Errorf("Remove = %q, %v, %v", out, changed, err)
+			}
+			if _, err := Status(data, Codex); err == nil {
+				t.Error("Status accepted invalid input")
+			}
+		})
+	}
+}
+
+func TestStatus(t *testing.T) {
+	input := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"command":"unrelated"},{"command":"repolens ingest --client codex || true"}]}],"Stop":[{"hooks":[{"command":"repolens ingest --client claude || true"}]}],"Custom":[{"hooks":[{"command":"repolens ingest --client codex --old"}]}]}}`)
+	report, err := Status(input, Codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []EventStatus{
+		{Event: "SessionStart", Present: true, Command: "repolens ingest --client codex || true"},
+		{Event: "UserPromptSubmit"}, {Event: "PostToolUse"}, {Event: "SubagentStart"}, {Event: "SubagentStop"},
+		{Event: "Stop"}, {Event: "Interrupt"}, {Event: "SessionEnd"},
+		{Event: "Custom", Present: true, Command: "repolens ingest --client codex --old"},
+	}
+	if !reflect.DeepEqual(report.Events, want) {
+		t.Errorf("events = %+v, want %+v", report.Events, want)
+	}
+}
+
+func TestMergeMultipleEntries(t *testing.T) {
+	input := []byte(`{"hooks":{"Stop":[{"hooks":[{"command":"repolens ingest --client codex --second"}]}]}}`)
+	entries := []Entry{
+		{Event: "Stop", Command: "repolens ingest --client codex --first"},
+		{Event: "Stop", Command: "repolens ingest --client codex --second"},
+	}
+	merged, changed, err := Merge(input, Codex, entries)
+	if err != nil || !changed {
+		t.Fatalf("Merge changed=%v err=%v", changed, err)
+	}
+	_, hooks, err := parse(merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := hooks.get("Stop").([]any)
+	if len(groups) != 2 ||
+		firstOwnedCommand(groups[:1], Codex) != entries[1].Command ||
+		firstOwnedCommand(groups[1:], Codex) != entries[0].Command {
+		t.Errorf("expected the existing match first and the appended entry second, got %s", merged)
+	}
+	again, changed, err := Merge(merged, Codex, entries)
+	if err != nil || changed || !bytes.Equal(again, merged) {
+		t.Errorf("second Merge changed=%v err=%v", changed, err)
+	}
+}

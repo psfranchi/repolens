@@ -1,0 +1,165 @@
+{
+  "permissions": {
+    "z": [
+      "read"
+    ],
+    "a": true
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "note": {
+          "z": null,
+          "n": 1E+02,
+          "a": 9007199254740993
+        },
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "meta": [
+              1.000,
+              {
+                "z": false,
+                "a": -0
+              }
+            ],
+            "command": "echo '\u003cexisting\u003e\u0026'",
+            "timeout": 5,
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/opt/Repo Lens/repolens' ingest --client claude --db '/tmp/Repo Lens/history.db' || true",
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "CustomEmpty": [],
+    "Custom": [
+      {
+        "hooks": [],
+        "tag": "keep"
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/opt/Repo Lens/repolens' ingest --client claude --db '/tmp/Repo Lens/history.db' || true",
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/opt/Repo Lens/repolens' ingest --client claude --db '/tmp/Repo Lens/history.db' || true",
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/opt/Repo Lens/repolens' ingest --client claude --db '/tmp/Repo Lens/history.db' || true",
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/opt/Repo Lens/repolens' ingest --client claude --db '/tmp/Repo Lens/history.db' || true",
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/opt/Repo Lens/repolens' ingest --client claude --db '/tmp/Repo Lens/history.db' || true",
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/opt/Repo Lens/repolens' ingest --client claude --db '/tmp/Repo Lens/history.db' || true",
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/opt/Repo Lens/repolens' ingest --client claude --db '/tmp/Repo Lens/history.db' || true",
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/opt/Repo Lens/repolens' ingest --client claude --db '/tmp/Repo Lens/history.db' || true",
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/opt/Repo Lens/repolens' ingest --client claude --db '/tmp/Repo Lens/history.db' || true",
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  },
+  "env": {
+    "Z": "one",
+    "A": "two"
+  },
+  "attribution": false
+}
