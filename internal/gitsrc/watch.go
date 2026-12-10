@@ -137,7 +137,7 @@ func (w *watcher) run(ctx context.Context) {
 			if !ok {
 				return
 			}
-			if s := w.route(ev.Name); s != nil {
+			for _, s := range w.route(ev.Name) {
 				s.event(ev)
 			}
 		case err, ok := <-w.src.Errors():
@@ -157,11 +157,14 @@ func (w *watcher) run(ctx context.Context) {
 
 // route finds the set whose checkout or git dir is the longest prefix of
 // path: a linked worktree nested in another checkout gets its own events.
-func (w *watcher) route(path string) *watchSet {
+// A ref update in a common git dir (refs/, packed-refs) also goes to every
+// other checkout of that repository: branches and upstreams are shared.
+func (w *watcher) route(path string) []*watchSet {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var best *watchSet
 	n := -1
+	var out []*watchSet
 	for s := range w.sets {
 		for _, root := range []string{s.root, s.gitdir} {
 			if len(root) > n && inside(path, root) {
@@ -169,7 +172,20 @@ func (w *watcher) route(path string) *watchSet {
 			}
 		}
 	}
-	return best
+	if best != nil {
+		out = append(out, best)
+	}
+	for s := range w.sets {
+		if s != best && sharedRef(path, s.common) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// sharedRef reports whether path is a ref store of the common git dir.
+func sharedRef(path, common string) bool {
+	return common != "" && (path == filepath.Join(common, "packed-refs") || inside(path, filepath.Join(common, "refs")))
 }
 
 // inside reports whether path is root or below it.
@@ -207,6 +223,7 @@ type watchSet struct {
 	w      *watcher
 	root   string
 	gitdir string
+	common string                 // the repository's common git dir (refs shared by its checkouts)
 	dirs   map[string]os.FileInfo // watched directory → its identity when watched
 
 	wake   chan struct{} // an event arrived
@@ -381,13 +398,15 @@ func (s *watchSet) add(path string) error {
 }
 
 // realPath reports whether every directory between the checkout root (or
-// its git dir) and path is a real directory, not a symlink swapped in
+// its git dir, or common git dir) and path is a real directory, not a symlink swapped in
 // since the plan: inotify would follow it out of the checkout.
 func (s *watchSet) realPath(path string) bool {
 	s.w.mu.Lock()
 	base := s.root
-	if !inside(path, base) && inside(path, s.gitdir) {
-		base = s.gitdir
+	for _, b := range []string{s.gitdir, s.common} {
+		if !inside(path, base) && inside(path, b) {
+			base = b
+		}
 	}
 	s.w.mu.Unlock()
 	rel, err := filepath.Rel(base, path)
@@ -544,9 +563,17 @@ func (c *Collector) replan(ctx context.Context, co *checkout, s *watchSet) {
 		return
 	}
 	if s.gitdir == "" {
-		if out, _, err := git(ctx, co.path, g.args, 1<<16, "rev-parse", "--absolute-git-dir"); err == nil {
+		if out, _, err := git(ctx, co.path, g.args, 1<<16, "rev-parse", "--absolute-git-dir", "--git-common-dir"); err == nil {
+			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 			s.w.mu.Lock()
-			s.gitdir = filepath.Clean(strings.TrimSpace(string(out)))
+			s.gitdir = filepath.Clean(lines[0])
+			if len(lines) > 1 {
+				common := lines[1]
+				if !filepath.IsAbs(common) {
+					common = filepath.Join(co.path, common)
+				}
+				s.common = filepath.Clean(common)
+			}
 			s.w.mu.Unlock()
 		}
 	}
@@ -560,6 +587,7 @@ func (c *Collector) replan(ctx context.Context, co *checkout, s *watchSet) {
 			gitDirs = append(gitDirs, d)
 		}
 	}
+	gitDirs = append(gitDirs, refDirs(ctx, s.common, s.gitdir)...)
 	plan, ok, err := PlanWatchesContext(ctx, co.path, ignored, s.free()+len(s.all())-len(gitDirs))
 	if err != nil {
 		return
@@ -590,6 +618,29 @@ func (c *Collector) replan(ctx context.Context, co *checkout, s *watchSet) {
 			return
 		}
 	}
+}
+
+// refDirs lists the common git dir (packed-refs) and every directory of
+// its refs/ (inotify watches only direct children: refs/remotes/origin
+// needs its own watch). Symlinks are not followed.
+func refDirs(ctx context.Context, common, gitdir string) []string {
+	if common == "" {
+		return nil
+	}
+	var out []string
+	if common != gitdir {
+		out = append(out, common)
+	}
+	_ = filepath.WalkDir(filepath.Join(common, "refs"), func(p string, e os.DirEntry, err error) error {
+		if err != nil || ctx.Err() != nil {
+			return filepath.SkipDir
+		}
+		if e.IsDir() {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out
 }
 
 // update applies the events of a burst before its poll: watches of

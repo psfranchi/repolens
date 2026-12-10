@@ -142,12 +142,13 @@ func TestWatchSkipsIgnoredNestedAndSymlinks(t *testing.T) {
 	w := startWatched(t, dir, WatchOptions{Rescan: time.Hour}, 0)
 	s := w.set()
 	git := filepath.Join(dir, ".git")
-	want := []string{dir, git, filepath.Join(git, "logs"), filepath.Join(dir, "src"), filepath.Join(dir, "vendor")}
+	want := []string{dir, git, filepath.Join(git, "logs"), filepath.Join(dir, "src"), filepath.Join(dir, "vendor"),
+		filepath.Join(git, "refs"), filepath.Join(git, "refs", "heads"), filepath.Join(git, "refs", "tags")}
 	sort.Strings(want)
 	if got := s.all(); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("watched %v\nwant    %v", got, want)
 	}
-	if len(s.all()) != 5 {
+	if len(s.all()) != 8 {
 		t.Fatalf("count = %d", len(s.all()))
 	}
 
@@ -368,4 +369,53 @@ func TestWatchNewDotDotNamedDir(t *testing.T) {
 	w.drain(300 * time.Millisecond)
 	write(t, filepath.Join(dir, "..cache", "x"), "f2", "2\n")
 	w.waitFor("second file", w.hasStatus("..cache/x/f2"))
+}
+
+// Ref updates in the common git dir (a remote-tracking ref, packed-refs)
+// wake every checkout of the repository, linked worktrees included.
+func TestWatchCommonRefsWakeLinkedWorktrees(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "a\n"})
+	feat := filepath.Join(filepath.Dir(dir), "feat")
+	gitT(t, dir, "worktree", "add", "-q", "-b", "feat", feat)
+	gitT(t, dir, "update-ref", "refs/remotes/origin/feat", "HEAD")
+	repos, err := Discover(context.Background(), []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	featID := WorktreeID(repos[0].Name, feat)
+	var featPolls atomic.Int64
+	c := NewWith(repos, time.Hour, func(context.Context, any) {}, Options{Watch: WatchOptions{Enabled: true, Rescan: time.Hour}})
+	c.polled = func(id string) {
+		if id == featID {
+			featPolls.Add(1)
+		}
+	}
+	if _, err := c.Initial(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.Start(ctx)
+	t.Cleanup(func() { cancel(); c.Close() })
+	wait := func(n int64, what string) {
+		deadline := time.Now().Add(5 * time.Second)
+		for featPolls.Load() < n {
+			if time.Now().After(deadline) {
+				t.Fatalf("linked worktree not polled after %s (%d polls)", what, featPolls.Load())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	wait(2, "start")
+	time.Sleep(300 * time.Millisecond)
+	before := featPolls.Load()
+	gitT(t, dir, "commit", "-q", "--allow-empty", "-m", "remote moves")
+	time.Sleep(300 * time.Millisecond)
+	before = featPolls.Load()
+	gitT(t, dir, "update-ref", "refs/remotes/origin/feat", "HEAD")
+	wait(before+1, "a remote-tracking ref update")
+	time.Sleep(300 * time.Millisecond)
+	before = featPolls.Load()
+	gitT(t, dir, "pack-refs", "--all")
+	wait(before+1, "pack-refs")
 }
