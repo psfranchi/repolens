@@ -122,3 +122,46 @@ func TestLiveContentIdentity(t *testing.T) {
 		t.Fatalf("diff = %+v", d)
 	}
 }
+
+// TestLiveRecreatedWorktree: a linked worktree removed and added again at
+// the same path starts a new history; old versions and review markers do
+// not leak into it.
+func TestLiveRecreatedWorktree(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "one\n"})
+	feat := filepath.Join(filepath.Dir(dir), "feat")
+	gitT(t, dir, "worktree", "add", "-q", "-b", "feat", feat)
+	l, _ := startLive(t, dir)
+	byPath := func() (string, bool) {
+		for _, id := range l.st.WorktreeIDs() {
+			if w, _ := l.st.Worktree(id); w.Path == feat {
+				return id, true
+			}
+		}
+		return "", false
+	}
+	old, _ := byPath()
+	write(t, feat, "a.txt", "old 1\n")
+	l.waitFor("old v1", func() bool { return l.latest(old, "a.txt").Seq == 1 })
+	l.st.MarkReviewed(l.latest(old, "a.txt").ID)
+	write(t, feat, "a.txt", "old 2 longer\n")
+	l.waitFor("old v2", func() bool { return l.latest(old, "a.txt").Seq == 2 })
+
+	gitT(t, dir, "worktree", "remove", "--force", feat)
+	l.waitFor("removal", func() bool { _, ok := byPath(); return !ok })
+	gitT(t, dir, "worktree", "add", "-q", feat, "feat")
+	l.waitFor("re-add", func() bool { _, ok := byPath(); return ok })
+	cur, _ := byPath()
+	if cur == old {
+		t.Fatalf("recreated worktree reuses ID %q", cur)
+	}
+	write(t, feat, "a.txt", "new\n")
+	l.waitFor("new edit", func() bool { return l.latest(cur, "a.txt").Seq == 1 })
+	got := l.st.ToReview(cur)
+	if len(got) != 1 || got[0].Worktree != cur || got[0].Seq != 1 {
+		t.Fatalf("to review = %+v", got)
+	}
+	if d := l.diff(model.DiffRequest{Worktree: cur, Path: "a.txt", Side: model.SideUnstaged, VersionSeq: 1}); hunkText(d) != "-one\n+new\n" {
+		t.Fatalf("diff = %+v", d)
+	}
+}

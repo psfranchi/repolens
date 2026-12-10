@@ -33,6 +33,7 @@ type Collector struct {
 
 	mu      sync.Mutex
 	live    map[string]liveCheckout // worktree ID → where and how to run git
+	regs    map[string]int          // WorktreeID → registrations seen
 	seqs    map[string]int          // worktree ID + "\x00" + path → latest version seq
 	initial map[string][]*checkout  // repo name → checkouts scanned by Initial
 
@@ -42,6 +43,7 @@ type Collector struct {
 
 // checkout is one polled worktree.
 type checkout struct {
+	key   string // WorktreeID of its path; the tracker's ID adds the registration
 	tr    *tracker
 	path  string
 	guard *guard // nil until the first scan reads the checkout's config
@@ -62,7 +64,7 @@ type liveCheckout struct {
 func New(repos []Repo, interval time.Duration, send func(context.Context, any)) *Collector {
 	return &Collector{
 		repos: repos, interval: interval, send: send,
-		live: map[string]liveCheckout{}, seqs: map[string]int{}, initial: map[string][]*checkout{},
+		live: map[string]liveCheckout{}, regs: map[string]int{}, seqs: map[string]int{}, initial: map[string][]*checkout{},
 	}
 }
 
@@ -104,8 +106,18 @@ func (c *Collector) Close() {
 	c.wg.Wait()
 }
 
+// add registers a checkout. A path registered again (a worktree removed and
+// re-added) gets a new ID: its history, version IDs and review markers start
+// afresh instead of colliding with the old ones still in the model.
 func (c *Collector) add(w model.Worktree) *checkout {
-	return &checkout{tr: newTracker(w), path: w.Path}
+	key := w.ID
+	c.mu.Lock()
+	c.regs[key]++
+	if n := c.regs[key]; n > 1 {
+		w.ID = fmt.Sprintf("%s\x00%d", key, n)
+	}
+	c.mu.Unlock()
+	return &checkout{key: key, tr: newTracker(w), path: w.Path}
 }
 
 func (c *Collector) forget(id string) {
@@ -120,14 +132,15 @@ func (c *Collector) forget(id string) {
 func (c *Collector) projectLoop(ctx context.Context, r Repo, initial []*checkout) {
 	defer c.wg.Done()
 	type running struct {
+		id   string // the checkout's worktree ID
 		stop context.CancelFunc
 		done chan struct{}
 	}
-	loops := map[string]running{}
+	loops := map[string]running{} // by WorktreeID of the path
 	start := func(co *checkout, polled bool) {
 		lctx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
-		loops[co.tr.ident.ID] = running{stop, done}
+		loops[co.key] = running{co.tr.ident.ID, stop, done}
 		c.wg.Add(1)
 		go func() {
 			defer close(done)
@@ -156,16 +169,16 @@ func (c *Collector) projectLoop(ctx context.Context, r Repo, initial []*checkout
 				start(c.add(w), false)
 			}
 		}
-		for id, l := range loops {
-			if seen[id] {
+		for key, l := range loops {
+			if seen[key] {
 				continue
 			}
 			l.stop()
 			<-l.done // its last update must not follow the removal
-			delete(loops, id)
-			c.forget(id)
+			delete(loops, key)
+			c.forget(l.id)
 			if ctx.Err() == nil {
-				c.send(ctx, model.Update{Worktree: model.Worktree{ID: id}, Removed: true})
+				c.send(ctx, model.Update{Worktree: model.Worktree{ID: l.id}, Removed: true})
 			}
 		}
 	}
