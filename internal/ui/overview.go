@@ -159,6 +159,9 @@ func liveLabels(wt model.Worktree, w int) []string {
 	if wt.Unborn {
 		out = append(out, label(styleDim, "no commits"))
 	}
+	if wt.HelpersDisabled {
+		out = append(out, label(styleWarn, "helpers disabled"))
+	}
 	if wt.Err != "" {
 		msg := ansi.Truncate(wt.Err, max(w-16, 10), "…")
 		out = append(out, label(styleDel, "error: "+msg))

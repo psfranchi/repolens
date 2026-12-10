@@ -29,12 +29,12 @@ const (
 type Collector struct {
 	repos    []Repo
 	interval time.Duration
-	send     func(any)
+	send     func(context.Context, any)
 
 	mu      sync.Mutex
-	paths   map[string]string      // worktree ID → checkout path
-	seqs    map[string]int         // worktree ID + "\x00" + path → latest version seq
-	initial map[string][]*checkout // repo name → checkouts scanned by Initial
+	live    map[string]liveCheckout // worktree ID → where and how to run git
+	seqs    map[string]int          // worktree ID + "\x00" + path → latest version seq
+	initial map[string][]*checkout  // repo name → checkouts scanned by Initial
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -42,16 +42,25 @@ type Collector struct {
 
 // checkout is one polled worktree.
 type checkout struct {
-	tr   *tracker
-	path string
+	tr    *tracker
+	path  string
+	guard *guard // nil until the first scan reads the checkout's config
+}
+
+// liveCheckout is what LoadDiff needs to run git in a checkout.
+type liveCheckout struct {
+	path  string
+	guard []string
 }
 
 // New returns a collector for repos that polls every interval and hands
-// updates to send (e.g. tea.Program.Send).
-func New(repos []Repo, interval time.Duration, send func(any)) *Collector {
+// updates to send. send must return once its context is done (or, like
+// tea.Program.Send, once the consumer is gone): removal and Close wait for
+// it.
+func New(repos []Repo, interval time.Duration, send func(context.Context, any)) *Collector {
 	return &Collector{
 		repos: repos, interval: interval, send: send,
-		paths: map[string]string{}, seqs: map[string]int{}, initial: map[string][]*checkout{},
+		live: map[string]liveCheckout{}, seqs: map[string]int{}, initial: map[string][]*checkout{},
 	}
 }
 
@@ -94,15 +103,12 @@ func (c *Collector) Close() {
 }
 
 func (c *Collector) add(w model.Worktree) *checkout {
-	c.mu.Lock()
-	c.paths[w.ID] = w.Path
-	c.mu.Unlock()
 	return &checkout{tr: newTracker(w), path: w.Path}
 }
 
 func (c *Collector) forget(id string) {
 	c.mu.Lock()
-	delete(c.paths, id)
+	delete(c.live, id)
 	c.mu.Unlock()
 }
 
@@ -157,7 +163,7 @@ func (c *Collector) projectLoop(ctx context.Context, r Repo, initial []*checkout
 			delete(loops, id)
 			c.forget(id)
 			if ctx.Err() == nil {
-				c.send(model.Update{Worktree: model.Worktree{ID: id}, Removed: true})
+				c.send(ctx, model.Update{Worktree: model.Worktree{ID: id}, Removed: true})
 			}
 		}
 	}
@@ -175,7 +181,7 @@ func (c *Collector) worktreeLoop(ctx context.Context, co *checkout, polled bool)
 				return
 			}
 			if co.tr.worthSending(u) {
-				c.send(u)
+				c.send(ctx, u)
 			}
 		}
 		polled = false
@@ -205,7 +211,21 @@ func (c *Collector) scan(ctx context.Context, co *checkout) (model.Update, error
 	if st, err := os.Stat(co.path); err != nil || !st.IsDir() {
 		return model.Update{}, errors.New(missingError)
 	}
-	out, truncated, err := git(ctx, co.path, maxStatusBytes, "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all")
+	if co.guard == nil || co.guard.stale() {
+		g, err := readGuard(ctx, co.path)
+		if err != nil {
+			return model.Update{}, err
+		}
+		co.guard = g
+		co.tr.ident.HelpersDisabled = g.disabled
+		c.mu.Lock()
+		c.live[co.tr.ident.ID] = liveCheckout{path: co.path, guard: g.args}
+		c.mu.Unlock()
+	}
+	// Dirty submodules are not inspected: that would run git inside them,
+	// under configuration this guard has not read.
+	out, truncated, err := git(ctx, co.path, co.guard.args, maxStatusBytes, "status", "--porcelain=v2", "-z", "--branch",
+		"--untracked-files=all", "--ignore-submodules=dirty")
 	if err != nil {
 		return model.Update{}, err
 	}
@@ -218,7 +238,7 @@ func (c *Collector) scan(ctx context.Context, co *checkout) (model.Update, error
 	}
 	var head *HeadInfo
 	if co.tr.started && !snap.Unborn && snap.OID != co.tr.snap.OID {
-		if head, err = headInfo(ctx, co.path, snap.OID, co.tr.snap); err != nil {
+		if head, err = headInfo(ctx, co.path, co.guard.args, snap.OID, co.tr.snap); err != nil {
 			return model.Update{}, err
 		}
 	}
@@ -248,8 +268,8 @@ func fingerprints(dir string, s Snapshot) map[string]Fingerprint {
 
 // headInfo describes the commit HEAD moved to, and how far it is ahead of
 // the previous HEAD.
-func headInfo(ctx context.Context, dir, oid string, prev Snapshot) (*HeadInfo, error) {
-	out, _, err := git(ctx, dir, 1<<20, "log", "-1", "-z", headFormat, oid)
+func headInfo(ctx context.Context, dir string, guard []string, oid string, prev Snapshot) (*HeadInfo, error) {
+	out, _, err := git(ctx, dir, guard, 1<<20, "log", "-1", "-z", headFormat, oid)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +279,7 @@ func headInfo(ctx context.Context, dir, oid string, prev Snapshot) (*HeadInfo, e
 	}
 	secs, _ := strconv.ParseInt(f[2], 10, 64)
 	h := &HeadInfo{OID: f[0], Author: f[1], Time: time.Unix(secs, 0), Parents: strings.Fields(f[3]), Subject: f[4]}
-	out, _, err = git(ctx, dir, maxStatusBytes, "diff-tree", "--root", "--no-commit-id", "-r", "-z", "--name-only", "--diff-merges=first-parent", oid)
+	out, _, err = git(ctx, dir, guard, maxStatusBytes, "diff-tree", "--root", "--no-commit-id", "-r", "-z", "--name-only", "--diff-merges=first-parent", oid)
 	if err != nil {
 		return nil, err
 	}
@@ -270,14 +290,14 @@ func headInfo(ctx context.Context, dir, oid string, prev Snapshot) (*HeadInfo, e
 	}
 	switch {
 	case prev.Unborn:
-		h.Ahead, err = countCommits(ctx, dir, oid)
+		h.Ahead, err = countCommits(ctx, dir, guard, oid)
 	case len(h.Parents) > 0 && h.Parents[0] == prev.OID:
 		h.Ahead = 1
 	default:
-		_, _, aerr := git(ctx, dir, 1<<10, "merge-base", "--is-ancestor", prev.OID, oid)
+		_, _, aerr := git(ctx, dir, guard, 1<<10, "merge-base", "--is-ancestor", prev.OID, oid)
 		switch exitCode(aerr) {
 		case 0:
-			h.Ahead, err = countCommits(ctx, dir, prev.OID+".."+oid)
+			h.Ahead, err = countCommits(ctx, dir, guard, prev.OID+".."+oid)
 		case 1: // not an ancestor: reset, rebase or another branch
 		default:
 			err = aerr
@@ -286,8 +306,8 @@ func headInfo(ctx context.Context, dir, oid string, prev Snapshot) (*HeadInfo, e
 	return h, err
 }
 
-func countCommits(ctx context.Context, dir, rng string) (int, error) {
-	out, _, err := git(ctx, dir, 1<<10, "rev-list", "--count", rng)
+func countCommits(ctx context.Context, dir string, guard []string, rng string) (int, error) {
+	out, _, err := git(ctx, dir, guard, 1<<10, "rev-list", "--count", rng)
 	if err != nil {
 		return 0, err
 	}
@@ -298,7 +318,7 @@ func countCommits(ctx context.Context, dir, rng string) (int, error) {
 // its path cannot be shown: the working tree has moved on.
 func (c *Collector) LoadDiff(ctx context.Context, req model.DiffRequest) model.Diff {
 	c.mu.Lock()
-	dir, ok := c.paths[req.Worktree]
+	lc, ok := c.live[req.Worktree]
 	latest := c.seqs[req.Worktree+"\x00"+req.Path]
 	c.mu.Unlock()
 	if !ok {
@@ -313,40 +333,40 @@ func (c *Collector) LoadDiff(ctx context.Context, req model.DiffRequest) model.D
 	var args []string
 	switch req.Side {
 	case model.SideUnstaged:
-		args = []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--", lit}
+		args = []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "--", lit}
 	case model.SideStaged:
 		args = []string{"diff", "--cached", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--", lit}
 		if req.OrigPath != "" {
 			args = append(args, ":(literal)"+req.OrigPath)
 		}
 	case model.SideUntracked:
-		args = []string{"diff", "--no-index", "--no-color", "--no-ext-diff", "--", "/dev/null", req.Path}
+		args = []string{"diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", "/dev/null", req.Path}
 	case model.SideCommit:
 		args = []string{"show", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", "--diff-merges=first-parent", req.Commit, "--", lit}
 	}
-	out, truncated, err := git(ctx, dir, maxDiffBytes, args...)
+	out, truncated, err := git(ctx, lc.path, lc.guard, maxDiffBytes, args...)
 	if err != nil && !(req.Side == model.SideUntracked && exitCode(err) == 1) {
 		return model.Diff{Unavailable: "diff failed: " + err.Error()}
 	}
 	d := ClassifyDiff(out, truncated, 0)
 	if d.Unavailable != "" {
-		d.Size = fileSize(ctx, dir, req)
+		d.Size = fileSize(ctx, lc, req)
 	}
 	return d
 }
 
 // fileSize is the size reported with an unavailable preview: the working
 // file, or the blob in the commit.
-func fileSize(ctx context.Context, dir string, req model.DiffRequest) int64 {
+func fileSize(ctx context.Context, lc liveCheckout, req model.DiffRequest) int64 {
 	if req.Side == model.SideCommit {
-		out, _, err := git(ctx, dir, 1<<10, "cat-file", "-s", req.Commit+":"+req.Path)
+		out, _, err := git(ctx, lc.path, lc.guard, 1<<10, "cat-file", "-s", req.Commit+":"+req.Path)
 		if err != nil {
 			return 0
 		}
 		n, _ := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
 		return n
 	}
-	if fi, err := os.Lstat(filepath.Join(dir, req.Path)); err == nil {
+	if fi, err := os.Lstat(filepath.Join(lc.path, req.Path)); err == nil {
 		return fi.Size()
 	}
 	return 0

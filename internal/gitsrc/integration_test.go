@@ -63,6 +63,14 @@ type live struct {
 	msg chan any
 }
 
+// sendTo is a context-aware delivery into a test channel.
+func sendTo(ctx context.Context, ch chan any, m any) {
+	select {
+	case ch <- m:
+	case <-ctx.Done():
+	}
+}
+
 func (l *live) waitFor(what string, ok func() bool) {
 	l.t.Helper()
 	deadline := time.After(10 * time.Second)
@@ -193,7 +201,7 @@ func TestLiveCollector(t *testing.T) {
 		t.Fatalf("repos = %+v", repos)
 	}
 	l := &live{t: t, st: model.NewState(), msg: make(chan any, 1024)}
-	l.c = New(repos, 50*time.Millisecond, func(m any) { l.msg <- m })
+	l.c = New(repos, 50*time.Millisecond, func(ctx context.Context, m any) { sendTo(ctx, l.msg, m) })
 	ups, err := l.c.Initial(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -364,7 +372,7 @@ func TestIdleCollectorSendsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := make(chan any, 64)
-	c := New(repos, 20*time.Millisecond, func(m any) { msgs <- m })
+	c := New(repos, 20*time.Millisecond, func(ctx context.Context, m any) { sendTo(ctx, msgs, m) })
 	if _, err := c.Initial(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -399,5 +407,43 @@ func TestDiscoverDisambiguatesNames(t *testing.T) {
 	}
 	if len(repos) != 2 || repos[0].Name != "api (work)" || repos[1].Name != "api (play)" {
 		t.Fatalf("repos = %+v", repos)
+	}
+}
+
+// TestCloseWithBlockedConsumer: a consumer that never reads must not hang
+// worktree removal or Close.
+func TestCloseWithBlockedConsumer(t *testing.T) {
+	liveEnv(t)
+	root := t.TempDir()
+	dir, wt := filepath.Join(root, "main"), filepath.Join(root, "linked")
+	gitT(t, root, "init", "-q", dir)
+	write(t, dir, "a.txt", "x\n")
+	gitT(t, dir, "add", ".")
+	gitT(t, dir, "commit", "-qm", "init")
+	gitT(t, dir, "worktree", "add", "-q", "-b", "l", wt)
+	repos, err := Discover(context.Background(), []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts := make(chan struct{}, 64)
+	c := New(repos, 10*time.Millisecond, func(ctx context.Context, _ any) {
+		attempts <- struct{}{}
+		<-ctx.Done() // never consumes
+	})
+	if _, err := c.Initial(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c.Start(context.Background())
+	write(t, dir, "a.txt", "y\n")
+	write(t, wt, "a.txt", "y\n")
+	<-attempts
+	gitT(t, dir, "worktree", "remove", "--force", wt) // removal waits for the linked loop
+	time.Sleep(200 * time.Millisecond)
+	done := make(chan struct{})
+	go func() { c.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close hung on a blocked consumer")
 	}
 }

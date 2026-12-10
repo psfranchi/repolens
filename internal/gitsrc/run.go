@@ -49,13 +49,17 @@ func (c *capped) Write(p []byte) (int, error) {
 	return c.buf.Write(p)
 }
 
-// git runs `git -C dir args...` with no optional locks, no color, raw paths,
-// no prompts and the C locale. It returns stdout (at most limit bytes) and
-// whether it was cut.
-func git(ctx context.Context, dir string, limit int, args ...string) ([]byte, bool, error) {
-	full := append([]string{"--no-optional-locks", "-c", "color.ui=never", "-c", "core.quotepath=off", "-C", dir}, args...)
+// git runs `git -C dir args...` with no optional locks, no pager, no
+// color, raw paths, no prompts and the C locale, plus the trust-boundary
+// config: baseConfig, then the checkout's guard arguments. It returns stdout
+// (at most limit bytes) and whether it was cut.
+func git(ctx context.Context, dir string, guard []string, limit int, args ...string) ([]byte, bool, error) {
+	full := []string{"--no-pager", "--no-optional-locks"}
+	full = append(full, baseConfig...)
+	full = append(full, guard...)
+	full = append(append(full, "-C", dir), args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	cmd.Env = append(gitEnv(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_PAGER=cat")
 	cmd.WaitDelay = 2 * time.Second
 	stdout := &capped{limit: limit}
 	stderr := &capped{limit: 64 << 10}
@@ -77,6 +81,20 @@ func git(ctx context.Context, dir string, limit int, args ...string) ([]byte, bo
 		msg = err.Error()
 	}
 	return stdout.buf.Bytes(), stdout.truncated, &gitError{msg: msg, code: code}
+}
+
+// gitEnv is the environment minus variables that make git run programs.
+func gitEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		switch k {
+		case "GIT_EXTERNAL_DIFF", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PAGER", "PAGER":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
 }
 
 func firstLine(s string) string {

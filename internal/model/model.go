@@ -50,13 +50,16 @@ type Worktree struct {
 	UnseenCommits []string // short SHAs the user has not opened yet
 
 	// Live checkouts only; fixtures leave these zero.
-	Detached    bool         // HEAD is not on a branch
-	Unborn      bool         // no commits yet
-	Status      []FileStatus // git status of the checkout, path order
-	Err         string       // last refresh error, empty when it succeeded
-	Stale       bool         // Status is from an earlier, successful refresh
-	RefreshedAt time.Time
-	RefreshTook time.Duration
+	Detached bool         // HEAD is not on a branch
+	Unborn   bool         // no commits yet
+	Status   []FileStatus // git status of the checkout, path order
+	Err      string       // last refresh error, empty when it succeeded
+	Stale    bool         // Status is from an earlier, successful refresh
+	// HelpersDisabled: the checkout's own config names programs git would
+	// run (filters, diff drivers, fsmonitor); they were neutralised.
+	HelpersDisabled bool
+	RefreshedAt     time.Time
+	RefreshTook     time.Duration
 }
 
 // Activity is one timeline entry. A burst of rapid saves is a single

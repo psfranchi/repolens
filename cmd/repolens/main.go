@@ -79,7 +79,8 @@ func runLive(paths []string, interval time.Duration) {
 		fail(err)
 	}
 	var p *tea.Program
-	c := gitsrc.New(repos, interval, func(msg any) { p.Send(msg) })
+	// Send returns once the program has exited, which happens before Close.
+	c := gitsrc.New(repos, interval, func(_ context.Context, msg any) { p.Send(msg) })
 	updates, err := c.Initial(ctx)
 	if err != nil {
 		fail(err)

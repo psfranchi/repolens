@@ -32,7 +32,7 @@ func Discover(ctx context.Context, paths []string) ([]Repo, error) {
 			return nil, err
 		}
 		cctx, cancel := context.WithTimeout(ctx, discoverTimeout)
-		out, _, err := git(cctx, abs, 1<<16, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
+		out, _, err := git(cctx, abs, nil, 1<<16, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
 		cancel()
 		if err != nil {
 			return nil, fmt.Errorf("%s: not a git checkout: %v", p, err)
@@ -88,7 +88,7 @@ func disambiguate(repos []Repo) {
 func (r Repo) list(ctx context.Context) ([]WorktreeEntry, error) {
 	cctx, cancel := context.WithTimeout(ctx, discoverTimeout)
 	defer cancel()
-	out, _, err := git(cctx, r.Dir, maxStatusBytes, "worktree", "list", "--porcelain", "-z")
+	out, _, err := git(cctx, r.Dir, nil, maxStatusBytes, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return nil, err
 	}

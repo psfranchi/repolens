@@ -297,3 +297,9 @@ func TestLiveFitsNarrowWidths(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveHelpersDisabledLabel(t *testing.T) {
+	m, _ := newLive(t, 80, 24)
+	send(m, model.Update{Worktree: model.Worktree{ID: liveB, Project: "beta", Branch: "main", Path: "/src/beta", HelpersDisabled: true}})
+	mustContain(t, m, "[helpers disabled]")
+}
