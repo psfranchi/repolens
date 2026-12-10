@@ -129,8 +129,8 @@ func TestRegistryAddListRemoveAndLiveRouting(t *testing.T) {
 	if code := h.run("remove", "nope"); code != 2 {
 		t.Errorf("remove unknown exit %d", code)
 	}
-	if code := h.run("remove", "--purge", "proj"); code != 2 || !strings.Contains(h.stderr.String(), "not implemented yet") {
-		t.Errorf("remove --purge exit %d: %s", code, h.stderr.String())
+	if code := h.run("remove", "--purge", "proj"); code != 0 || !strings.Contains(h.stdout.String(), "would delete: 1 repositories") {
+		t.Errorf("remove --purge (dry run) exit %d: %s%s", code, h.stdout.String(), h.stderr.String())
 	}
 	if code := h.run("remove", "proj"); code != 0 {
 		t.Fatalf("remove exit %d: %s", code, h.stderr.String())
@@ -229,12 +229,14 @@ func TestSecondMonitorRefused(t *testing.T) {
 	if code := h.run("list"); code != 0 {
 		t.Errorf("list while monitoring: exit %d", code)
 	}
-	if code := h.run("purge"); code != 2 || !strings.Contains(h.stderr.String(), "in use by a running monitor") {
-		t.Errorf("purge while locked: exit %d: %s", code, h.stderr.String())
+	for _, args := range [][]string{{"purge", "--all", "--yes"}, {"remove", "--purge", "--yes", "proj"}} {
+		if code := h.run(args...); code != 2 || !strings.Contains(h.stderr.String(), "in use by a running monitor") {
+			t.Errorf("%v while locked: exit %d: %s", args, code, h.stderr.String())
+		}
 	}
 	l.Release()
-	if code := h.run("purge"); code != 2 || !strings.Contains(h.stderr.String(), "not implemented yet (M3 phase 8)") {
-		t.Errorf("purge: exit %d: %s", code, h.stderr.String())
+	if code := h.run("purge", "--all"); code != 0 || !strings.Contains(h.stdout.String(), "dry run") {
+		t.Errorf("purge after release: exit %d: %s", code, h.stderr.String())
 	}
 }
 

@@ -74,7 +74,8 @@ func (c cli) run(args []string) int {
        repolens add <path>...          register repositories to monitor
        repolens remove <path|name>     stop monitoring (history is kept)
        repolens list                   registered repositories
-       repolens purge                  delete stored history
+       repolens purge (--all | --older-than D | --repo X) [--yes]
+                                       delete stored history (dry run without --yes)
 
 Without paths, watch the registered repositories (or play a demo when none
 are registered); with paths, watch those repositories now without
@@ -228,6 +229,10 @@ func (c cli) watch(dbPath string, paths []string, interval time.Duration, record
 	if err := dataDirOutside(dbPath, checkouts); err != nil {
 		return c.fail(err)
 	}
+	cfg, err := c.loadConfig()
+	if err != nil {
+		return c.fail(err)
+	}
 	if err := ensureDataDir(dbPath); err != nil {
 		return c.fail(err)
 	}
@@ -241,6 +246,7 @@ func (c cli) watch(dbPath string, paths []string, interval time.Duration, record
 		return c.fail(err)
 	}
 	defer s.Close()
+	c.maintain(ctx, s, cfg) // hourly runs come with recording (M3 phase 4)
 	if record {
 		for _, r := range repos {
 			if _, err := s.UpsertRepo(ctx, r.CommonDir, r.Name, checkouts[r.CommonDir][0], false); err != nil {

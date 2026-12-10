@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/psfranchi/repolens/internal/gitsrc"
+	"github.com/psfranchi/repolens/internal/snapshot"
 	"github.com/psfranchi/repolens/internal/store"
 )
 
@@ -33,6 +35,43 @@ func (c cli) dbPath(flagValue string) (string, error) {
 		return "", errors.New("cannot locate the data dir: set HOME, XDG_DATA_HOME or REPOLENS_DATA_DIR, or pass --db")
 	}
 	return filepath.Join(home, ".local", "share", "repolens", "repolens.db"), nil
+}
+
+// configPath is the user config: $XDG_CONFIG_HOME/repolens/config.json,
+// else ~/.config/repolens/config.json ("" when neither can be located, which
+// means defaults). It is never read from a monitored repository.
+func (c cli) configPath() string {
+	if d := c.env("XDG_CONFIG_HOME"); filepath.IsAbs(d) {
+		return filepath.Join(d, "repolens", "config.json")
+	}
+	if home := c.env("HOME"); home != "" {
+		return filepath.Join(home, ".config", "repolens", "config.json")
+	}
+	return ""
+}
+
+// loadConfig reads the user config, defaults when it does not exist.
+func (c cli) loadConfig() (snapshot.Config, error) {
+	path := c.configPath()
+	cfg, err := snapshot.LoadConfig(path) // "" does not exist either: defaults
+	if err != nil {
+		return cfg, fmt.Errorf("config %s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// maintain applies retention and the snapshot budget at monitor startup;
+// failures only warn, history keeps being recorded.
+func (c cli) maintain(ctx context.Context, s *store.Store, cfg snapshot.Config) {
+	if _, err := s.Retention(ctx, s.Now(), cfg.RetentionDays); err != nil {
+		fmt.Fprintln(c.stderr, "repolens: retention:", err)
+	}
+	res, err := s.EnforceBudget(ctx, cfg.Snapshots.BudgetBytes)
+	if err != nil {
+		fmt.Fprintln(c.stderr, "repolens: snapshot budget:", err)
+	} else if res.LatestEvicted {
+		fmt.Fprintln(c.stderr, "repolens: snapshot budget reached: some latest versions lost their stored content (raise snapshots.budget_bytes)")
+	}
 }
 
 func exists(path string) bool {
@@ -155,12 +194,13 @@ func (c cli) add(db string, args []string) int {
 }
 
 // remove unregisters a repository named by a path inside it or its name.
-// History stays until purged.
+// History stays until purged; with --purge it is deleted along with the
+// registry row (a dry run unless --yes).
 func (c cli) remove(db string, args []string) int {
 	var purge, yes bool
-	fs, dbPath, code, ok := c.subFlags("remove", "[--db file] <path|name>", db, args, func(fs *flag.FlagSet) {
+	fs, dbPath, code, ok := c.subFlags("remove", "[--db file] [--purge [--yes]] <path|name>", db, args, func(fs *flag.FlagSet) {
 		fs.BoolVar(&purge, "purge", false, "also delete its stored history")
-		fs.BoolVar(&yes, "yes", false, "with --purge: apply without asking")
+		fs.BoolVar(&yes, "yes", false, "with --purge: apply (default: show what would be deleted)")
 	})
 	if !ok {
 		return code
@@ -169,11 +209,18 @@ func (c cli) remove(db string, args []string) int {
 		fs.Usage()
 		return 2
 	}
-	if purge {
-		return c.fail(errors.New("remove --purge: not implemented yet (M3 phase 8)"))
+	if yes && !purge {
+		return c.fail(errors.New("remove: --yes applies to --purge only"))
 	}
 	if !exists(dbPath) {
 		return c.fail(fmt.Errorf("no repositories registered in %s", dbPath))
+	}
+	if purge {
+		lock, err := c.purgeLock(dbPath)
+		if err != nil {
+			return c.fail(err)
+		}
+		defer lock.Release()
 	}
 	ctx := context.Background()
 	s, err := store.Open(dbPath, store.Options{})
@@ -181,29 +228,44 @@ func (c cli) remove(db string, args []string) int {
 		return c.fail(err)
 	}
 	defer s.Close()
-	repos, err := s.Repos(ctx)
+	r, err := findRepo(ctx, s, fs.Arg(0), !purge)
 	if err != nil {
 		return c.fail(err)
 	}
-	target := fs.Arg(0)
+	if purge {
+		return c.applyPurge(ctx, s, store.PurgeScope{RepoID: r.ID, Registry: true}, yes)
+	}
+	if err := s.Unregister(ctx, r.ID); err != nil {
+		return c.fail(err)
+	}
+	fmt.Fprintf(c.stdout, "removed %s (%s); history kept (repolens purge to delete it)\n", r.Name, r.Toplevel)
+	return 0
+}
+
+// findRepo finds the recorded repository named by target: a path inside
+// it, or its name. registeredOnly skips repositories not registered.
+func findRepo(ctx context.Context, s *store.Store, target string, registeredOnly bool) (store.Repo, error) {
+	repos, err := s.Repos(ctx)
+	if err != nil {
+		return store.Repo{}, err
+	}
 	match := func(r store.Repo) bool { return r.Name == target }
 	if exists(target) {
 		found, err := gitsrc.Discover(ctx, []string{target})
 		if err != nil {
-			return c.fail(err)
+			return store.Repo{}, err
 		}
 		match = func(r store.Repo) bool { return r.CommonDir == found[0].CommonDir }
 	}
 	for _, r := range repos {
-		if r.Registered && match(r) {
-			if err := s.Unregister(ctx, r.ID); err != nil {
-				return c.fail(err)
-			}
-			fmt.Fprintf(c.stdout, "removed %s (%s); history kept (repolens purge to delete it)\n", r.Name, r.Toplevel)
-			return 0
+		if (r.Registered || !registeredOnly) && match(r) {
+			return r, nil
 		}
 	}
-	return c.fail(fmt.Errorf("no registered repository matches %q (repolens list)", target))
+	if registeredOnly {
+		return store.Repo{}, fmt.Errorf("no registered repository matches %q (repolens list)", target)
+	}
+	return store.Repo{}, fmt.Errorf("no recorded repository matches %q", target)
 }
 
 // list prints the registered repositories and where history is stored.
@@ -253,19 +315,133 @@ func (c cli) list(db string, args []string) int {
 	return 0
 }
 
-// purge will delete stored history (M3 phase 8). It already refuses while a
-// monitor holds the database.
+// purge deletes stored history: a dry-run summary unless --yes. It holds
+// the monitor lock while it works, so it refuses while a monitor runs.
 func (c cli) purge(db string, args []string) int {
-	_, dbPath, code, ok := c.subFlags("purge", "[--db file]", db, args, nil)
+	var olderThan, repo string
+	var snapshotsOnly, all, registry, yes bool
+	fs, dbPath, code, ok := c.subFlags("purge", "[--db file] (--all | --older-than D | --repo <path|name>) [--snapshots-only] [--include-registry] [--yes]", db, args, func(fs *flag.FlagSet) {
+		fs.StringVar(&olderThan, "older-than", "", "only history older than this age (e.g. 30d, 12h)")
+		fs.StringVar(&repo, "repo", "", "only this repository (path inside it, or its name)")
+		fs.BoolVar(&snapshotsOnly, "snapshots-only", false, "evict content snapshots, keep the history rows")
+		fs.BoolVar(&all, "all", false, "all history of every repository")
+		fs.BoolVar(&registry, "include-registry", false, "with --all or --repo: also forget the repositories")
+		fs.BoolVar(&yes, "yes", false, "apply (default: show what would be deleted)")
+	})
 	if !ok {
 		return code
 	}
-	if pid, held, err := store.Held(dbPath); err != nil {
-		return c.fail(err)
-	} else if held {
-		return c.fail(fmt.Errorf("database in use by a running monitor (pid %d); quit it first", pid))
+	switch {
+	case fs.NArg() != 0:
+		fs.Usage()
+		return 2
+	case all && (olderThan != "" || repo != ""):
+		return c.fail(errors.New("purge: --all does not combine with --older-than or --repo"))
+	case !all && olderThan == "" && repo == "":
+		return c.fail(errors.New("purge: say what to delete: --all, --older-than D or --repo <path|name>"))
+	case registry && (olderThan != "" || snapshotsOnly):
+		return c.fail(errors.New("purge: --include-registry needs the whole history (no --older-than or --snapshots-only)"))
 	}
-	return c.fail(errors.New("purge: not implemented yet (M3 phase 8)"))
+	scope := store.PurgeScope{SnapshotsOnly: snapshotsOnly, Registry: registry}
+	if olderThan != "" {
+		age, err := parseAge(olderThan)
+		if err != nil {
+			return c.fail(fmt.Errorf("--older-than: %w", err))
+		}
+		scope.Before = time.Now().Add(-age)
+	}
+	if !exists(dbPath) {
+		fmt.Fprintf(c.stdout, "nothing to purge: no database at %s\n", dbPath)
+		return 0
+	}
+	lock, err := c.purgeLock(dbPath)
+	if err != nil {
+		return c.fail(err)
+	}
+	defer lock.Release()
+	ctx := context.Background()
+	s, err := store.Open(dbPath, store.Options{})
+	if err != nil {
+		return c.fail(err)
+	}
+	defer s.Close()
+	if repo != "" {
+		r, err := findRepo(ctx, s, repo, false)
+		if err != nil {
+			return c.fail(err)
+		}
+		scope.RepoID = r.ID
+	}
+	return c.applyPurge(ctx, s, scope, yes)
+}
+
+// purgeLock takes the monitor lock for a purge: no monitor may write while
+// history is deleted.
+func (c cli) purgeLock(dbPath string) (*store.Lock, error) {
+	lock, err := store.AcquireLock(dbPath)
+	var le *store.LockedError
+	if errors.As(err, &le) {
+		return nil, fmt.Errorf("database in use by a running monitor (pid %d); quit it first", le.PID)
+	}
+	return lock, err
+}
+
+// applyPurge prints what the purge deletes; with apply it deletes it and
+// compacts the database so the bytes leave the files.
+func (c cli) applyPurge(ctx context.Context, s *store.Store, scope store.PurgeScope, apply bool) int {
+	sizeBefore := s.Size()
+	sum, err := s.Purge(ctx, scope, apply)
+	if err != nil {
+		return c.fail(err)
+	}
+	verb := "would delete"
+	if apply {
+		verb = "deleted"
+	}
+	parts := []string{}
+	for _, p := range []struct {
+		n    int64
+		what string
+	}{
+		{sum.Repos, "repositories"}, {sum.Worktrees, "worktrees"}, {sum.Observations, "activities"},
+		{sum.Versions, "file versions"}, {sum.Commits, "commits"}, {sum.Evicted, "evicted snapshots"},
+	} {
+		if p.n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", p.n, p.what))
+		}
+	}
+	parts = append(parts, fmt.Sprintf("%d snapshot blobs (%s)", sum.Blobs, humanBytes(sum.BlobBytes)))
+	fmt.Fprintf(c.stdout, "%s: %s\n", verb, strings.Join(parts, ", "))
+	if !apply {
+		fmt.Fprintln(c.stdout, "dry run: nothing changed; rerun with --yes to apply")
+		return 0
+	}
+	if err := s.Compact(ctx); err != nil {
+		return c.fail(fmt.Errorf("history deleted but not compacted: %w", err))
+	}
+	fmt.Fprintf(c.stdout, "database: %s (%s → %s)\n", s.Path(), humanBytes(sizeBefore), humanBytes(s.Size()))
+	return 0
+}
+
+// parseAge reads an age: whole days as "30d", or a Go duration ("12h").
+func parseAge(s string) (time.Duration, error) {
+	var d time.Duration
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		n, err := strconv.Atoi(days)
+		if err != nil {
+			return 0, fmt.Errorf("invalid age %q", s)
+		}
+		d = time.Duration(n) * 24 * time.Hour
+	} else {
+		var err error
+		if d, err = time.ParseDuration(s); err != nil {
+			return 0, fmt.Errorf("invalid age %q (use e.g. 30d or 12h)", s)
+		}
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("age must be > 0, got %q", s)
+	}
+	return d, nil
 }
 
 func humanBytes(n int64) string {
