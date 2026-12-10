@@ -7,5 +7,6 @@
       "advise",
       "--json"
     ]
-  }
+  },
+  "push": "allow"
 }

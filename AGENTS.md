@@ -209,6 +209,7 @@ Playbooks in `.agents/skills/` (`explore-codebase`, `ship-checklist`, `pr-review
 - Stack rules: `overlays/go/rules/stack.mdc` → `.cursor/rules/90-stack.mdc` (rendered by sync)
 - Commands skill: `overlays/go/skills/stack-commands/` → `.agents/skills/stack-commands/` → sync
 - Product plan: `docs/execution-plan.md` · progress: `.agentic/plans/` (newest not-done)
+- **Push (project override of the Git section, user decision 2026-12-10):** agents may run a plain `git push` (origin = `git@github.com:psfranchi/repolens.git`) after checks are green. Force / mirror / delete / `+`/`:` refspec pushes stay denied by the hook. Enabled by `"push": "allow"` in `.agents/config.json` + a local change in `.agents/hooks/_hooklib.py`; re-apply both after an adopt-base upgrade.
 - **Engine routing (Claude primary, Codex deliberate):** `docs/engine-routing.md` — read it before dispatching any role agent; use skill `quota-dispatch` / `--kind auto` for quota pressure.
 
 ## Integrations

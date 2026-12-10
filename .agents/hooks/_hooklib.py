@@ -29,7 +29,13 @@ CLIENTS = ("cursor", "claude", "codex")
 ROOT = Path(__file__).resolve().parent.parent.parent  # .agents/hooks/ -> repo root
 CONFIG_REL = ".agents/config.json"
 # Allowed values per key; the first one is the default.
-CONFIG_CHOICES = {"attribution": ("off", "keep"), "commit_guard": ("on", "off")}
+CONFIG_CHOICES = {
+    "attribution": ("off", "keep"),
+    "commit_guard": ("on", "off"),
+    # RepoLens-local addition (not in agentic_base): "allow" lets agents run a plain
+    # `git push`; force / mirror / delete pushes stay denied. Re-apply after an adopt-base upgrade.
+    "push": ("deny", "allow"),
+}
 
 
 def load_config(root: Path | None = None) -> dict[str, str]:
@@ -233,8 +239,9 @@ def check_git(command: str, config: dict[str, str] | None = None) -> tuple[str, 
     """
     config = config or load_config()
     guard = config["commit_guard"] != "off"
+    allow_push = config.get("push") == "allow"
     skeletons = command_skeletons(command)
-    verdicts = [v for v in (_check_git_skeleton(s, guard) for s in skeletons) if v]
+    verdicts = [v for v in (_check_git_skeleton(s, guard, allow_push) for s in skeletons) if v]
     # Trailers live in quotes / heredocs (masked in skeletons): scan the raw text,
     # but only when a real ``git commit`` runs.
     if (
@@ -257,9 +264,28 @@ def check_git(command: str, config: dict[str, str] | None = None) -> tuple[str, 
     return None
 
 
-def _check_git_skeleton(lower: str, identity_guard: bool = True) -> tuple[str, str, str] | None:
-    # Deny: any git push (including force)
-    if re.search(_GIT + r"push\b", lower):
+# Destructive push forms: force (incl. -f inside short-flag clusters), mirror, delete, prune,
+# and refspecs starting with "+" (force) or ":" (delete).
+_PUSH_DESTRUCTIVE = re.compile(
+    _GIT + r"push\b" + _REST
+    + r"(?:\s--(?:force(?:-with-lease|-if-includes)?|mirror|delete|prune)\b"
+    + r"|\s-[a-z]*[fd][a-z]*(?=\s|$)|\s\+\S|\s:\S)"
+)
+
+
+def _check_git_skeleton(
+    lower: str, identity_guard: bool = True, allow_push: bool = False
+) -> tuple[str, str, str] | None:
+    # Push: denied unless config push=allow; destructive pushes are always denied.
+    if allow_push and re.search(_GIT + r"push\b", lower) and _PUSH_DESTRUCTIVE.search(lower):
+        return (
+            "deny",
+            "Blocked: destructive git push (force / mirror / delete). Plain push is allowed "
+            "in this repo; run destructive pushes yourself.",
+            "Denied: force, mirror, delete or +/: refspec pushes are never allowed for agents. "
+            "Use a plain `git push`; ask the user for anything destructive.",
+        )
+    if not allow_push and re.search(_GIT + r"push\b", lower):
         return (
             "deny",
             "Blocked: git push. You own remotes — agents must never push "
