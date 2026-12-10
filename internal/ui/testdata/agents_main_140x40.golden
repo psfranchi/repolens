@@ -1,0 +1,40 @@
+RepoLens  Thu 14:20:00  scenario: agents                                                                                              ? help
+○ PROJECTS                                               │ ● TIMELINE shop / main                                                           
+shop                                                     │ HEAD 7a8b9c0 · ~/src/shop · filter: all                                          
+▸ main  2 to review                               2m ago │       14:18:00  save    README.md v1                                   (observed)
+    [active] save README.md                              │ ▸     14:16:30  agent   claude · turn 1 · 1 tool · interrupted                   
+  feat/cart  2 to review                          5m ago │       tool     Bash ./scripts/gen-docs.sh · interrupted                          
+    [active] [linked] codex · turn 1 · done              │       14:16:10  save    docs/notes.md v1                          (during claude)
+                                                         │       13:05:00  commit  7a8b9c0 chore: initial layout [pre]            (Lee Park)
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+FOLLOWING live · filter: all                                                                                                                
+enter open  esc back  f pause  space expand  1 all in worktree  2 files  3 commits  4 agent  ? help  q quit                                 

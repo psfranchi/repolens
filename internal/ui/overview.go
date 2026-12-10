@@ -212,6 +212,9 @@ func (m *Model) activityBrief(a model.Activity) string {
 	case model.ActivityCommit:
 		return "commit " + a.CommitSHA + " " + a.Summary
 	case model.ActivityAgent:
+		if its := m.st.ActivityInteractions(a); len(its) > 0 {
+			return turnTitle(its[0]) + " · " + string(its[0].State)
+		}
 		return string(a.Source) + ": " + a.Summary
 	case model.ActivityHead:
 		return a.Summary

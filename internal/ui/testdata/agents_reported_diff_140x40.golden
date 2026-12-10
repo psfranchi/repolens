@@ -1,0 +1,40 @@
+RepoLens  Thu 14:20:00  scenario: agents                                                                                              ? help
+DIFF  shop / feat/cart · file 1/1                                                                                                           
+cart/cart.go                                                                                                                                
+HEAD → observed 14:12:51                                                                                                                    
+[v1] [unread] [committed in c0ffee1] context 3                                                                                              
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+@@ -12,9 +12,5 @@ type Cart struct {                                                                                                        
+  func (c *Cart) Checkout() Receipt {                                                                                                       
+-     var sum int64                                                                                                                         
+-     for _, l := range c.Lines {                                                                                                           
+-         sum += l.Price * int64(l.Qty)                                                                                                     
+-     }                                                                                                                                     
+-     return Receipt{Total: sum}                                                                                                            
++     return Receipt{Total: Total(c.Lines)}                                                                                                 
+  }                                                                                                                                         
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+READING (new events held)                                                                                                                   
+esc back  n next file  p prev file  r mark reviewed  + more context  - less context  ↓/j down  ? help                                       

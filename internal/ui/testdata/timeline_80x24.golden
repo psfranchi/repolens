@@ -8,7 +8,7 @@ HEAD 9f8e7d6 · ~/src/api-rate-limit · filter: all
       version v1 of bucket.go                                                   
       14:04:00  save    internal/http/middleware.go v1                  (manual)
       14:02:00  stage   internal/http/middleware.go v1                  (manual)
-      13:30:00  commit  9f8e7d6 feat: add rate limit config             (manual)
+      13:30:00  commit  9f8e7d6 feat: add rate limit config          (Dana Ruiz)
                                                                                 
                                                                                 
                                                                                 

@@ -8,7 +8,7 @@ api                                                      │ HEAD 9f8e7d6 · ~/s
 web                                                      │       version v1 of bucket.go                                                    
   main  4 to review                              22m ago │       14:04:00  save    internal/http/middleware.go v1                   (manual)
     [dirty at start] save api-client.ts                  │       14:02:00  stage   internal/http/middleware.go v1                   (manual)
-docs                                                     │       13:30:00  commit  9f8e7d6 feat: add rate limit config              (manual)
+docs                                                     │       13:30:00  commit  9f8e7d6 feat: add rate limit config           (Dana Ruiz)
   main  clean                                     3d ago │                                                                                  
     [idle] commit 1a2b3c4 docs: update install guide     │                                                                                  
 infra                                                    │                                                                                  

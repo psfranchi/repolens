@@ -13,7 +13,7 @@ type keyMap struct {
 	FilterAgent, Follow, NextFile        key.Binding
 	PrevFile, MoreContext, LessContext   key.Binding
 	Reviewed, Timeline, Step, Help, Quit key.Binding
-	Newer, Compare                       key.Binding
+	Newer, Compare, Turn                 key.Binding
 }
 
 func newKeyMap() keyMap {
@@ -43,6 +43,7 @@ func newKeyMap() keyMap {
 		Quit:         b([]string{"q", "ctrl+c"}, "q", "quit"),
 		Newer:        b([]string{"v"}, "v", "newest version"),
 		Compare:      b([]string{"c"}, "c", "compare versions"),
+		Turn:         b([]string{"i"}, "i", "agent turn"),
 	}
 }
 

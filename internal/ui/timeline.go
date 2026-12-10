@@ -35,7 +35,7 @@ func (f filter) keep(a model.Activity) bool {
 	case filterCommits:
 		return a.Type == model.ActivityCommit || a.Type == model.ActivityHead
 	case filterAgent:
-		return a.Type == model.ActivityAgent || (a.Source != model.SourceManual && a.Source != model.SourceUnknown)
+		return agentKept(a)
 	}
 	return true
 }
@@ -86,12 +86,18 @@ func (m *Model) timelineKey(msg tea.KeyPressMsg) {
 		m.expanded[p.cursor] = !m.expanded[p.cursor]
 	case key.Matches(msg, m.keys.Open) && i >= 0:
 		m.open(list[i])
+	case key.Matches(msg, m.keys.Turn) && i >= 0:
+		m.openInteraction(list[i])
 	}
 }
 
-// open pushes the detail screen for an activity: a commit, or the diffs of
-// the files it changed.
+// open pushes the detail screen for an activity: an agent turn, a commit,
+// or the diffs of the files it changed.
 func (m *Model) open(a model.Activity) {
+	if a.Type == model.ActivityAgent && len(m.st.ActivityInteractions(a)) > 0 {
+		m.openInteraction(a)
+		return
+	}
 	delete(m.unacked, a.ID)
 	if a.Type == model.ActivityCommit {
 		if w, ok := m.st.Worktree(a.Worktree); ok && m.onSeen != nil && indexOf(w.UnseenCommits, a.CommitSHA) >= 0 {
@@ -165,9 +171,18 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 		kind = fmt.Sprintf("save×%d", n)
 	}
 	head := fmt.Sprintf("%s%s%s  %-7s ", marker, tag, m.clock(a.End), kind)
-	src := styleDim.Render("(" + string(a.Source) + ")")
-	room := w - ansi.StringWidth(head) - len(string(a.Source)) - 3
-	line := spread(head+ansi.Truncate(m.activityWhat(a, room), max(room, 1), "…"), src, w)
+	srcText, srcStyle := m.sourceTag(a)
+	src, room := "", w-ansi.StringWidth(head)
+	if srcText != "" {
+		src = srcStyle.Render("(" + srcText + ")")
+		room -= ansi.StringWidth(srcText) + 3
+	}
+	what := ansi.Truncate(m.activityWhat(a, room), max(room, 1), "…")
+	if c, ok := m.st.Commits[a.CommitSHA]; ok && a.Type == model.ActivityCommit && c.Backfilled {
+		// The tag survives a long subject: the subject is cut instead.
+		what = ansi.Truncate(m.activityWhat(a, room-6), max(room-6, 1), "…") + " " + styleDim.Render("[pre]")
+	}
+	line := spread(head+what, src, w)
 	if selected && m.focus == paneTimeline {
 		line = selectRow(line, w)
 	}
@@ -176,8 +191,15 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 		return lines
 	}
 	indent := "      "
+	if its := m.st.ActivityInteractions(a); a.Type == model.ActivityAgent && len(its) > 0 {
+		return append(lines, m.agentLines(a, its[0], indent, w)...)
+	}
 	for _, f := range a.Files {
-		lines = append(lines, indent+"file  "+shortenPath(f, w-len(indent)-6))
+		mark := ""
+		if m.st.Reported(a, f) {
+			mark = " " + styleGood.Render("reported")
+		}
+		lines = append(lines, indent+"file  "+shortenPath(f, w-len(indent)-6-ansi.StringWidth(mark))+mark)
 	}
 	if len(a.Saves) > 1 {
 		var ts []string
@@ -202,6 +224,9 @@ func (m *Model) activityWhat(a model.Activity, room int) string {
 	kind := ""
 	if a.HeadKind != "" {
 		kind = "[" + a.HeadKind + "] "
+	}
+	if its := m.st.ActivityInteractions(a); a.Type == model.ActivityAgent && len(its) > 0 {
+		return turnSummary(its[0], room)
 	}
 	switch a.Type {
 	case model.ActivityCommit:

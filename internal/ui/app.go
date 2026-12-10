@@ -11,6 +11,7 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/psfranchi/repolens/internal/model"
 )
@@ -31,6 +32,7 @@ const (
 	screenDiff screenKind = iota
 	screenCommit
 	screenHelp
+	screenInteraction
 )
 
 // screen is a full-width detail pushed over the list. Popping it reveals the
@@ -39,9 +41,10 @@ type screen struct {
 	kind     screenKind
 	worktree string
 	compare  bool     // diff: since the reviewed (or prior) version instead of git sides
-	files    []string // diff: version IDs
+	files    []string // diff: version IDs; interaction: interaction IDs
 	sha      string   // commit
-	idx      int      // current file
+	idx      int      // current file (interaction: current turn)
+	sel      int      // interaction: selected reported file
 	scroll   int
 	context  int
 	note     string
@@ -103,6 +106,7 @@ type Model struct {
 	compared map[string]model.Diff
 	onReview func(string)
 	onSeen   func(string, string)
+	health   model.AgentHealth // live: agent adapter health
 }
 
 // New builds the root model.
@@ -178,7 +182,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyLive(msg)
 	case model.Notice:
 		m.notice = msg.Text
-	case model.Event: // a live event outside a worktree update (re-attribution)
+	case model.AgentHealth:
+		m.health = msg
+	case model.Event: // a live event outside a worktree update (agent turn, re-attribution)
+		if msg.Activity.End.After(m.now) && !msg.Restored {
+			m.now = msg.Activity.End
+		}
 		m.applyEvent(msg)
 	case diffLoadedMsg:
 		m.diffLoaded(msg)
@@ -215,6 +224,11 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.diffKey(top, msg)
 	case top.kind == screenCommit:
 		m.commitKey(top, msg)
+	case top.kind == screenInteraction:
+		m.interactionKey(top, msg)
+	case top.kind == screenHelp:
+		m.detailCommonKey(top, msg)
+		top.scroll = clampScroll(top.scroll, len(m.renderHelp()), m.bodyHeight())
 	}
 	return nil
 }
@@ -374,7 +388,9 @@ func (m *Model) render() string {
 		case screenCommit:
 			body = m.renderCommit(top, m.width, h)
 		case screenHelp:
-			body = m.renderHelp(m.width, h)
+			body = window(nil, m.renderHelp(), top.scroll, h)
+		case screenInteraction:
+			body = m.renderInteraction(top, m.width, h)
 		}
 	} else {
 		body = m.renderList(h)
@@ -445,13 +461,20 @@ func (m *Model) renderStatus() string {
 	if len(m.script) > 0 {
 		parts = append(parts, fmt.Sprintf("script %d/%d", m.next, len(m.script)))
 	}
+	refresh := -1
 	if m.live {
-		parts = append(parts, m.refreshMode()+" · last "+m.slowestRefresh().Round(time.Millisecond).String())
+		refresh = len(parts)
+		parts = append(parts, m.refreshMode()+" · last "+m.slowestRefresh().Round(time.Millisecond).String(), m.agentStatus())
 	}
 	if m.notice != "" {
 		parts = append(parts, styleWarn.Render(m.notice))
 	}
-	return strings.Join(parts, " · ")
+	line := strings.Join(parts, " · ")
+	if refresh >= 0 && ansi.StringWidth(line) > m.width {
+		parts[refresh] = m.refreshMode() // the refresh time goes first when the line is full
+		line = strings.Join(parts, " · ")
+	}
+	return line
 }
 
 // refreshMode says how live worktrees are refreshed: "watching" when every
@@ -504,8 +527,20 @@ func (m *Model) renderHints() string {
 			return hints(m.width, k.Back, k.NextFile, k.PrevFile, k.Reviewed, k.MoreContext, k.LessContext, k.Down, k.Step, k.Help)
 		case screenCommit:
 			return hints(m.width, k.Back, k.Timeline, k.NextFile, k.PrevFile, k.MoreContext, k.LessContext, k.Down, k.Step, k.Help)
+		case screenInteraction:
+			top := m.stack[len(m.stack)-1]
+			open, next, prev := k.Open, k.NextFile, k.PrevFile
+			open.SetHelp("enter", "diff")
+			next.SetHelp("n", "next turn")
+			prev.SetHelp("p", "prev turn")
+			open.SetEnabled(len(m.st.Interactions[top.files[top.idx]].Reported) > 0)
+			next.SetEnabled(len(top.files) > 1)
+			prev.SetEnabled(len(top.files) > 1)
+			return hints(m.width, k.Back, open, k.Down, next, prev, k.Help)
 		default:
-			return hints(m.width, k.Back, k.Quit)
+			down := k.Down
+			down.SetEnabled(len(m.renderHelp()) > m.bodyHeight())
+			return hints(m.width, k.Back, down, k.Quit)
 		}
 	}
 	follow := k.Follow
@@ -520,17 +555,24 @@ func (m *Model) renderHints() string {
 	if m.focus == paneOverview {
 		return hints(m.width, k.Open, k.Focus, k.Down, follow, k.Step, k.Help, k.Quit)
 	}
-	return hints(m.width, k.Open, k.Back, follow, k.Expand, k.FilterAll, k.FilterFiles, k.FilterCommit, k.FilterAgent, k.Step, k.Help, k.Quit)
+	turn := k.Turn
+	list := m.visible()
+	i := activityIndex(list, m.pos(m.overview).cursor)
+	turn.SetEnabled(i >= 0 && list[i].Type != model.ActivityAgent && len(m.st.ActivityInteractions(list[i])) > 0)
+	return hints(m.width, k.Open, k.Back, turn, follow, k.Expand, k.FilterAll, k.FilterFiles, k.FilterCommit, k.FilterAgent, k.Step, k.Help, k.Quit)
 }
 
-func (m *Model) renderHelp(w, h int) []string {
+// renderHelp lists keys and labels; the help screen scrolls when they do
+// not fit.
+func (m *Model) renderHelp() []string {
 	rows := [][2]string{
 		{"↑↓ jk", "move, or scroll a detail screen"},
 		{"tab", "switch between projects and timeline"},
-		{"enter", "open worktree / change / commit"},
+		{"enter", "open worktree / change / commit / agent turn"},
 		{"esc", "back, restoring selection and scroll"},
 		{"space", "expand a grouped change"},
-		{"1 2 3 4", "timeline filter: all / files / commits / agent"},
+		{"1 2 3 4", "timeline filter: all / files / commits / agent work"},
+		{"i", "agent turn a change or commit happened during"},
 		{"f", "follow live / pause / catch up on new events"},
 		{"n p", "next / previous file"},
 		{"+ -", "more / less diff context"},
@@ -549,13 +591,14 @@ func (m *Model) renderHelp(w, h int) []string {
 	for _, r := range rows {
 		out = append(out, fmt.Sprintf("  %-8s %s", r[0], r[1]))
 	}
-	out = append(out, styleDim.Render("  labels: [N to review] [unseen commit] [dirty at start] [active] [idle] [linked] [N new]"))
+	out = append(out, styleDim.Render("  labels: [N to review] [unseen commit] [dirty at start] [active] [idle] [linked] [N new]"),
+		styleDim.Render("  source: (reported·claude) the agent reported it · (observed) git only"),
+		styleDim.Render("    (during claude) / (during 2 sessions) changed while agent turns ran"),
+		styleDim.Render("    commit rows: author · [pre] committed before monitoring started"))
 	if m.live {
 		out = append(out, styleDim.Render("  live: [N staged] [N modified] [N untracked] [N conflicted] [detached] [no commits] [error: …] [stale]"),
-			styleDim.Render("  history: [switch] [amend] [rewrite] [reset] · frozen = from stored content · live = from git now"))
-	}
-	if len(out) > h {
-		out = out[:h]
+			styleDim.Render("  history: [switch] [amend] [rewrite] [reset] · frozen = from stored content · live = from git now"),
+			styleDim.Render("  agents: claude 12s = last event 12s ago · — none yet · ! dropped/errors"))
 	}
 	return out
 }

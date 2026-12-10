@@ -2,10 +2,11 @@ RepoLens  Thu 14:20:00  scenario: journey             ? help
 HELP                                                        
   ↑↓ jk    move, or scroll a detail screen                  
   tab      switch between projects and timeline             
-  enter    open worktree / change / commit                  
+  enter    open worktree / change / commit / agent turn     
   esc      back, restoring selection and scroll             
   space    expand a grouped change                          
-  1 2 3 4  timeline filter: all / files / commits / agent   
+  1 2 3 4  timeline filter: all / files / commits / agent w…
+  i        agent turn a change or commit happened during    
   f        follow live / pause / catch up on new events     
   n p      next / previous file                             
   + -      more / less diff context                         
@@ -15,6 +16,5 @@ HELP
   ?        close help                                       
   q        quit                                             
   labels: [N to review] [unseen commit] [dirty at start] [a…
-                                                            
 READING (new events held) · script 0/2                      
-esc back  q quit                                            
+esc back  ↓/j down  q quit                                  
