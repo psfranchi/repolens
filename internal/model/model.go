@@ -69,7 +69,9 @@ type Worktree struct {
 	HelpersDisabled bool
 	// WatchMode: why the checkout is polled although filesystem events
 	// are on (e.g. "polling: inotify limit"); empty otherwise.
-	WatchMode   string
+	WatchMode string
+	// Watched: refreshed on filesystem events, not on the poll interval.
+	Watched     bool
 	RefreshedAt time.Time
 	RefreshTook time.Duration
 }

@@ -323,3 +323,21 @@ func TestLiveWatchModeLabel(t *testing.T) {
 	send(m, model.Update{Worktree: model.Worktree{ID: liveB, Project: "beta", Branch: "main", Path: "/src/beta", WatchMode: "polling: inotify limit"}})
 	mustContain(t, m, "[polling: inotify limit]")
 }
+
+// The status line names how checkouts are refreshed: by filesystem events
+// ("watching") when all are watched, the poll interval otherwise.
+func TestLiveStatusShowsWatchMode(t *testing.T) {
+	m, _ := newLive(t, 120, 24)
+	for _, id := range []string{liveA, liveAFix, liveB} {
+		w, _ := m.st.Worktree(id)
+		w.Watched = true
+	}
+	if got := m.renderStatus(); !strings.Contains(got, "watching · last") || strings.Contains(got, "poll 1s") {
+		t.Fatalf("all watched: status = %q", got)
+	}
+	w, _ := m.st.Worktree(liveB)
+	w.Watched = false
+	if got := m.renderStatus(); !strings.Contains(got, "watching 2/3 · poll 1s · last") {
+		t.Fatalf("one polled: status = %q", got)
+	}
+}

@@ -90,6 +90,7 @@ type checkout struct {
 	writeFail bool      // the last write failed (one notice per failure streak)
 	pending   []Batch   // polls not yet written, oldest first (see persist)
 	watchMode string    // shown when the checkout polls although watching is on
+	watched   bool      // refreshed on filesystem events
 }
 
 // liveCheckout is what LoadDiff needs to run git in a checkout. It holds no
@@ -339,6 +340,7 @@ func (c *Collector) worktreeLoop(ctx context.Context, co *checkout, polled bool)
 		defer s.leave()
 		c.replan(ctx, co, s)
 		co.watchMode = s.mode
+		co.watched = s.mode == ""
 		polled = false // catch what changed before the watches existed
 	}
 	tick := time.NewTicker(c.interval)
@@ -389,6 +391,7 @@ func (c *Collector) worktreeLoop(ctx context.Context, co *checkout, polled bool)
 		}
 		if s != nil {
 			co.watchMode = s.mode
+			co.watched = s.mode == ""
 		}
 	}
 }
@@ -422,6 +425,7 @@ func (c *Collector) poll(ctx context.Context, co *checkout) model.Update {
 	c.persist(ctx, co, &u, began)
 	u.Worktree.RefreshTook = c.now().Sub(began)
 	u.Worktree.WatchMode = co.watchMode
+	u.Worktree.Watched = co.watched
 	if c.polled != nil {
 		c.polled(co.tr.ident.ID)
 	}

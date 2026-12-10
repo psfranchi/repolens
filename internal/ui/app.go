@@ -444,12 +444,35 @@ func (m *Model) renderStatus() string {
 		parts = append(parts, fmt.Sprintf("script %d/%d", m.next, len(m.script)))
 	}
 	if m.live {
-		parts = append(parts, fmt.Sprintf("poll %s · last %s", m.interval, m.slowestRefresh().Round(time.Millisecond)))
+		parts = append(parts, m.refreshMode()+" · last "+m.slowestRefresh().Round(time.Millisecond).String())
 	}
 	if m.notice != "" {
 		parts = append(parts, styleWarn.Render(m.notice))
 	}
 	return strings.Join(parts, " · ")
+}
+
+// refreshMode says how live worktrees are refreshed: "watching" when every
+// one is on filesystem events, "poll 1s" when none is, "watching 2/3 ·
+// poll 1s" when some fell back to polling.
+func (m *Model) refreshMode() string {
+	watched, total := 0, 0
+	for _, p := range m.st.Projects {
+		for _, w := range p.Worktrees {
+			total++
+			if w.Watched {
+				watched++
+			}
+		}
+	}
+	poll := "poll " + m.interval.String()
+	switch {
+	case watched == 0:
+		return poll
+	case watched == total:
+		return "watching"
+	}
+	return fmt.Sprintf("watching %d/%d · %s", watched, total, poll)
 }
 
 // slowestRefresh is the longest last refresh across live worktrees.

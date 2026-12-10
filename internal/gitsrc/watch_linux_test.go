@@ -107,6 +107,9 @@ func TestWatchWriteWakesPoll(t *testing.T) {
 	if took := time.Since(start); took > time.Second {
 		t.Fatalf("edit seen after %v, want <= 1s", took)
 	}
+	if wt, _ := w.st.Worktree(w.id); !wt.Watched {
+		t.Fatal("watched checkout not reported as watched")
+	}
 }
 
 func TestWatchNewSubdir(t *testing.T) {
@@ -208,6 +211,9 @@ func TestWatchBudgetFallsBackToPolling(t *testing.T) {
 	w.waitFor("label", func() bool { wt, _ := w.st.Worktree(w.id); return wt.WatchMode == modeLimit })
 	if n := len(w.set().all()); n != 0 {
 		t.Fatalf("polling checkout holds %d watches", n)
+	}
+	if wt, _ := w.st.Worktree(w.id); wt.Watched {
+		t.Fatal("polling checkout reported as watched")
 	}
 	write(t, filepath.Join(dir, "sub"), "b.txt", "c\n")
 	w.waitFor("edit by polling", w.hasStatus("sub/b.txt"))
