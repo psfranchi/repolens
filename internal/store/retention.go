@@ -79,6 +79,9 @@ func (s *Store) Retention(ctx context.Context, now time.Time, retentionDays int)
 		res.Blobs, res.BlobBytes, err = sweepBlobs(ctx, tx)
 		return err
 	})
+	if err == nil && res.Blobs > 0 {
+		s.flushWAL(ctx)
+	}
 	return res, err
 }
 
@@ -173,7 +176,24 @@ func (s *Store) EnforceBudget(ctx context.Context, budgetBytes int64) (BudgetRes
 		res.OverBudget = used > budgetBytes
 		return setBlobBytes(ctx, tx)
 	})
+	if err == nil && res.Blobs > 0 {
+		s.flushWAL(ctx)
+	}
 	return res, err
+}
+
+// flushWAL checkpoints the WAL into the database and truncates it, so
+// deleted snapshot bytes (zeroed in the database by secure_delete) do not
+// linger in old WAL frames for the rest of the session. Best effort: a
+// reader holding an old snapshot makes it a partial checkpoint, retried
+// after the next deletion.
+func (s *Store) flushWAL(ctx context.Context) {
+	s.mu.RLock()
+	closed := s.closed
+	s.mu.RUnlock()
+	if !closed {
+		_ = s.checkpoint(ctx)
+	}
 }
 
 // dropBlobIfUnused deletes the blob hash (and its git_blobs cache rows)

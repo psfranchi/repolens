@@ -1,10 +1,13 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -292,5 +295,25 @@ func TestEnforceBudgetSharedBlob(t *testing.T) {
 	}
 	if res.Evicted < 2 || res.Blobs != 1 || h.checkBlobBytes() > 1500 {
 		t.Errorf("result %+v", res)
+	}
+}
+
+// Evicted snapshot bytes leave the files during the session: the WAL
+// would otherwise keep them until some later checkpoint.
+func TestEvictionLeavesNoBytesInWAL(t *testing.T) {
+	s := openTest(t)
+	h := newHist(t, s, "proj")
+	marker := []byte("EVICTED_MARKER_0123456789")
+	content := append(noise(t, 1000), marker...)
+	h.version("a.go", 1, t0, StateCommitted, content)
+	h.version("a.go", 2, t0.Add(time.Minute), StateCommitted, noise(t, 1000))
+	if res, err := s.EnforceBudget(h.ctx, 1500); err != nil || res.Evicted == 0 {
+		t.Fatalf("evict: %+v, %v", res, err)
+	}
+	for _, f := range []string{s.Path(), s.Path() + "-wal"} {
+		b, _ := os.ReadFile(f)
+		if bytes.Contains(b, marker) {
+			t.Errorf("%s still holds evicted bytes", filepath.Base(f))
+		}
 	}
 }
