@@ -39,7 +39,7 @@ func TestRedact(t *testing.T) {
 
 func TestCommandAndText(t *testing.T) {
 	long := strings.Repeat("é", 300)
-	if got := Command("echo   a\n\tb " + long); len([]rune(got)) != MaxCommand || !strings.HasPrefix(got, "echo a b é") || !strings.HasSuffix(got, "…") {
+	if got := Command("echo   a\t\tb " + long + "\nnext"); len([]rune(got)) != MaxCommand || !strings.HasPrefix(got, "echo a b é") || !strings.HasSuffix(got, "…") {
 		t.Errorf("Command: %d runes %q", len([]rune(got)), got[:20])
 	}
 	if got := Command("short"); got != "short" {

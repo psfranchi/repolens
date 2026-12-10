@@ -45,6 +45,12 @@ func (s *codexExecStream) event(name string, recv time.Time) Event {
 }
 
 func (s *codexExecStream) Line(line []byte, recv time.Time) []Event {
+	return cleanEvents(s.line(line, recv))
+}
+
+func (s *codexExecStream) End(recv time.Time) []Event { return cleanEvents(s.end(recv)) }
+
+func (s *codexExecStream) line(line []byte, recv time.Time) []Event {
 	var p struct {
 		Type     string   `json:"type"`
 		ThreadID string   `json:"thread_id"`
@@ -163,7 +169,7 @@ func (s *codexExecStream) finish(ev Event, kind Kind, status Status) Event {
 	return ev
 }
 
-func (s *codexExecStream) End(recv time.Time) []Event {
+func (s *codexExecStream) end(recv time.Time) []Event {
 	if s.turn == "" {
 		return nil
 	}

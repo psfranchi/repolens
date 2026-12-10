@@ -121,6 +121,7 @@ func New(cfg Config) *Model {
 		inflight: map[string]bool{}, compared: map[string]model.Diff{},
 		onReview: cfg.OnReviewed, onSeen: cfg.OnCommitSeen,
 	}
+	cleanState(m.st)
 	if ids := m.st.WorktreeIDs(); len(ids) > 0 {
 		m.overview = ids[0]
 	}
@@ -299,6 +300,7 @@ func (m *Model) removeWorktree(id string) {
 // the top). Events without an activity (a version changing state) only update
 // the state.
 func (m *Model) applyEvent(e model.Event) {
+	e = cleanEvent(e)
 	m.st.Apply(e)
 	id := e.Activity.ID
 	if id == "" || e.Restored { // history: nothing new to follow

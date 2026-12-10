@@ -29,6 +29,10 @@ type codexPayload struct {
 
 // ParseCodexHook reads one Codex hook payload received at recv.
 func ParseCodexHook(raw []byte, recv time.Time, opt Options) Event {
+	return cleanEvent(parseCodexHook(raw, recv, opt))
+}
+
+func parseCodexHook(raw []byte, recv time.Time, opt Options) Event {
 	ev := Event{Provider: Codex, Kind: KindUnknown, RecvAt: recv}
 	var p codexPayload
 	if err := json.Unmarshal(raw, &p); err != nil {

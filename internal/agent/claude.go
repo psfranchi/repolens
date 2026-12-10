@@ -46,6 +46,10 @@ const taskNotification = "<task-notification>"
 
 // ParseClaude reads one Claude Code hook payload received at recv.
 func ParseClaude(raw []byte, recv time.Time, opt Options) Event {
+	return cleanEvent(parseClaude(raw, recv, opt))
+}
+
+func parseClaude(raw []byte, recv time.Time, opt Options) Event {
 	ev := Event{Provider: Claude, Kind: KindUnknown, RecvAt: recv}
 	var p claudePayload
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -152,15 +156,17 @@ func runningTasks(raw json.RawMessage) []string {
 	return ids
 }
 
-// errorText summarizes an error field: a string, or a JSON value.
+// errorText summarizes an error field (a string, or a JSON value): its
+// first line, redacted, at most MaxError runes. Tool errors may echo
+// file content or tool input; the first line is the message.
 func errorText(v any) string {
 	switch e := v.(type) {
 	case nil:
 		return ""
 	case string:
-		return Command(e)
+		return truncateRunes(Command(e), MaxError)
 	default:
 		b, _ := json.Marshal(e)
-		return Command(string(b))
+		return truncateRunes(Command(string(b)), MaxError)
 	}
 }
