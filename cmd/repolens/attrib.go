@@ -145,6 +145,9 @@ func (a *attributor) drain(ctx context.Context, attribute bool) {
 	switch {
 	case err != nil:
 		msg = "agent events: " + err.Error()
+	case st.Quarantined > 0:
+		msg = fmt.Sprintf("agent events: %d spool files could not be drained; moved to %s",
+			st.Quarantined, filepath.Join(a.spool.Dir, agent.QuarantineDir))
 	case st.Malformed > 0:
 		msg = fmt.Sprintf("agent events: %d unreadable spool lines skipped", st.Malformed)
 	}

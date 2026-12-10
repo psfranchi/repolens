@@ -513,3 +513,27 @@ func TestIngestCodexSessionEndDedupe(t *testing.T) {
 		t.Errorf("%d tools with exit code 0, want the two apply_patch calls", n)
 	}
 }
+
+// TestIngestSkipsRecordTheSchemaRefuses: one record the schema refuses
+// (a forged op) is rolled back alone; the rest of the batch is recorded
+// (security review F6).
+func TestIngestSkipsRecordTheSchemaRefuses(t *testing.T) {
+	a := newAgentDB(t)
+	bad := agent.Event{Provider: agent.Claude, SessionID: "S", TurnKey: "t", Kind: agent.KindTool, ToolUseID: "x", Cwd: "/work/repo", RecvAt: t0,
+		Paths: []agent.PathChange{{Path: "/work/repo/a", Op: "chmod"}}}
+	good := agent.Event{Provider: agent.Claude, SessionID: "T", Kind: agent.KindSessionStart, Cwd: "/work/repo", RecvAt: t0.Add(time.Second)}
+	res := a.ingest([]agent.Record{agent.NewRecord("claude", bad), agent.NewRecord("claude", good)})
+	if res != (IngestResult{Inserted: 1, Rejected: 1}) {
+		t.Fatalf("result %+v", res)
+	}
+	if n := a.count(`SELECT count(*) FROM sessions WHERE provider_session_id = 'S'`); n != 0 {
+		t.Errorf("refused record left %d sessions behind", n)
+	}
+	if n := a.count(`SELECT count(*) FROM agent_events`); n != 1 {
+		t.Errorf("%d events, want 1", n)
+	}
+	h, _ := a.s.AdapterHealth(a.ctx)
+	if len(h) != 1 || h[0].Events != 2 || h[0].Unknown != 1 {
+		t.Errorf("health %+v", h)
+	}
+}

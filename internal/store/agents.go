@@ -33,6 +33,9 @@ type IngestResult struct {
 	Inserted   int // new agent_events rows
 	Duplicates int // already recorded (same dedupe key)
 	Unknown    int // unreadable or unattachable: counted in health only
+	// Rejected: records the schema refused (forged values); rolled back
+	// alone, counted in health as unknown.
+	Rejected int
 }
 
 // IngestEvents records a batch of spooled agent events in one
@@ -49,7 +52,7 @@ func (s *Store) IngestEvents(ctx context.Context, recs []agent.Record) (IngestRe
 			return err
 		}
 		for _, r := range recs {
-			outcome, err := ingestOne(ctx, tx, wts, r)
+			outcome, err := ingestSavepoint(ctx, tx, wts, r)
 			if err != nil {
 				return err
 			}
@@ -60,6 +63,8 @@ func (s *Store) IngestEvents(ctx context.Context, recs []agent.Record) (IngestRe
 				res.Duplicates++
 			case unknown:
 				res.Unknown++
+			case rejected:
+				res.Rejected++
 			}
 			if err := bumpHealth(ctx, tx, r, outcome); err != nil {
 				return err
@@ -80,7 +85,37 @@ const (
 	ingested outcome = iota
 	duplicate
 	unknown
+	rejected
 )
+
+// ingestSavepoint runs ingestOne in its own savepoint: a record the
+// schema refuses (a constraint, only reachable with a forged spool line)
+// is rolled back alone instead of failing the batch, which would block
+// every later drain. Other errors still fail the batch, to be retried.
+func ingestSavepoint(ctx context.Context, tx *sql.Tx, wts worktreeSet, r agent.Record) (outcome, error) {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT ingest_record`); err != nil {
+		return 0, err
+	}
+	o, err := ingestOne(ctx, tx, wts, r)
+	if err != nil {
+		if !isConstraint(err) {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `ROLLBACK TO ingest_record`); err != nil {
+			return 0, err
+		}
+		o = rejected
+	}
+	_, err = tx.ExecContext(ctx, `RELEASE ingest_record`)
+	return o, err
+}
+
+// isConstraint: SQLite refused a value (SQLITE_CONSTRAINT and its
+// extended codes).
+func isConstraint(err error) bool {
+	var coded interface{ Code() int }
+	return errors.As(err, &coded) && coded.Code()&0xff == 19
+}
 
 // worktreeRef is a live checkout, for mapping agent paths onto it.
 type worktreeRef struct {
@@ -404,7 +439,7 @@ func bumpHealth(ctx context.Context, tx *sql.Tx, r agent.Record, o outcome) erro
 		INSERT INTO adapter_health(client, last_event_at, events, unknown, duplicates) VALUES (?, ?, 1, ?, ?)
 		ON CONFLICT(client) DO UPDATE SET last_event_at = max(coalesce(last_event_at, 0), excluded.last_event_at),
 			events = events + 1, unknown = unknown + excluded.unknown, duplicates = duplicates + excluded.duplicates`,
-		client, r.RecvNS, boolInt(o == unknown), boolInt(o == duplicate))
+		client, r.RecvNS, boolInt(o == unknown || o == rejected), boolInt(o == duplicate))
 	return err
 }
 

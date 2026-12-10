@@ -31,6 +31,14 @@ const (
 
 	dropsFile   = "dropped"
 	drainPrefix = "drain-"
+	failsSuffix = ".fails" // next to a drain file: drains that failed on it in a row
+
+	// QuarantineDir (under the spool dir, 0700) holds drain files that
+	// cannot be drained, so they never block the events behind them.
+	QuarantineDir = "quarantine"
+	// DrainAttempts is how many drains in a row may fail on one drain file
+	// before it is quarantined.
+	DrainAttempts = 3
 	// RecordVersion is the spool record format.
 	RecordVersion = 1
 )
@@ -47,6 +55,13 @@ type Record struct {
 func NewRecord(client string, ev Event) Record {
 	return Record{V: RecordVersion, RecvNS: ev.RecvAt.UnixNano(), Client: client, Event: ev}
 }
+
+// maxPending bounds the drain files waiting in the spool dir (oldest go
+// to quarantine); maxQuarantine bounds the quarantine (oldest removed).
+var (
+	maxPending    int64 = 64 << 20
+	maxQuarantine int64 = 64 << 20
+)
 
 // Spool is the spool directory of a data dir.
 type Spool struct{ Dir string }
@@ -171,14 +186,19 @@ func (s Spool) pending() []string {
 type DrainStats struct {
 	Records   int // handed to the callback
 	Malformed int // lines that were not a readable record of this version
+	// Quarantined drain files: not regular files, refused DrainAttempts
+	// times in a row, or beyond the pending cap.
+	Quarantined int
 }
 
 // Drain hands every spooled record to fn, oldest first, one batch per
 // spool file. A batch fn accepts (nil error) is deleted; on an error the
-// file stays for the next drain and Drain stops. now names the drain file.
+// file stays for the next drain and Drain stops, unless that file has now
+// failed DrainAttempts drains in a row: then it is quarantined and the
+// drain goes on. now names the drain file.
 func (s Spool) Drain(now time.Time, fn func([]Record) error) (DrainStats, error) {
 	var st DrainStats
-	if _, err := os.Stat(s.file()); err == nil {
+	if _, err := os.Lstat(s.file()); err == nil {
 		ns := now.UnixNano()
 		aside := ""
 		for { // never rename over a batch still pending
@@ -194,28 +214,124 @@ func (s Spool) Drain(now time.Time, fn func([]Record) error) (DrainStats, error)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return st, err
 	}
-	for _, file := range s.pending() {
+	files, n := s.capPending(s.pending())
+	st.Quarantined += n
+	defer s.trimQuarantine()
+	for _, file := range files {
 		recs, bad, err := readDrainFile(file)
+		if err == nil && len(recs) > 0 {
+			err = fn(recs)
+		}
 		if err != nil {
+			if s.failed(file, err) {
+				st.Quarantined++
+				continue
+			}
 			return st, err
 		}
 		st.Malformed += bad
-		if len(recs) > 0 {
-			if err := fn(recs); err != nil {
-				return st, err
-			}
-		}
 		st.Records += len(recs)
 		if err := os.Remove(file); err != nil {
 			return st, err
 		}
+		os.Remove(file + failsSuffix)
 	}
 	return st, nil
+}
+
+// errNotRegular: a drain file that is a symlink, directory or device.
+var errNotRegular = errors.New("not a regular file")
+
+// failed counts a failed drain of file and reports whether it was
+// quarantined: at once when it is not a regular file, else at the
+// DrainAttempts-th failure in a row.
+func (s Spool) failed(file string, err error) bool {
+	n := DrainAttempts
+	if !errors.Is(err, errNotRegular) {
+		b, _ := os.ReadFile(file + failsSuffix)
+		prev, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		n = prev + 1
+	}
+	if n < DrainAttempts {
+		writeAtomic(file+failsSuffix, []byte(strconv.Itoa(n)+"\n"))
+		return false
+	}
+	s.quarantine(file)
+	return true
+}
+
+// quarantine moves file into QuarantineDir, or removes it when that is
+// not possible (the spool must not stay blocked).
+func (s Spool) quarantine(file string) {
+	os.Remove(file + failsSuffix)
+	dir := filepath.Join(s.Dir, QuarantineDir)
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		os.Remove(file)
+		return
+	}
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		os.Remove(file)
+		return
+	}
+	if os.Rename(file, filepath.Join(dir, filepath.Base(file))) != nil {
+		os.Remove(file)
+	}
+}
+
+// capPending quarantines the oldest drain files while they hold more than
+// maxPending bytes; it returns the files left and how many it moved.
+func (s Spool) capPending(files []string) ([]string, int) {
+	var total int64
+	sizes := make([]int64, len(files))
+	for i, f := range files {
+		if fi, err := os.Lstat(f); err == nil {
+			sizes[i] = fi.Size()
+			total += sizes[i]
+		}
+	}
+	n := 0
+	for len(files) > 0 && total > maxPending {
+		s.quarantine(files[0])
+		total -= sizes[0]
+		files, sizes = files[1:], sizes[1:]
+		n++
+	}
+	return files, n
+}
+
+// trimQuarantine removes the oldest quarantined files while they hold
+// more than maxQuarantine bytes.
+func (s Spool) trimQuarantine() {
+	dir := filepath.Join(s.Dir, QuarantineDir)
+	entries, err := os.ReadDir(dir) // sorted by name: drain names sort by time
+	if err != nil {
+		return
+	}
+	var total int64
+	sizes := make([]int64, len(entries))
+	for i, e := range entries {
+		if fi, err := e.Info(); err == nil {
+			sizes[i] = fi.Size()
+			total += sizes[i]
+		}
+	}
+	for i := 0; i < len(entries) && total > maxQuarantine; i++ {
+		if os.RemoveAll(filepath.Join(dir, entries[i].Name())) == nil {
+			total -= sizes[i]
+		}
+	}
 }
 
 // readDrainFile reads a renamed spool file under its lock, so a writer
 // that opened it before the rename has finished its append.
 func readDrainFile(file string) ([]Record, int, error) {
+	fi, err := os.Lstat(file)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("drain file %s: %w", filepath.Base(file), errNotRegular)
+	}
 	f, err := openLocked(file)
 	if err != nil {
 		return nil, 0, err
@@ -232,8 +348,9 @@ func readRecords(r io.Reader) ([]Record, int, error) {
 		line, err := br.ReadBytes('\n')
 		if len(bytes.TrimSpace(line)) > 0 {
 			var rec Record
-			if json.Unmarshal(line, &rec) != nil || rec.V != RecordVersion || line[len(line)-1] != '\n' {
-				bad++ // includes a torn last line
+			if len(line) > MaxRecord || json.Unmarshal(line, &rec) != nil || rec.V != RecordVersion ||
+				line[len(line)-1] != '\n' || !validRecord(rec) {
+				bad++ // includes a torn last line and forged values
 			} else {
 				rec.Event.RecvAt = time.Unix(0, rec.RecvNS)
 				out = append(out, rec)
