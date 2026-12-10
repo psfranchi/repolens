@@ -7,7 +7,8 @@ only for read-only roles; for a write role it keeps the caller's engine and prin
 for the user to confirm with ``--kind <engine>``.
 
 - codex:  ``codex exec -s read-only|workspace-write -`` (sandbox by the role's ``readonly``
-  flag, as in herdr-crew), prompt = role brief + task on stdin
+  flag, as in herdr-crew), prompt = role brief + task on stdin; inside this repo or its
+  worktrees also per-invocation trust flags (``codex_trust_args``; opt out AGENTIC_CODEX_TRUST=off)
 - claude: ``claude -p --agent <role> [--permission-mode acceptEdits]`` (write roles only),
   task on stdin
 
@@ -35,6 +36,7 @@ from herdr_crew import (  # noqa: E402
     KINDS,
     CrewError,
     caller_engine,
+    codex_trust_args,
     load_role,
     resolve_kind,
     role_instructions,
@@ -43,15 +45,17 @@ from herdr_crew import (  # noqa: E402
 ENGINE_MARKERS = ("CLAUDECODE", *CODEX_MARKERS)
 
 
-def build_command(kind: str, role: str, readonly: bool, task: str) -> "tuple[list, str]":
-    """``(argv, stdin text)``. The prompt goes on stdin only, never in argv."""
+def build_command(kind: str, role: str, readonly: bool, task: str,
+                  trust: "list | None" = None) -> "tuple[list, str]":
+    """``(argv, stdin text)``. The prompt goes on stdin only, never in argv. ``trust``: extra
+    Codex trust flags from ``codex_trust_args`` (ignored for Claude)."""
     if kind == "claude":
         argv = ["claude", "-p", "--agent", role]
         if not readonly:
             argv += ["--permission-mode", "acceptEdits"]  # print mode would deny every edit otherwise
         return argv, task
     sandbox = "read-only" if readonly else "workspace-write"
-    return ["codex", "exec", "-s", sandbox, "-"], f"{role_instructions(role)}\n\n{task}"
+    return ["codex", "exec", "-s", sandbox, *(trust or []), "-"], f"{role_instructions(role)}\n\n{task}"
 
 
 def child_env(env: dict, role: str) -> dict:
@@ -109,7 +113,8 @@ def main(argv: "list | None" = None, env: "dict | None" = None, cwd: "Path | Non
         kind, _ = resolve_kind(a.kind, env, a.from_engine, say, readonly)
     else:  # default: the caller's engine, no advisor call
         kind = caller_engine(env, a.from_engine)
-    argv_out, prompt = build_command(kind, a.role, readonly, a.task)
+    trust = codex_trust_args(root, env) if kind == "codex" else []
+    argv_out, prompt = build_command(kind, a.role, readonly, a.task, trust)
     if a.dry_run:
         say(f"# dry-run (cwd {root}, AGENTIC_ROLE={a.role})")
         say(f"{shlex.join(argv_out)} <<'PROMPT'")

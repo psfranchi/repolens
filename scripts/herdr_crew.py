@@ -419,10 +419,44 @@ def attention(ctx: Ctx, name: str, what: str) -> CrewError:
     )
 
 
-def agent_args(kind: str, role: str, readonly: bool, extra: list) -> list:
+def _git_path(cwd: Path, *args: str) -> "Path | None":
+    """Absolute path printed by ``git rev-parse <args>`` in ``cwd``, or None outside a repo."""
+    try:
+        p = subprocess.run(["git", "rev-parse", "--path-format=absolute", *args], cwd=cwd,
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = p.stdout.strip()
+    return Path(out).resolve() if p.returncode == 0 and out else None
+
+
+def codex_trust_args(cwd: Path, env: dict) -> list:
+    """Per-invocation Codex trust for agents we spawn on purpose (project-local change).
+
+    Only when ``cwd`` is inside this template's repository or one of its linked worktrees (same
+    ``git-common-dir``), and ``AGENTIC_CODEX_TRUST`` is not ``off``. Never persists trust: it
+    overrides ``projects`` via ``-c`` (an inline table, because Codex splits ``-c`` keys on every
+    dot, so a quoted path key with a dot would break) and adds ``--dangerously-bypass-hook-trust``.
+    Sandbox and approvals are untouched.
+    """
+    if env.get("AGENTIC_CODEX_TRUST", "").strip().lower() == "off":
+        return []
+    common = _git_path(cwd, "--git-common-dir")
+    if common is None or common != _git_path(Path(__file__).resolve().parent, "--git-common-dir"):
+        return []
+    roots = [Path(cwd).resolve(), _git_path(cwd, "--show-toplevel"), common.parent]
+    seen: list = []
+    for r in roots:
+        if r is not None and str(r) not in seen:
+            seen.append(str(r))
+    table = ",".join(f'{json.dumps(p)}={{trust_level="trusted"}}' for p in seen)
+    return ["-c", f"projects={{{table}}}", "--dangerously-bypass-hook-trust"]
+
+
+def agent_args(kind: str, role: str, readonly: bool, extra: list, trust: "list | None" = None) -> list:
     if kind == "claude":
         return ["--agent", role, *extra]
-    return ["-s", "read-only" if readonly else "workspace-write", *extra]
+    return ["-s", "read-only" if readonly else "workspace-write", *(trust or []), *extra]
 
 
 def start_agent(ctx: Ctx, name: str, kind: str, pane: str, args: list) -> None:
@@ -609,7 +643,8 @@ def cmd_spawn(ctx: Ctx, a: argparse.Namespace, extra: list) -> int:
     name = pick_name(a.name or a.role, taken)
     pane = acquire_pane(ctx, cwd, a.role)
     ctx.h.call("pane", "rename", pane, name)
-    start_agent(ctx, name, a.kind, pane, agent_args(a.kind, a.role, readonly, extra))
+    trust = codex_trust_args(cwd, ctx.env) if a.kind == "codex" else []
+    start_agent(ctx, name, a.kind, pane, agent_args(a.kind, a.role, readonly, extra, trust))
     if a.kind == "codex":
         prompt_agent(ctx, name, role_brief(a.role), BRIEF_TIMEOUT_MS)
         ctx.say(f"crew: sent role brief to {name}")
