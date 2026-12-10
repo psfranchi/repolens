@@ -144,6 +144,23 @@ func TestIngestBackgroundTasks(t *testing.T) {
 	}
 }
 
+// A SubagentStop drained before its turn's Stop leaves no open task (S6).
+func TestIngestSubagentStopBeforeStop(t *testing.T) {
+	a := newAgentDB(t)
+	ev := func(kind agent.Kind, s int, mods ...func(*agent.Event)) agent.Record {
+		e := agent.Event{Provider: agent.Claude, SessionID: "s", TurnKey: "p1", Kind: kind, Cwd: "/work/repo", RecvAt: t0.Add(time.Duration(s) * time.Second)}
+		for _, m := range mods {
+			m(&e)
+		}
+		return agent.NewRecord("claude", e)
+	}
+	a.ingest([]agent.Record{ev(agent.KindPrompt, 0), ev(agent.KindSubagentStop, 7, func(e *agent.Event) { e.AgentID = "ag1" })})
+	a.ingest([]agent.Record{ev(agent.KindStop, 8, func(e *agent.Event) { e.Background = []string{"ag1", "ag2"} })})
+	if got := a.str(`SELECT open_tasks FROM turns`); got != "ag2" {
+		t.Errorf("open tasks %q, want only the task still running", got)
+	}
+}
+
 func TestIngestSessionEndClosesOpenTurn(t *testing.T) {
 	a := newAgentDB(t)
 	ev := func(kind agent.Kind, turn string, s int) agent.Record {

@@ -300,7 +300,11 @@ func applyTurn(ctx context.Context, tx *sql.Tx, sessionID int64, e agent.Event, 
 		}
 	case agent.KindStop, agent.KindStopFailure, agent.KindInterrupt:
 		state := map[agent.Kind]string{agent.KindStop: turnCompleted, agent.KindStopFailure: turnFailed, agent.KindInterrupt: turnInterrupted}[e.Kind]
-		err = set(`state = ?, ended_at = max(coalesce(ended_at, 0), ?), open_tasks = ?`, state, at, strings.Join(e.Background, " "))
+		var tasks []string
+		tasks, err = stillRunning(ctx, tx, id, e.Background)
+		if err == nil {
+			err = set(`state = ?, ended_at = max(coalesce(ended_at, 0), ?), open_tasks = ?`, state, at, strings.Join(tasks, " "))
+		}
 		if err == nil && e.Response != "" {
 			err = set(`response_text = ?`, e.Response)
 		}
@@ -311,6 +315,32 @@ func applyTurn(ctx context.Context, tx *sql.Tx, sessionID int64, e agent.Event, 
 		}
 	}
 	return id, err
+}
+
+// stillRunning drops from a Stop's background tasks those whose
+// SubagentStop the turn already recorded (it can arrive first).
+func stillRunning(ctx context.Context, tx *sql.Tx, turnID int64, background []string) ([]string, error) {
+	if len(background) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT agent_id FROM agent_events WHERE turn_id = ? AND kind = ? AND agent_id != ''`,
+		turnID, string(agent.KindSubagentStop))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	done := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		done[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(background), func(t string) bool { return done[t] }), nil
 }
 
 // turnObservationKey is the `agent` observation of a turn in a worktree.

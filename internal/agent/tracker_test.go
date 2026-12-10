@@ -387,3 +387,17 @@ func TestGitCommitCommand(t *testing.T) {
 		}
 	}
 }
+
+// A background task that finishes before its turn's Stop arrives (two
+// drains) must not hold the window open (S6).
+func TestTrackerSubagentStopBeforeStop(t *testing.T) {
+	tr := NewTracker()
+	tr.Add([]Record{
+		ev("claude", Claude, "s", "p1", KindPrompt, 0),
+		ev("claude", Claude, "s", "p1", KindSubagentStop, 7, agentID("ag1")),
+	})
+	tr.Add([]Record{ev("claude", Claude, "s", "p1", KindStop, 8, background("ag1"))})
+	if v, ok := tr.Observe(saveObs("o1", 20, "a.txt"), at(20)); ok {
+		t.Fatalf("finished task held the window open: %+v", v)
+	}
+}

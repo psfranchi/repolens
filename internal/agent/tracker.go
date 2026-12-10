@@ -119,6 +119,7 @@ type window struct {
 	last       time.Time // latest event
 	stopped    bool
 	pending    map[string]bool // background tasks still running
+	finished   map[string]bool // tasks whose SubagentStop arrived
 	gitCommit  bool            // ran `git commit`
 }
 
@@ -237,7 +238,7 @@ func (t *Tracker) add(r Record) {
 	}
 	w := t.windows[ref]
 	if w == nil {
-		w = &window{ref: ref, client: r.Client, start: e.Start(), cwd: s.cwd, pending: map[string]bool{}}
+		w = &window{ref: ref, client: r.Client, start: e.Start(), cwd: s.cwd, pending: map[string]bool{}, finished: map[string]bool{}}
 		t.windows[ref] = w
 		if s.current == "" {
 			s.current = turnKey
@@ -264,7 +265,9 @@ func (t *Tracker) add(r Record) {
 	case KindStop, KindStopFailure, KindInterrupt:
 		w.stopped = true
 		for _, id := range e.Background {
-			w.pending[id] = true
+			if !w.finished[id] { // a SubagentStop can arrive before the Stop
+				w.pending[id] = true
+			}
 		}
 		if len(w.pending) == 0 || e.Kind == KindInterrupt {
 			w.end = maxTime(w.end, at.Add(Slack))
@@ -272,6 +275,7 @@ func (t *Tracker) add(r Record) {
 			w.end = time.Time{}
 		}
 	case KindSubagentStop:
+		w.finished[e.AgentID] = true
 		delete(w.pending, e.AgentID)
 		if w.stopped && len(w.pending) == 0 {
 			w.end = maxTime(w.end, at.Add(Slack))
