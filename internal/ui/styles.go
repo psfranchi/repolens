@@ -50,6 +50,9 @@ func selectRow(s string, w int) string {
 // spread places left and right on one line of width w, right-aligned.
 func spread(left, right string, w int) string {
 	gap := w - ansi.StringWidth(left) - ansi.StringWidth(right)
+	if right == "" {
+		return fit(left, w) // an exact fit needs no separator
+	}
 	if gap < 1 {
 		return fit(left+" "+right, w)
 	}

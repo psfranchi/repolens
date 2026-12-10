@@ -64,7 +64,7 @@ func cursorOn(t *testing.T, m *Model, want string) {
 
 func TestNewActivityKeepsSelectionAndScroll(t *testing.T) {
 	m := newAgents(t, 80, 12)
-	press(m, "j", "enter", "j", "j", "j", "j", "j") // shop:feat/cart, row 5: cart/cart.go
+	press(m, "j", "enter", "j", "j", "j", "j", "j", "j") // shop:feat/cart, row 6 (after the subagent row): cart/cart.go
 	cursorOn(t, m, "cart-cart")
 	line, body := markerLine(t, m), timelineBody(m)
 	m.Update(cartSave("cart-new", fixedNow.Add(-time.Minute)))
@@ -80,7 +80,7 @@ func TestNewActivityKeepsSelectionAndScroll(t *testing.T) {
 
 func TestRunningTurnUpdateKeepsOtherSelection(t *testing.T) {
 	m := newAgents(t, 80, 12)
-	press(m, "j", "enter", "j", "j", "j") // cart-gosum
+	press(m, "j", "enter", "j", "j", "j", "j") // cart-gosum
 	cursorOn(t, m, "cart-gosum")
 	line := markerLine(t, m)
 	m.Update(claudeRunning(t, m, fixedNow.Add(-time.Minute)))
@@ -108,8 +108,8 @@ func TestAgentRowResortFollowsIdentity(t *testing.T) {
 	cursorOn(t, m, "cart#agent-x1")
 	m.Update(claudeRunning(t, m, fixedNow.Add(-2*time.Minute)))
 	cursorOn(t, m, "cart#agent-x1")
-	if list := m.visible(); list[1].ID != "cart#agent-x1" {
-		t.Fatalf("codex turn should now be second, got %s", list[1].ID)
+	if list := m.visible(); list[2].ID != "cart#agent-x1" { // under the claude turn and its subagent
+		t.Fatalf("codex turn should now be third, got %s", list[2].ID)
 	}
 }
 

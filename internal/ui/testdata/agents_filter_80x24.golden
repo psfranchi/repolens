@@ -2,14 +2,14 @@ RepoLens  Thu 14:20:00  scenario: agents                                  ? help
 ● TIMELINE shop / feat/cart                                                     
 HEAD c0ffee1 · ~/src/shop-cart · filter: agent                                  
 ▸     14:14:10  agent   codex · turn 1 · 2 tools · 1 file reported · done       
-      14:13:40  agent   claude · turn 3 · builder · 5 tools · 2 reported · done 
+      14:13:40  agent   claude · turn 3 · 5 tools · +1 subagent · done          
+      14:13:30  agent   claude · turn 3 · reviewer (a7f3c21…) · 2 tools · done  
       14:13:36  commit  c0ffee1 feat: cart total                 (during claude)
       14:13:25  save    go.sum v1                            (during 2 sessions)
       14:13:06  save    util/legacy.go v1                        (during claude)
       14:12:51  save    cart/cart.go v1                        (reported·claude)
       14:12:41  save    cart/discount.go v1                     (reported·codex)
       14:12:31  save    cart/total.go v1                       (reported·claude)
-                                                                                
                                                                                 
                                                                                 
                                                                                 

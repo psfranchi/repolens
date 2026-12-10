@@ -180,13 +180,14 @@ func TestLiveFollowingMovesCursorLikeScript(t *testing.T) {
 	press(m, "enter") // focus alpha main timeline
 	v2 := liveVersion(liveA, "a.go", 2, model.Uncommitted, fixedNow)
 	send(m, saveUpdate(liveWorktree(liveA, "alpha", "main", false), v2, "a#2"))
-	if m.pos(liveA).cursor != "a#2" || len(m.unacked) != 0 {
+	// a#2 saves a.go again right after a#1: one row (see shapeRows).
+	if m.rowOf(m.pos(liveA).cursor) != m.rowOf("a#2") || m.visible()[0].ID != m.pos(liveA).cursor || len(m.unacked) != 0 {
 		t.Fatalf("following: cursor %q unacked %v", m.pos(liveA).cursor, m.unacked)
 	}
 	// A version changing state carries no activity: nothing moves or counts.
 	v2.State = model.Committed
 	send(m, model.Update{Worktree: liveWorktree(liveA, "alpha", "main", false), Events: []model.Event{{Version: &v2}}})
-	if m.pos(liveA).cursor != "a#2" || len(m.unacked) != 0 || len(m.st.Timeline(liveA)) != 2 {
+	if m.rowOf(m.pos(liveA).cursor) != m.rowOf("a#2") || len(m.unacked) != 0 || len(m.st.Timeline(liveA)) != 2 {
 		t.Fatalf("state-only event: cursor %q unacked %v", m.pos(liveA).cursor, m.unacked)
 	}
 }

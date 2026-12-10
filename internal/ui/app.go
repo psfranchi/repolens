@@ -95,7 +95,8 @@ type Model struct {
 	filter        filter
 	expanded      map[string]bool
 	following     bool
-	unacked       map[string]bool // activity IDs not yet seen by the reader
+	unacked       map[string]bool     // activity IDs not yet seen by the reader
+	members       map[string][]string // merged timeline row ID → the activities it shows (see shapeRows)
 
 	live     bool
 	loadDiff func(context.Context, model.DiffRequest) model.Diff

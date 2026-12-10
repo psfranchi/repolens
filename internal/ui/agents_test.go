@@ -32,7 +32,7 @@ func TestAgentsGoldenViews(t *testing.T) {
 		{"agents_main", []string{"enter", "j", "space"}},
 		{"agents_filter", []string{"j", "enter", "4"}},
 		{"agents_interaction", []string{"j", "enter", "j", "enter"}},
-		{"agents_turn_of_change", []string{"j", "enter", "j", "j", "j", "i", "n"}},
+		{"agents_turn_of_change", []string{"j", "enter", "j", "j", "j", "j", "i", "n"}},
 		{"agents_reported_diff", []string{"j", "enter", "j", "enter", "j", "enter"}},
 	}
 	for _, sc := range screens {
@@ -102,10 +102,10 @@ func TestInteractionReportedFileWithoutVersion(t *testing.T) {
 	it.Reported = []model.ReportedFile{{Path: "/elsewhere/x.go", Op: "update"}, {Worktree: scenario.ShopMain, Path: "gone.go", Op: "delete"}}
 	m.st.Interactions[it.ID] = it
 	press(m, "enter", "j", "enter") // the interrupted turn on shop:main
-	press(m, "enter")
-	mustContain(t, m, "/elsewhere/x.go is not in a monitored checkout", "(outside monitored checkouts)")
-	press(m, "j", "enter")
+	press(m, "enter")               // files in this worktree first
 	mustContain(t, m, "no version of gone.go was observed")
+	press(m, "j", "enter")
+	mustContain(t, m, "/elsewhere/x.go is not in a monitored checkout", "(outside monitored checkouts)")
 	if len(m.stack) != 1 {
 		t.Fatalf("stack %d, want the interaction screen only", len(m.stack))
 	}

@@ -49,7 +49,9 @@ func (m *Model) toggleFilter(f filter) {
 	m.filter = f
 }
 
-// visible returns the selected worktree's filtered timeline, newest first.
+// visible returns the selected worktree's filtered timeline rows, newest
+// first (see shapeRows). A cursor or scroll anchor on an activity that now
+// shares a row moves to that row.
 func (m *Model) visible() []model.Activity {
 	var out []model.Activity
 	for _, a := range m.st.Timeline(m.overview) {
@@ -57,7 +59,11 @@ func (m *Model) visible() []model.Activity {
 			out = append(out, a)
 		}
 	}
-	return out
+	rows := m.shapeRows(out)
+	if p := m.timelines[m.overview]; p != nil && len(m.members) > 0 {
+		p.cursor, p.top = m.rowOf(p.cursor), m.rowOf(p.top)
+	}
+	return rows
 }
 
 func activityIndex(list []model.Activity, id string) int {
@@ -149,7 +155,9 @@ func (m *Model) open(a model.Activity) {
 		m.openInteraction(a)
 		return
 	}
-	delete(m.unacked, a.ID)
+	for _, id := range m.rowMembers(a.ID) {
+		delete(m.unacked, id)
+	}
 	if a.Type == model.ActivityCommit {
 		if w, ok := m.st.Worktree(a.Worktree); ok && m.onSeen != nil && indexOf(w.UnseenCommits, a.CommitSHA) >= 0 {
 			m.onSeen(a.Worktree, a.CommitSHA)
@@ -161,7 +169,11 @@ func (m *Model) open(a model.Activity) {
 	if len(a.VersionIDs) == 0 {
 		return
 	}
-	files, idx := m.reviewQueue(a.Worktree, a.VersionIDs[0])
+	opened := a.VersionIDs[0]
+	if len(m.rowMembers(a.ID)) > 1 {
+		opened = a.VersionIDs[len(a.VersionIDs)-1] // a run of saves of one file: its newest
+	}
+	files, idx := m.reviewQueue(a.Worktree, opened)
 	m.stack = append(m.stack, screen{kind: screenDiff, worktree: a.Worktree, files: files, idx: idx, context: defaultContext})
 }
 
@@ -214,8 +226,10 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 		return []string{line}
 	}
 	tag := "    "
-	if m.unacked[a.ID] {
-		tag = styleNew.Render("NEW ")
+	for _, id := range m.rowMembers(a.ID) {
+		if m.unacked[id] {
+			tag = styleNew.Render("NEW ")
+		}
 	}
 	kind := string(a.Type)
 	if n := len(a.Saves); n > 1 {
@@ -243,6 +257,9 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 	}
 	textRoom := childRoom(w)
 	if its := m.st.ActivityInteractions(a); a.Type == model.ActivityAgent && len(its) > 0 {
+		if _, sub, ok := subagentOf(a.ID); ok {
+			return append(lines, childLines(m.toolChildren(runTools(its[0], sub), textRoom), w)...)
+		}
 		return append(lines, childLines(m.agentChildren(a, its[0], textRoom), w)...)
 	}
 	var kids []child
@@ -309,6 +326,10 @@ func (m *Model) activityWhat(a model.Activity, room int) string {
 		kind = "[" + a.HeadKind + "] "
 	}
 	if its := m.st.ActivityInteractions(a); a.Type == model.ActivityAgent && len(its) > 0 {
+		if _, sub, ok := subagentOf(a.ID); ok {
+			r, _ := its[0].Run(sub)
+			return subagentSummary(its[0], r, room)
+		}
 		return turnSummary(its[0], room)
 	}
 	switch a.Type {
@@ -316,6 +337,12 @@ func (m *Model) activityWhat(a model.Activity, room int) string {
 		return kind + a.CommitSHA + " " + commitSummary(a)
 	case model.ActivityAgent, model.ActivityHead:
 		return kind + a.Summary
+	}
+	if len(a.Files) == 1 && len(m.rowMembers(a.ID)) > 1 {
+		// A run of saves of one file: "attrib.go v8–v10".
+		first, last := m.st.Versions[a.VersionIDs[0]], m.st.Versions[a.VersionIDs[len(a.VersionIDs)-1]]
+		span := first.Label() + "–" + last.Label()
+		return shortenPath(a.Files[0], max(room-ansi.StringWidth(span)-1, 8)) + " " + span
 	}
 	what := strings.Join(a.Files, ", ")
 	if len(a.Files) == 1 {

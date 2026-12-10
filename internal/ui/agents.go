@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,46 +80,52 @@ func turnTitle(it model.Interaction) string {
 	return t
 }
 
-// agentLabel names who ran the turn: the main agent's type, else its
-// subagents' ("→ reviewer").
+// agentLabel names who ran the turn: the main agent's type, else (turns
+// recorded without subagent runs) its subagents' ("→ reviewer").
 func agentLabel(it model.Interaction) string {
 	if it.Agent != "" {
 		return it.Agent
 	}
-	if len(it.Subagents) > 0 {
+	if len(it.Subagents) > 0 && len(it.Runs) == 0 {
 		return "→ " + strings.Join(it.Subagents, ", ")
 	}
 	return ""
 }
 
 // turnSummary describes a turn in one line of at most room cells:
-// "claude · turn 3 · builder · 5 tools · 2 files reported · done". Less
-// important words go first when it does not fit; the state stays.
+// "claude · turn 3 · builder · 5 tools · +2 subagents · 2 files reported ·
+// done" (tools of the main agent; subagents have rows of their own). The
+// label goes first when it does not fit, then the counts; the state always
+// stays.
 func turnSummary(it model.Interaction, room int) string {
-	tools := fmt.Sprintf("%d %s", len(it.Tools), plural(len(it.Tools), "tool"))
-	build := func(label, reported string) string {
-		parts := []string{turnTitle(it)}
-		if label != "" {
-			parts = append(parts, label)
-		}
-		parts = append(parts, tools)
-		if reported != "" {
-			parts = append(parts, reported)
-		}
-		return strings.Join(append(parts, string(it.State)), " · ")
+	n := len(runTools(it, ""))
+	tools := fmt.Sprintf("%d %s", n, plural(n, "tool"))
+	subs := ""
+	if k := len(shownRuns(it)); k > 0 {
+		subs = fmt.Sprintf("+%d %s", k, plural(k, "subagent"))
 	}
-	label := agentLabel(it)
-	n := len(it.Reported)
 	long, short := "", ""
-	if n > 0 {
-		long, short = fmt.Sprintf("%d %s reported", n, plural(n, "file")), fmt.Sprintf("%d reported", n)
+	if k := len(it.Reported); k > 0 {
+		long, short = fmt.Sprintf("%d %s reported", k, plural(k, "file")), fmt.Sprintf("%d reported", k)
 	}
-	for _, s := range []string{build(label, long), build(label, short), build("", short)} {
-		if ansi.StringWidth(s) <= room {
-			return s
+	parts := func(ps ...string) []string {
+		var out []string
+		for _, p := range ps {
+			if p != "" {
+				out = append(out, p)
+			}
 		}
+		return out
 	}
-	return build("", short)
+	title, label := turnTitle(it), agentLabel(it)
+	return fitParts([][]string{
+		parts(title, label, tools, subs, long),
+		parts(title, label, tools, subs, short),
+		parts(title, tools, subs, short),
+		parts(title, tools, subs),
+		parts(title, tools),
+		parts(title),
+	}, string(it.State), room)
 }
 
 // agentChildren expands an agent turn row: the stored prompt, the files the
@@ -133,10 +140,17 @@ func (m *Model) agentChildren(a model.Activity, it model.Interaction, room int) 
 			kids = append(kids, child{"reported", shortenPath(f.Path, room-ansi.StringWidth(f.Op)-1) + " " + styleDim.Render(f.Op)})
 		}
 	}
+	return append(kids, m.toolChildren(runTools(it, ""), room)...)
+}
+
+// toolChildren lists the first tool calls of an expanded turn or subagent
+// row, each within room cells.
+func (m *Model) toolChildren(tools []model.ToolCall, room int) []child {
 	const maxTools = 5
-	for i, tc := range it.Tools {
+	var kids []child
+	for i, tc := range tools {
 		if i == maxTools {
-			kids = append(kids, child{"tool", styleDim.Render(fmt.Sprintf("… %d more (enter: details)", len(it.Tools)-maxTools))})
+			kids = append(kids, child{"tool", styleDim.Render(fmt.Sprintf("… %d more (enter: details)", len(tools)-maxTools))})
 			break
 		}
 		kids = append(kids, child{"tool", ansi.Truncate(toolText(tc), room, "…")})
@@ -146,10 +160,7 @@ func (m *Model) agentChildren(a model.Activity, it model.Interaction, room int) 
 
 // toolText is "Bash rm old.go · exit 0" or "Write cart/total.go".
 func toolText(tc model.ToolCall) string {
-	t := tc.Tool
-	if tc.Agent != "" {
-		t += " [" + tc.Agent + "]"
-	}
+	t := tc.Tool // the agent that ran it heads its group in the interaction screen
 	switch {
 	case tc.Summary != "":
 		t += " " + tc.Summary
@@ -180,42 +191,67 @@ func (m *Model) openInteraction(a model.Activity) {
 		return
 	}
 	delete(m.unacked, a.ID)
-	m.stack = append(m.stack, screen{kind: screenInteraction, worktree: a.Worktree, files: ids})
+	s := screen{kind: screenInteraction, worktree: a.Worktree, files: ids}
+	if _, sub, ok := subagentOf(a.ID); ok {
+		// A subagent row opens its turn scrolled to the subagent's tools.
+		lines, _, groups := m.interactionLayout(s, m.width)
+		s.scroll = clampScroll(groups[sub], len(lines), m.bodyHeight())
+	}
+	m.stack = append(m.stack, s)
 }
 
-// interactionKey: j/k pick a reported file (scrolling past the ends), enter
-// opens its diff, n/p switch between the change's turns.
+// interactionKey: j/k pick a reported file while it is in view, else
+// scroll (the tools below are as long as they need), enter opens its diff,
+// n/p switch between the change's turns.
 func (m *Model) interactionKey(s *screen, msg tea.KeyPressMsg) {
 	k := m.keys
 	it := m.st.Interactions[s.files[s.idx]]
-	n := len(it.Reported)
+	order := reportedOrder(it, s.worktree)
+	n := len(order)
+	h := m.bodyHeight()
+	_, selLine, _ := m.interactionLayout(*s, m.width)
+	inView := selLine >= s.scroll && selLine < s.scroll+h-1
+	moved := false
 	switch {
 	case key.Matches(msg, k.NextFile) && s.idx < len(s.files)-1:
 		s.idx, s.sel, s.scroll, s.note = s.idx+1, 0, 0, ""
 	case key.Matches(msg, k.PrevFile) && s.idx > 0:
 		s.idx, s.sel, s.scroll, s.note = s.idx-1, 0, 0, ""
 	case key.Matches(msg, k.Down):
-		if s.sel < n-1 {
-			s.sel++
+		if s.sel < n-1 && inView {
+			s.sel, moved = s.sel+1, true
 		} else {
 			s.scroll++
 		}
 	case key.Matches(msg, k.Up):
-		if s.sel > 0 {
-			s.sel--
+		if s.sel > 0 && inView {
+			s.sel, moved = s.sel-1, true
 		} else {
 			s.scroll--
 		}
 	case key.Matches(msg, k.Open) && n > 0:
-		m.openReported(s, it, it.Reported[s.sel])
+		m.openReported(s, it, it.Reported[order[s.sel]])
 		return
 	}
-	lines, sel := m.interactionLayout(*s, m.width)
-	h := m.bodyHeight()
-	if sel >= 0 {
+	lines, sel, _ := m.interactionLayout(*s, m.width)
+	if moved && sel >= 0 {
 		s.scroll = min(max(s.scroll, sel-h+2), sel) // keep the selected file in view, above the "more" line
 	}
 	s.scroll = clampScroll(s.scroll, len(lines), h)
+}
+
+// reportedOrder lists the turn's reported files (indices) as the screen
+// shows them: those in the viewed worktree first.
+func reportedOrder(it model.Interaction, worktree string) []int {
+	var here, other []int
+	for i, f := range it.Reported {
+		if f.Worktree == worktree {
+			here = append(here, i)
+		} else {
+			other = append(other, i)
+		}
+	}
+	return append(here, other...)
 }
 
 // openReported shows the diff of the version a reported file had when the
@@ -254,11 +290,13 @@ func (m *Model) openReported(s *screen, it model.Interaction, f model.ReportedFi
 const turnSlack = 2 * time.Second
 
 // interactionLayout renders the interaction screen and returns the line of
-// the selected reported file (-1: none).
-func (m *Model) interactionLayout(s screen, w int) ([]string, int) {
+// the selected reported file (-1: none) and the line heading each
+// subagent's tools (by subagent ID).
+func (m *Model) interactionLayout(s screen, w int) ([]string, int, map[string]int) {
+	groups := map[string]int{}
 	it, ok := m.st.Interactions[s.files[s.idx]]
 	if !ok {
-		return []string{styleTitle.Render("AGENT TURN"), "not loaded"}, -1
+		return []string{styleTitle.Render("AGENT TURN"), "not loaded"}, -1, groups
 	}
 	where := ""
 	if wt, ok := m.st.Worktree(s.worktree); ok {
@@ -293,15 +331,8 @@ func (m *Model) interactionLayout(s screen, w int) ([]string, int) {
 		lines = append(lines, labelled("prompt   ", it.Prompt, text, 3)...)
 		lines = append(lines, labelled("response ", it.Response, text, 3)...)
 	}
-
-	lines = append(lines, "", styleTitle.Render(fmt.Sprintf("TOOLS (%d)", len(it.Tools))))
-	const maxTools = 12
-	for i, tc := range it.Tools {
-		if i == maxTools {
-			lines = append(lines, styleDim.Render(fmt.Sprintf("  … %d more", len(it.Tools)-maxTools)))
-			break
-		}
-		lines = append(lines, "  "+tc.At.Format("15:04:05")+"  "+ansi.Truncate(toolText(tc), max(w-12, 8), "…"))
+	for _, c := range m.resumedAfter(it) {
+		lines = append(lines, styleDim.Render("subagent result received "+c.End.Format("15:04:05")))
 	}
 
 	heading := fmt.Sprintf("REPORTED FILES (%d)", len(it.Reported))
@@ -311,7 +342,8 @@ func (m *Model) interactionLayout(s screen, w int) ([]string, int) {
 	lines = append(lines, "", styleTitle.Render(heading))
 	sel := -1
 	reported := map[string]bool{}
-	for i, f := range it.Reported {
+	for i, ri := range reportedOrder(it, s.worktree) {
+		f := it.Reported[ri]
 		marker := "  "
 		if i == s.sel {
 			marker, sel = "▸ ", len(lines)
@@ -335,8 +367,78 @@ func (m *Model) interactionLayout(s screen, w int) ([]string, int) {
 	}
 
 	lines = append(lines, "", styleTitle.Render("ALSO CHANGED DURING THIS TURN"))
+	changes, commits := m.turnChanges(it, reported)
+	if len(changes[s.worktree]) == 0 {
+		lines = append(lines, styleDim.Render("  nothing else observed here"))
+	}
+	lines = append(lines, m.changeLines(changes[s.worktree], "  ", w)...)
+	var others []string
+	for wt := range changes {
+		if wt != s.worktree {
+			others = append(others, wt)
+		}
+	}
+	slices.Sort(others)
+	if len(others) > 0 {
+		lines = append(lines, styleDim.Render("  in other worktrees"))
+		for _, wt := range others {
+			lines = append(lines, "    "+strings.Trim(m.worktreeName(wt), "()"))
+			lines = append(lines, m.changeLines(changes[wt], "      ", w)...)
+		}
+	}
+	if len(commits) > 0 {
+		lines = append(lines, "", styleTitle.Render("COMMITS"))
+		for _, c := range commits {
+			lines = append(lines, "  "+c.CommitSHA+" "+commitSummary(c))
+		}
+	}
+
+	lines = append(lines, "", styleTitle.Render(fmt.Sprintf("TOOLS (%d)", len(it.Tools))))
+	toolLine := func(tc model.ToolCall, indent string) string {
+		return indent + tc.At.Format("15:04:05") + "  " + ansi.Truncate(toolText(tc), max(w-10-len(indent), 8), "…")
+	}
+	if len(it.Runs) == 0 {
+		for _, tc := range it.Tools {
+			lines = append(lines, toolLine(tc, "  "))
+		}
+	} else {
+		main := runTools(it, "")
+		head := "main"
+		if it.Agent != "" {
+			head = it.Agent
+		}
+		lines = append(lines, fmt.Sprintf("  %s · %d %s", head, len(main), plural(len(main), "tool")))
+		for _, tc := range main {
+			lines = append(lines, toolLine(tc, "    "))
+		}
+		for _, r := range it.Runs {
+			tools := runTools(it, r.ID)
+			st := runState(it, r)
+			groups[r.ID] = len(lines)
+			lines = append(lines, fmt.Sprintf("  %s · %d %s · %s", runName(r), len(tools), plural(len(tools), "tool"),
+				turnStateStyles[st].Render(string(st))))
+			for _, tc := range tools {
+				lines = append(lines, toolLine(tc, "    "))
+			}
+		}
+	}
+	if s.note != "" {
+		lines = append(lines, "", styleWarn.Render(s.note))
+	}
+	return lines, sel, groups
+}
+
+// changeEntry is one file changed during a turn: its path and source tag.
+type changeEntry struct {
+	path, tag string
+	style     lipgloss.Style
+}
+
+// turnChanges groups the saves and stages during a turn (files it did not
+// report) by worktree, and lists its commits.
+func (m *Model) turnChanges(it model.Interaction, reported map[string]bool) (map[string][]changeEntry, []model.Activity) {
+	changes := map[string][]changeEntry{}
 	var commits []model.Activity
-	also := 0
 	seen := map[string]bool{}
 	for _, a := range m.st.TurnActivities(it.ID) {
 		switch a.Type {
@@ -354,27 +456,45 @@ func (m *Model) interactionLayout(s screen, w int) ([]string, int) {
 				continue
 			}
 			seen[k] = true
-			also++
-			lines = append(lines, spread("  "+shortenPath(f, max(w-24, 8)), style.Render("("+tag+")"), w))
+			changes[a.Worktree] = append(changes[a.Worktree], changeEntry{f, tag, style})
 		}
 	}
-	if also == 0 {
-		lines = append(lines, styleDim.Render("  nothing else observed"))
+	return changes, commits
+}
+
+func (m *Model) changeLines(es []changeEntry, indent string, w int) []string {
+	var out []string
+	for _, e := range es {
+		out = append(out, spread(indent+shortenPath(e.path, max(w-22-len(indent), 8)), e.style.Render("("+e.tag+")"), w))
 	}
-	if len(commits) > 0 {
-		lines = append(lines, "", styleTitle.Render("COMMITS"))
-		for _, c := range commits {
-			lines = append(lines, "  "+c.CommitSHA+" "+commitSummary(c))
+	return out
+}
+
+// resumedAfter lists the tool-less continuation turns that follow it in its
+// session (a background subagent's result coming back), up to the next
+// turn the user prompted.
+func (m *Model) resumedAfter(it model.Interaction) []model.Interaction {
+	var next []model.Interaction
+	for _, o := range m.st.Interactions {
+		if o.Provider == it.Provider && o.SessionID == it.SessionID && o.Seq > it.Seq {
+			next = append(next, o)
 		}
 	}
-	if s.note != "" {
-		lines = append(lines, "", styleWarn.Render(s.note))
+	slices.SortFunc(next, func(a, b model.Interaction) int { return a.Seq - b.Seq })
+	var out []model.Interaction
+	for _, o := range next {
+		if !o.Continuation {
+			break
+		}
+		if len(o.Tools) == 0 {
+			out = append(out, o)
+		}
 	}
-	return lines, sel
+	return out
 }
 
 func (m *Model) renderInteraction(s screen, w, h int) []string {
-	lines, _ := m.interactionLayout(s, w)
+	lines, _, _ := m.interactionLayout(s, w)
 	out := window(nil, lines, s.scroll, h)
 	if below := len(lines) - s.scroll - h; below > 0 && h > 1 {
 		out[h-1] = styleDim.Render(fmt.Sprintf("  ↓ %d more %s (j)", below+1, plural(below+1, "line")))

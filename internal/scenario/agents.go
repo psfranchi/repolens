@@ -17,6 +17,7 @@ const (
 	CartPath      = "cart/cart.go"
 	LegacyPath    = "util/legacy.go"
 	AgentCommit   = "c0ffee1"
+	ReviewerAgent = "a7f3c21e9b0d"
 )
 
 // Interaction IDs of the agents scenario.
@@ -24,12 +25,14 @@ var (
 	ClaudeTurn      = model.InteractionID(model.SourceClaude, ClaudeSession, "p-3")
 	CodexTurn       = model.InteractionID(model.SourceCodex, CodexSession, "1")
 	InterruptedTurn = model.InteractionID(model.SourceClaude, ClaudeOther, "p-1")
+	ResumedTurn     = model.InteractionID(model.SourceClaude, ClaudeSession, "p-4")
 )
 
 // Agents is live agent monitoring as the UI shows it: two worktrees of one
 // project; in feat/cart a Claude builder turn reports a Write and an Edit,
 // deletes a file with a shell rm and commits, while a Codex turn patches
-// another file and both overlap a go.sum change; in main an interrupted
+// another file and both overlap a go.sum change (a reviewer subagent
+// checks the work; its result returns as a tool-less continuation); in main an interrupted
 // Claude turn, a manual edit outside any turn and a commit from before
 // monitoring started.
 func Agents(now time.Time) Scenario {
@@ -58,10 +61,19 @@ func Agents(now time.Time) Scenario {
 			{At: at("14:12:50"), Tool: "Edit", Status: "completed",
 				Paths: []model.ReportedFile{{Worktree: ShopCart, Path: CartPath, Op: "update"}}},
 			{At: at("14:13:05"), Tool: "Bash", Summary: "rm util/legacy.go", Status: "completed", ExitCode: exit(0)},
+			{At: at("14:13:10"), Tool: "Read", Status: "completed", Agent: "reviewer", AgentID: ReviewerAgent},
+			{At: at("14:13:20"), Tool: "Bash", Summary: "Run the cart tests", Status: "completed", ExitCode: exit(0),
+				Agent: "reviewer", AgentID: ReviewerAgent},
 			{At: at("14:13:35"), Tool: "Bash", Summary: `git commit -am "feat: cart total"`, Status: "completed", ExitCode: exit(0)},
 		},
-		Reported: []model.ReportedFile{{Worktree: ShopCart, Path: TotalPath, Op: "add"}, {Worktree: ShopCart, Path: CartPath, Op: "update"}},
+		Reported:  []model.ReportedFile{{Worktree: ShopCart, Path: TotalPath, Op: "add"}, {Worktree: ShopCart, Path: CartPath, Op: "update"}},
+		Subagents: []string{"reviewer"},
+		Runs:      []model.SubagentRun{{ID: ReviewerAgent, Type: "reviewer", Start: at("14:13:08"), End: at("14:13:30"), Stopped: true}},
 	}
+	// The reviewer ran in the background: its result came back as a
+	// continuation turn without tools (hidden from the timeline).
+	resumed := model.Interaction{ID: ResumedTurn, Provider: model.SourceClaude, SessionID: ClaudeSession, Seq: 4,
+		Continuation: true, State: model.TurnDone, Start: at("14:13:41"), End: at("14:13:42")}
 	codex := model.Interaction{ID: CodexTurn, Provider: model.SourceCodex, SessionID: CodexSession, Seq: 1,
 		State: model.TurnDone, Start: at("14:12:20"), End: at("14:14:10"),
 		Tools: []model.ToolCall{
@@ -75,7 +87,7 @@ func Agents(now time.Time) Scenario {
 		State: model.TurnInterrupted, Start: at("14:15:30"), End: at("14:16:30"),
 		Tools: []model.ToolCall{{At: at("14:16:00"), Tool: "Bash", Summary: "./scripts/gen-docs.sh", Status: "interrupted"}},
 	}
-	for _, it := range []model.Interaction{claude, codex, interrupted} {
+	for _, it := range []model.Interaction{claude, resumed, codex, interrupted} {
 		s.Interactions[it.ID] = it
 	}
 
@@ -125,6 +137,7 @@ func Agents(now time.Time) Scenario {
 			Start: at("14:13:36"), End: at("14:13:36"), Files: []string{TotalPath, CartPath, LegacyPath}, CommitSHA: AgentCommit,
 			Summary: "feat: cart total", Attribution: model.AttributionDuringTurn, Turns: []string{ClaudeTurn}},
 		agentRow("cart#agent-3", ShopCart, claude),
+		agentRow("cart#agent-4", ShopCart, resumed),
 		agentRow("cart#agent-x1", ShopCart, codex),
 		activity("main-notes", notes, model.SourceClaude, model.AttributionDuringTurn, InterruptedTurn),
 		agentRow("main#agent-1", ShopMain, interrupted),

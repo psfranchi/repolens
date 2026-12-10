@@ -19,8 +19,9 @@ go build -o bin/repolens ./cmd/repolens
 Flags: `--scenario journey|agents`, `--clock 2026-12-10T14:20` (fixed "now"), `--speed N`
 (playback speed of scripted events; `0` = manual).
 
-Keys: `↑↓`/`jk` move, `tab` switch pane, `enter` open, `esc` back, `space` expand, `1`–`4`
-timeline filters, `f` follow/pause/catch up, `n`/`p` next/previous file, `+`/`-` context,
+Keys: `↑↓`/`jk` move, `g`/`home` newest row, `tab` switch pane, `enter` open, `esc` back,
+`space` expand, `1`–`4` timeline filters, `i` agent turn of a change, `f` follow/pause/catch up
+(moving the cursor pauses following; `f` resumes), `n`/`p` next/previous file, `+`/`-` context,
 `r` mark reviewed, `t` commit → timeline, `.` next scripted event, `?` help, `q` quit.
 
 ## Security
