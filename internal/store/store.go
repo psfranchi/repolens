@@ -113,7 +113,10 @@ func OpenReadOnly(path string) (*Store, error) {
 	if _, err := os.Stat(abs); err != nil {
 		return nil, err
 	}
-	r, err := sql.Open("sqlite", dsn(abs, "_pragma=query_only(ON)"))
+	// mode=ro and reader pragmas only: opening never changes the database
+	// (no journal_mode switch, no lock taken to make one).
+	r, err := sql.Open("sqlite", "file:"+(&url.URL{Path: abs}).EscapedPath()+
+		"?mode=ro&_pragma="+url.QueryEscape("busy_timeout(5000)")+"&_pragma="+url.QueryEscape("query_only(ON)"))
 	if err != nil {
 		return nil, err
 	}

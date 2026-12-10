@@ -186,3 +186,59 @@ func TestOpenReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// OpenReadOnly never changes the database: a rollback-journal database
+// keeps its journal mode (S10), and a closed WAL one still opens.
+func TestOpenReadOnlyKeepsJournalMode(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "repolens.db")
+	s, err := Open(path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordIngestProblem(ctx, "spool", 3, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	mode := func(set string) string {
+		t.Helper()
+		db, err := sql.Open("sqlite", "file:"+path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var m string
+		q := "PRAGMA journal_mode"
+		if set != "" {
+			q += " = " + set
+		}
+		if err := db.QueryRow(q).Scan(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	ro, err := OpenReadOnly(path) // WAL, no monitor running
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := ro.AdapterHealth(ctx); err != nil || len(h) != 1 {
+		t.Fatalf("health %+v, %v", h, err)
+	}
+	ro.Close()
+	if m := mode("DELETE"); m != "delete" {
+		t.Fatalf("journal mode %q", m)
+	}
+	ro, err = OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := ro.AdapterHealth(ctx); err != nil || len(h) != 1 {
+		t.Fatalf("health %+v, %v", h, err)
+	}
+	ro.Close()
+	if m := mode(""); m != "delete" {
+		t.Fatalf("status changed the journal mode to %q", m)
+	}
+}
