@@ -434,7 +434,9 @@ func (c cli) applyPurge(ctx context.Context, s *store.Store, scope store.PurgeSc
 		what string
 	}{
 		{sum.Repos, "repositories"}, {sum.Worktrees, "worktrees"}, {sum.Observations, "activities"},
-		{sum.Versions, "file versions"}, {sum.Commits, "commits"}, {sum.Evicted, "evicted snapshots"},
+		{sum.Versions, "file versions"}, {sum.Commits, "commits"},
+		{sum.Sessions, "agent sessions"}, {sum.Turns, "agent turns"}, {sum.AgentEvents, "agent events"},
+		{sum.Evicted, "evicted snapshots"},
 		{sum.Backups, "migration backups"},
 	} {
 		if p.n > 0 {

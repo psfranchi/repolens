@@ -150,6 +150,18 @@ var kindTypes = map[string]model.ActivityType{
 	gitsrc.KindGap: model.ActivityGap, "agent": model.ActivityAgent,
 }
 
+// sourceOf maps a stored source to the model's: an agent when one was
+// attributed, else unknown (git and fs observations do not know who).
+func sourceOf(source string) model.Source {
+	switch source {
+	case "claude":
+		return model.SourceClaude
+	case "codex":
+		return model.SourceCodex
+	}
+	return model.SourceUnknown
+}
+
 func (s *Store) loadWorktree(ctx context.Context, w loadWT, cutoff int64, max int) (model.Update, []Review, error) {
 	hdr := model.Worktree{ID: w.key, Project: w.project, Path: w.path, Linked: w.path != w.toplevel,
 		Branch: w.branch, Head: short(w.head), Detached: w.detached, Unborn: w.unborn}
@@ -165,7 +177,7 @@ func (s *Store) loadWorktree(ctx context.Context, w loadWT, cutoff int64, max in
 		commitOID string
 	}
 	rows, err := s.r.QueryContext(ctx, `
-		SELECT id, key, kind, start, "end", summary, coalesce(head_kind, ''), coalesce(commit_oid, '')
+		SELECT id, key, kind, source, start, "end", summary, coalesce(head_kind, ''), coalesce(commit_oid, '')
 		FROM observations WHERE worktree_id = ? AND "end" >= ? ORDER BY "end" DESC, id DESC LIMIT ?`, w.id, cutoff, max)
 	if err != nil {
 		return model.Update{}, nil, err
@@ -173,13 +185,13 @@ func (s *Store) loadWorktree(ctx context.Context, w loadWT, cutoff int64, max in
 	var list []obs
 	for rows.Next() {
 		var o obs
-		var kind string
+		var kind, source string
 		var start, end int64
-		if err := rows.Scan(&o.id, &o.a.ID, &kind, &start, &end, &o.a.Summary, &o.a.HeadKind, &o.commitOID); err != nil {
+		if err := rows.Scan(&o.id, &o.a.ID, &kind, &source, &start, &end, &o.a.Summary, &o.a.HeadKind, &o.commitOID); err != nil {
 			rows.Close()
 			return model.Update{}, nil, err
 		}
-		o.a.Worktree, o.a.Type, o.a.Source = w.key, kindTypes[kind], model.SourceUnknown
+		o.a.Worktree, o.a.Type, o.a.Source = w.key, kindTypes[kind], sourceOf(source)
 		o.a.Start, o.a.End = time.Unix(0, start), time.Unix(0, end)
 		if o.a.Type == model.ActivitySave || o.a.Type == model.ActivityStage {
 			o.a.Saves = []time.Time{o.a.End}

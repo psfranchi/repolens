@@ -1,14 +1,82 @@
+-- index agent_event_paths_worktree_path
+CREATE INDEX agent_event_paths_worktree_path ON agent_event_paths(worktree_id, path);
+
+-- index agent_events_session_recv
+CREATE INDEX agent_events_session_recv ON agent_events(session_id, recv_at);
+
+-- index agent_events_turn
+CREATE INDEX agent_events_turn ON agent_events(turn_id);
+
+-- index agent_events_worktree_recv
+CREATE INDEX agent_events_worktree_recv ON agent_events(worktree_id, recv_at);
+
 -- index file_versions_index_hash
 CREATE INDEX file_versions_index_hash ON file_versions(index_hash);
 
 -- index file_versions_work_hash
 CREATE INDEX file_versions_work_hash ON file_versions(work_hash);
 
+-- index observation_turns_turn
+CREATE INDEX observation_turns_turn ON observation_turns(turn_id);
+
+-- index observations_session
+CREATE INDEX observations_session ON observations(session_id);
+
+-- index observations_turn
+CREATE INDEX observations_turn ON observations(turn_id);
+
 -- index observations_worktree_end
 CREATE INDEX observations_worktree_end ON observations(worktree_id, "end");
 
+-- index turns_session_key
+CREATE INDEX turns_session_key ON turns(session_id, provider_turn_key);
+
 -- index worktree_commits_worktree_seen
 CREATE INDEX worktree_commits_worktree_seen ON worktree_commits(worktree_id, seen);
+
+-- table adapter_health
+CREATE TABLE adapter_health (
+	client        TEXT    PRIMARY KEY,
+	last_event_at INTEGER,
+	events        INTEGER NOT NULL DEFAULT 0,
+	unknown       INTEGER NOT NULL DEFAULT 0,
+	duplicates    INTEGER NOT NULL DEFAULT 0,
+	drops         INTEGER NOT NULL DEFAULT 0,
+	errors        INTEGER NOT NULL DEFAULT 0,
+	last_error    TEXT    NOT NULL DEFAULT ''
+) STRICT;
+
+-- table agent_event_paths
+CREATE TABLE agent_event_paths (
+	event_id    INTEGER NOT NULL REFERENCES agent_events(id) ON DELETE CASCADE,
+	path        TEXT    NOT NULL,
+	worktree_id INTEGER REFERENCES worktrees(id) ON DELETE SET NULL,
+	op          TEXT    NOT NULL CHECK (op IN ('add', 'update', 'delete', 'rename')),
+	orig_path   TEXT    NOT NULL DEFAULT '',
+	excluded    INTEGER NOT NULL DEFAULT 0 CHECK (excluded IN (0, 1)),
+	PRIMARY KEY (event_id, path)
+) STRICT;
+
+-- table agent_events
+CREATE TABLE agent_events (
+	id          INTEGER PRIMARY KEY,
+	dedupe_key  TEXT    NOT NULL UNIQUE,
+	session_id  INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	turn_id     INTEGER REFERENCES turns(id) ON DELETE SET NULL,
+	worktree_id INTEGER REFERENCES worktrees(id) ON DELETE SET NULL, -- from cwd
+	client      TEXT    NOT NULL, -- claude, codex, codex-exec
+	kind        TEXT    NOT NULL,
+	name        TEXT    NOT NULL DEFAULT '',
+	tool        TEXT    NOT NULL DEFAULT '',
+	tool_use_id TEXT    NOT NULL DEFAULT '',
+	agent_id    TEXT    NOT NULL DEFAULT '',
+	agent_type  TEXT    NOT NULL DEFAULT '',
+	status      TEXT    NOT NULL DEFAULT '',
+	summary     TEXT    NOT NULL DEFAULT '',
+	recv_at     INTEGER NOT NULL,
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	exit_code   INTEGER
+) STRICT;
 
 -- table blobs
 CREATE TABLE blobs (
@@ -90,6 +158,13 @@ CREATE TABLE meta (
 	v ANY
 ) STRICT;
 
+-- table observation_turns
+CREATE TABLE observation_turns (
+	observation_id INTEGER NOT NULL REFERENCES observations(id) ON DELETE CASCADE,
+	turn_id        INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+	PRIMARY KEY (observation_id, turn_id)
+) STRICT;
+
 -- table observation_versions
 CREATE TABLE observation_versions (
 	observation_id INTEGER NOT NULL REFERENCES observations(id) ON DELETE CASCADE,
@@ -134,7 +209,7 @@ CREATE TABLE repos (
 	registered INTEGER NOT NULL DEFAULT 0 CHECK (registered IN (0, 1)),
 	added_at   INTEGER NOT NULL,
 	removed_at INTEGER
-) STRICT;
+, agent_text INTEGER NOT NULL DEFAULT 0 CHECK (agent_text IN (0, 1))) STRICT;
 
 -- table review_pointers
 CREATE TABLE review_pointers (
@@ -164,7 +239,7 @@ CREATE TABLE sessions (
 	worktree_id         INTEGER REFERENCES worktrees(id) ON DELETE SET NULL,
 	started_at          INTEGER NOT NULL,
 	ended_at            INTEGER,
-	state               TEXT    NOT NULL,
+	state               TEXT    NOT NULL, cwd TEXT NOT NULL DEFAULT '', agent_label TEXT NOT NULL DEFAULT '', last_event_at INTEGER,
 	UNIQUE (provider, provider_session_id)
 ) STRICT;
 
@@ -203,7 +278,7 @@ CREATE TABLE turns (
 	provider_turn_key TEXT,
 	started_at        INTEGER NOT NULL,
 	ended_at          INTEGER,
-	state             TEXT    NOT NULL,
+	state             TEXT    NOT NULL, kind TEXT NOT NULL DEFAULT 'user' CHECK (kind IN ('user', 'continuation')), prompt_text TEXT, response_text TEXT, open_tasks TEXT NOT NULL DEFAULT '',
 	UNIQUE (session_id, seq)
 ) STRICT;
 

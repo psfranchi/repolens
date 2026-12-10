@@ -30,6 +30,9 @@ type PurgeSummary struct {
 	Observations int64
 	Versions     int64
 	Commits      int64
+	Sessions     int64 // agent sessions (their turns, text and events go with them)
+	Turns        int64
+	AgentEvents  int64
 	Evicted      int64 // versions whose snapshot was evicted (SnapshotsOnly)
 	Blobs        int64
 	BlobBytes    int64 // stored snapshot bytes freed
@@ -126,7 +129,11 @@ func purgeBefore(ctx context.Context, tx *sql.Tx, scope PurgeScope, sum *PurgeSu
 	if sum.Versions, err = exec(ctx, tx, `DELETE FROM file_versions WHERE observed_at < ?2 AND `+inScope, scope.RepoID, before); err != nil {
 		return err
 	}
-	sum.Observations, err = exec(ctx, tx, `DELETE FROM observations WHERE "end" < ?2 AND `+inScope, scope.RepoID, before)
+	if sum.Observations, err = exec(ctx, tx, `DELETE FROM observations WHERE "end" < ?2 AND `+inScope, scope.RepoID, before); err != nil {
+		return err
+	}
+	ap, err := purgeAgentsBefore(ctx, tx, scope.RepoID, before)
+	sum.Sessions, sum.Turns, sum.AgentEvents = ap.Sessions, ap.Turns, ap.Events
 	return err
 }
 
@@ -145,6 +152,11 @@ func purgeAll(ctx context.Context, tx *sql.Tx, scope PurgeScope, sum *PurgeSumma
 			return err
 		}
 	}
+	ap, err := purgeAgentsAll(ctx, tx, scope.RepoID)
+	if err != nil {
+		return err
+	}
+	sum.Sessions, sum.Turns, sum.AgentEvents = ap.Sessions, ap.Turns, ap.Events
 	stmts := []string{
 		// review pointers name versions without a cascade: drop them first
 		`DELETE FROM review_pointers WHERE ` + inScope,
@@ -153,7 +165,7 @@ func purgeAll(ctx context.Context, tx *sql.Tx, scope PurgeScope, sum *PurgeSumma
 		`DELETE FROM git_blobs WHERE (?1 = 0 OR repo_id = ?1)`,
 	}
 	if scope.RepoID == 0 {
-		stmts = append(stmts, `DELETE FROM sessions`, `DELETE FROM runs`)
+		stmts = append(stmts, `DELETE FROM runs`)
 	}
 	for _, q := range stmts {
 		if _, err := tx.ExecContext(ctx, q, scope.RepoID); err != nil {
@@ -163,7 +175,6 @@ func purgeAll(ctx context.Context, tx *sql.Tx, scope PurgeScope, sum *PurgeSumma
 	if !scope.Registry {
 		return nil
 	}
-	var err error
 	sum.Repos, err = exec(ctx, tx, `DELETE FROM repos WHERE (?1 = 0 OR id = ?1)`, scope.RepoID)
 	return err
 }

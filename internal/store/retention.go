@@ -29,6 +29,7 @@ type RetentionResult struct {
 	Versions     int64
 	Blobs        int64
 	BlobBytes    int64 // stored bytes freed
+	Agent        AgentPurge
 }
 
 // Retention deletes history older than retentionDays before now: file
@@ -37,7 +38,9 @@ type RetentionResult struct {
 // then blobs nothing references. It never deletes by age the latest
 // version of a pending path, unreviewed pending versions, versions a review
 // pointer names, gap observations younger than GapKeep, commit
-// observations, commits or review pointers. retentionDays 0 disables it.
+// observations, commits or review pointers. Agent events older than the
+// cutoff go too, with the turns (and their stored text) and sessions they
+// leave empty. retentionDays 0 disables it.
 func (s *Store) Retention(ctx context.Context, now time.Time, retentionDays int) (RetentionResult, error) {
 	var res RetentionResult
 	if retentionDays <= 0 {
@@ -76,6 +79,9 @@ func (s *Store) Retention(ctx context.Context, now time.Time, retentionDays int)
 			return err
 		}
 		res.Observations, _ = r.RowsAffected()
+		if res.Agent, err = purgeAgentsBefore(ctx, tx, 0, cutoff); err != nil {
+			return err
+		}
 		res.Blobs, res.BlobBytes, err = sweepBlobs(ctx, tx)
 		return err
 	})

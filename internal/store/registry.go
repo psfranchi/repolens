@@ -156,9 +156,9 @@ type AgentRoot struct {
 // registered repository.
 func (s *Store) AgentRoots(ctx context.Context) ([]AgentRoot, error) {
 	rows, err := s.r.QueryContext(ctx, `
-		SELECT r.toplevel FROM repos r WHERE r.registered = 1
+		SELECT r.toplevel, r.agent_text FROM repos r WHERE r.registered = 1
 		UNION
-		SELECT w.path FROM worktrees w JOIN repos r ON r.id = w.repo_id
+		SELECT w.path, r.agent_text FROM worktrees w JOIN repos r ON r.id = w.repo_id
 		WHERE r.registered = 1 AND w.removed_at IS NULL
 		ORDER BY 1`)
 	if err != nil {
@@ -168,9 +168,11 @@ func (s *Store) AgentRoots(ctx context.Context) ([]AgentRoot, error) {
 	var out []AgentRoot
 	for rows.Next() {
 		var r AgentRoot
-		if err := rows.Scan(&r.Path); err != nil {
+		var text int
+		if err := rows.Scan(&r.Path, &text); err != nil {
 			return nil, err
 		}
+		r.AgentText = text == 1
 		out = append(out, r)
 	}
 	return out, rows.Err()
