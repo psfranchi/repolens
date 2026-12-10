@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +24,8 @@ type fakeAgentStore struct {
 	problems []string
 	failNext error
 	got      chan struct{} // signalled on every ingest
+	turns    []store.TurnRef
+	health   model.AgentHealth
 }
 
 func newFakeAgentStore() *fakeAgentStore { return &fakeAgentStore{got: make(chan struct{}, 16)} }
@@ -54,6 +57,28 @@ func (f *fakeAgentStore) RecordIngestProblem(_ context.Context, client string, d
 	defer f.mu.Unlock()
 	f.problems = append(f.problems, msg)
 	return nil
+}
+
+// AgentTurns answers one agent activity per ref.
+func (f *fakeAgentStore) AgentTurns(_ context.Context, refs []store.TurnRef) ([]model.Event, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.turns = append(f.turns, refs...)
+	var out []model.Event
+	if f.health == nil {
+		return nil, nil // the plain attribution test: no turn events
+	}
+	for _, r := range refs {
+		it := model.Interaction{ID: model.InteractionID(model.Source(r.Provider), r.SessionID, r.TurnKey)}
+		out = append(out, model.Event{Interaction: &it, Activity: model.Activity{ID: "agent-" + r.TurnKey, Type: model.ActivityAgent}})
+	}
+	return out, nil
+}
+
+func (f *fakeAgentStore) AgentHealth(context.Context) (model.AgentHealth, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.health), nil
 }
 
 func claudeRecord(kind agent.Kind, at time.Time, paths ...string) agent.Record {
@@ -105,7 +130,8 @@ func TestAttributorDrainAttributesRecentObservations(t *testing.T) {
 	if !reflect.DeepEqual(fs.attrib, want) {
 		t.Fatalf("attributed %+v, want %+v", fs.attrib, want)
 	}
-	wantMsg := model.Event{Reattribute: &model.Reattribution{Activity: "wt#7", Source: model.SourceClaude, Attribution: model.AttributionReported}}
+	wantMsg := model.Event{Reattribute: &model.Reattribution{Activity: "wt#7", Source: model.SourceClaude, Attribution: model.AttributionReported,
+		Turns: []string{"claude/s1/p1"}}}
 	if len(out.msgs) != 1 || !reflect.DeepEqual(out.msgs[0], wantMsg) {
 		t.Fatalf("sent %#v", out.msgs)
 	}
@@ -238,5 +264,53 @@ func TestRootsRefresherAddsEnrolledCheckouts(t *testing.T) {
 	}
 	if !reflect.DeepEqual(paths, []string{"/work/repo", "/work/repo-feature"}) || len(notices) != 0 {
 		t.Fatalf("roots %v, notices %v", paths, notices)
+	}
+}
+
+// Drained turns reach the UI (backlog ones as restored history), and the
+// adapter health whenever it changes.
+func TestAttributorShowsTurnsAndHealth(t *testing.T) {
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	fs := newFakeAgentStore()
+	fs.health = model.AgentHealth{{Client: "claude", LastEvent: now, Events: 1}}
+	var out sent
+	spool := agent.SpoolIn(t.TempDir())
+	a := newAttributor(fs, spool, out.send)
+	a.now = func() time.Time { return now }
+	ctx := context.Background()
+
+	end := agent.NewRecord("claude", agent.Event{Provider: agent.Claude, SessionID: "s1", Kind: agent.KindSessionEnd, RecvAt: now})
+	spool.Append([]agent.Record{claudeRecord(agent.KindPrompt, now), claudeRecord(agent.KindStop, now), end})
+	a.drain(ctx, false)
+	wantRefs := []store.TurnRef{{Provider: "claude", SessionID: "s1", TurnKey: "p1"}, {Provider: "claude", SessionID: "s1"}}
+	if !reflect.DeepEqual(fs.turns, wantRefs) {
+		t.Fatalf("turns asked %+v, want %+v", fs.turns, wantRefs)
+	}
+	var events, health int
+	for _, m := range out.msgs {
+		switch m := m.(type) {
+		case model.Event:
+			events++
+			if !m.Restored || m.Interaction == nil {
+				t.Errorf("backlog turn event %+v, want restored with its interaction", m)
+			}
+		case model.AgentHealth:
+			health++
+		}
+	}
+	if events != 2 || health != 1 {
+		t.Fatalf("sent %d turn events, %d health, want 2 and 1: %#v", events, health, out.msgs)
+	}
+
+	out.msgs = nil
+	spool.Append([]agent.Record{claudeRecord(agent.KindTool, now)})
+	a.drain(ctx, true)
+	if len(out.msgs) != 1 || out.msgs[0].(model.Event).Restored {
+		t.Fatalf("live drain sent %#v, want one live turn event and no unchanged health", out.msgs)
+	}
+	fs.health[0].Drops = 3
+	a.drain(ctx, true)
+	if len(out.msgs) != 2 {
+		t.Fatalf("changed health not sent: %#v", out.msgs)
 	}
 }

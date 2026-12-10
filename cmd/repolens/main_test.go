@@ -114,7 +114,7 @@ func TestRegistryAddListRemoveAndLiveRouting(t *testing.T) {
 		t.Fatalf("list exit %d: %s", code, h.stderr.String())
 	}
 	out := h.stdout.String()
-	for _, want := range []string{"NAME", "proj", repo, "never", "database: " + h.defaultDB()} {
+	for _, want := range []string{"NAME", "proj", repo, "not yet scanned", "database: " + h.defaultDB()} {
 		if !strings.Contains(out, want) {
 			t.Errorf("list output lacks %q:\n%s", want, out)
 		}

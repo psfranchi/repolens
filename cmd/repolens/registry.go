@@ -380,7 +380,7 @@ func (c cli) list(db string, args []string) int {
 			fmt.Fprintln(tw, "NAME\tPATH\tWORKTREES\tLAST SEEN")
 		}
 		n++
-		last := "never"
+		last := "not yet scanned"
 		if !r.LastSeen.IsZero() {
 			last = r.LastSeen.Local().Format(time.DateTime[:16])
 		}

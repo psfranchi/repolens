@@ -1,3 +1,4 @@
 .agentic/
 __pycache__/
 bin/
+.claude/settings.local.json

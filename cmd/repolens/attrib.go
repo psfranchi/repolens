@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -36,6 +37,8 @@ type agentStore interface {
 	IngestEvents(ctx context.Context, recs []agent.Record) (store.IngestResult, error)
 	Attribute(ctx context.Context, ups []store.AttributionUpdate) error
 	RecordIngestProblem(ctx context.Context, client string, drops int64, errMsg string) error
+	AgentTurns(ctx context.Context, refs []store.TurnRef) ([]model.Event, error)
+	AgentHealth(ctx context.Context) (model.AgentHealth, error)
 }
 
 type attributor struct {
@@ -47,8 +50,9 @@ type attributor struct {
 	obs     chan agent.Observation
 
 	debounce, poll time.Duration
-	drops          int64  // spool drops already recorded
-	lastErr        string // last problem shown, so it is not repeated
+	drops          int64             // spool drops already recorded
+	lastErr        string            // last problem shown, so it is not repeated
+	health         model.AgentHealth // last health sent to the UI
 }
 
 func newAttributor(s agentStore, spool agent.Spool, send func(any)) *attributor {
@@ -113,14 +117,18 @@ func (a *attributor) run(ctx context.Context) {
 	}
 }
 
-// drain records spooled events, feeds them to the tracker and, when
-// attribute is set, applies what recent observations gained.
+// drain records spooled events, feeds them to the tracker, shows the turns
+// they touched and the adapter health and, when attribute is set, applies
+// what recent observations gained. Backlog turns (attribute unset) arrive
+// as restored history: they never count as new.
 func (a *attributor) drain(ctx context.Context, attribute bool) {
+	var refs []store.TurnRef
 	st, err := a.spool.Drain(a.now(), func(recs []agent.Record) error {
 		if _, err := a.store.IngestEvents(ctx, recs); err != nil {
 			return err
 		}
 		a.tracker.Add(recs)
+		refs = append(refs, turnRefs(recs)...)
 		return nil
 	})
 	if ctx.Err() != nil {
@@ -139,9 +147,56 @@ func (a *attributor) drain(ctx context.Context, attribute bool) {
 		}
 	}
 	a.problem(msg)
+	a.showTurns(ctx, refs, !attribute)
+	a.showHealth(ctx)
 	if attribute {
 		a.apply(ctx, a.tracker.Recheck(a.now()))
 	}
+}
+
+// turnRefs names the turns records touched, once each; a session end
+// names its session (its latest turn).
+func turnRefs(recs []agent.Record) []store.TurnRef {
+	var out []store.TurnRef
+	for _, r := range recs {
+		e := r.Event
+		if e.SessionID == "" || (e.TurnKey == "" && e.Kind != agent.KindSessionEnd) {
+			continue
+		}
+		ref := store.TurnRef{Provider: string(e.Provider), SessionID: e.SessionID, TurnKey: e.TurnKey}
+		if !slices.Contains(out, ref) {
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+// showTurns sends the named turns (interaction and agent activities).
+func (a *attributor) showTurns(ctx context.Context, refs []store.TurnRef, restored bool) {
+	if len(refs) == 0 {
+		return
+	}
+	evs, err := a.store.AgentTurns(ctx, refs)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.problem("agent turns: " + err.Error())
+		}
+		return
+	}
+	for _, e := range evs {
+		e.Restored = restored
+		a.send(e)
+	}
+}
+
+// showHealth sends the adapter health when it changed.
+func (a *attributor) showHealth(ctx context.Context) {
+	h, err := a.store.AgentHealth(ctx)
+	if err != nil || slices.Equal(h, a.health) {
+		return
+	}
+	a.health = h
+	a.send(h)
 }
 
 // apply records verdicts and tells the UI.
@@ -163,8 +218,11 @@ func (a *attributor) apply(ctx context.Context, vs []agent.Verdict) {
 		return
 	}
 	for _, v := range vs {
-		a.send(model.Event{Reattribute: &model.Reattribution{Activity: v.ID, Source: modelSource(v.Source),
-			Attribution: model.Attribution(v.Attribution)}})
+		r := &model.Reattribution{Activity: v.ID, Source: modelSource(v.Source), Attribution: model.Attribution(v.Attribution)}
+		for _, t := range v.Turns {
+			r.Turns = append(r.Turns, model.InteractionID(modelSource(string(t.Provider)), t.SessionID, t.TurnKey))
+		}
+		a.send(model.Event{Reattribute: r})
 	}
 }
 
