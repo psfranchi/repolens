@@ -177,6 +177,9 @@ func (f *fakeStream) End(recv time.Time) []agent.Event {
 }
 
 func TestIngestCodexExecTee(t *testing.T) {
+	original := newExecStream
+	t.Cleanup(func() { newExecStream = original })
+	newExecStream = nil
 	stream := "{\"type\":\"thread.started\"}\n\n" + strings.Repeat("y", 100<<10) + "\n{\"type\":\"turn.started\"}"
 	h := newHarness(t)
 	h.stdin = stream
@@ -192,7 +195,6 @@ func TestIngestCodexExecTee(t *testing.T) {
 		fake = &fakeStream{cwd: cwd, text: opt.Text}
 		return fake
 	}
-	t.Cleanup(func() { newExecStream = nil })
 	h.writeRoots(agent.Roots{{Path: "/w", AgentText: true}})
 	if code := h.run("ingest", "--client", "codex-exec", "--tee", "--cwd", "/w/sub"); code != 0 || h.stdout.String() != stream {
 		t.Fatalf("exit %d, tee %d bytes", code, h.stdout.Len())
@@ -287,5 +289,28 @@ func TestWatchWritesRootsForWatchedPaths(t *testing.T) {
 	}
 	if _, ok := roots.Match(resolve(repo)); !ok {
 		t.Errorf("watched (unregistered) checkout missing from roots %+v", roots)
+	}
+}
+
+func TestIngestCodexExecFixture(t *testing.T) {
+	stream, err := os.ReadFile("../../internal/agent/testdata/codex-exec-readonly.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	h.stdin = string(stream)
+	h.writeRoots(agent.Roots{{Path: "/work/repo"}})
+	if code := h.run("ingest", "--client", "codex-exec", "--tee", "--cwd", "/work/repo"); code != 0 || h.stdout.String() != string(stream) {
+		t.Fatalf("exit %d, tee passed %d of %d bytes", code, h.stdout.Len(), len(stream))
+	}
+	want := []agent.Kind{agent.KindSessionStart, agent.KindPrompt, agent.KindTool, agent.KindTool, agent.KindTool, agent.KindStop}
+	recs := h.spooled()
+	if len(recs) != len(want) {
+		t.Fatalf("spooled %d records, want %d", len(recs), len(want))
+	}
+	for i, rec := range recs {
+		if rec.Client != "codex-exec" || rec.Event.Kind != want[i] || rec.Event.Cwd != "/work/repo" {
+			t.Errorf("record %d = %+v", i, rec)
+		}
 	}
 }
