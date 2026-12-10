@@ -90,6 +90,27 @@ type Activity struct {
 	CommitSHA  string      // set for commit activities
 	Summary    string
 	HeadKind   string // live: how HEAD moved (HeadSwitch, ...), empty for plain commits
+	// Attribution says how sure the source is (live agent monitoring);
+	// empty for fixtures and plain git activity.
+	Attribution Attribution
+}
+
+// Attribution says how sure RepoLens is that an agent made a change.
+type Attribution string
+
+// Attribution levels, weakest first.
+const (
+	AttributionObserved   Attribution = "observed"             // seen in git only
+	AttributionDuringTurn Attribution = "observed_during_turn" // while an agent turn was open
+	AttributionReported   Attribution = "reported"             // the agent reported the change
+)
+
+// Reattribution upgrades a recorded activity's source in place once agent
+// events explain it.
+type Reattribution struct {
+	Activity    string // activity ID
+	Source      Source
+	Attribution Attribution
 }
 
 // Hunk is one block of a unified diff.
@@ -185,6 +206,8 @@ type Event struct {
 	// Restored: loaded from history at startup. It changes neither HEAD nor
 	// unseen commits (the restored worktree header carries those).
 	Restored bool
+	// Reattribute changes an existing activity's source in place.
+	Reattribute *Reattribution
 }
 
 type reviewKey struct{ worktree, path string }
@@ -415,6 +438,19 @@ func (s *State) Apply(e Event) {
 	}
 	if e.Activity.ID != "" {
 		s.Activities = append(s.Activities, e.Activity)
+	}
+	if r := e.Reattribute; r != nil {
+		s.reattribute(*r)
+	}
+}
+
+// reattribute applies a Reattribution to the activity it names, if known.
+func (s *State) reattribute(r Reattribution) {
+	for i := range s.Activities {
+		if a := &s.Activities[i]; a.ID == r.Activity {
+			a.Source, a.Attribution = r.Source, r.Attribution
+			return
+		}
 	}
 }
 

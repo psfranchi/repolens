@@ -178,6 +178,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyLive(msg)
 	case model.Notice:
 		m.notice = msg.Text
+	case model.Event: // a live event outside a worktree update (re-attribution)
+		m.applyEvent(msg)
 	case diffLoadedMsg:
 		m.diffLoaded(msg)
 	case tea.KeyPressMsg:

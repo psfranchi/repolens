@@ -207,3 +207,22 @@ func TestHistoryEvents(t *testing.T) {
 		t.Fatalf("restored pointer = %q %v", id, ok)
 	}
 }
+
+func TestReattributeInPlace(t *testing.T) {
+	s := newTestState()
+	s.Apply(Event{Activity: Activity{ID: "a1", Worktree: "api:main", Type: ActivitySave, Source: SourceUnknown}})
+	s.Apply(Event{Activity: Activity{ID: "a2", Worktree: "api:main", Type: ActivitySave, Source: SourceUnknown}})
+	s.Apply(Event{Reattribute: &Reattribution{Activity: "a1", Source: SourceClaude, Attribution: AttributionReported}})
+	s.Apply(Event{Reattribute: &Reattribution{Activity: "missing", Source: SourceCodex}})
+	if len(s.Activities) != 2 {
+		t.Fatalf("re-attribution added activities: %d", len(s.Activities))
+	}
+	a1, _ := s.Activity("a1")
+	a2, _ := s.Activity("a2")
+	if a1.Source != SourceClaude || a1.Attribution != AttributionReported {
+		t.Errorf("a1 = %s/%s, want claude/reported", a1.Source, a1.Attribution)
+	}
+	if a2.Source != SourceUnknown || a2.Attribution != "" {
+		t.Errorf("a2 changed: %s/%s", a2.Source, a2.Attribution)
+	}
+}

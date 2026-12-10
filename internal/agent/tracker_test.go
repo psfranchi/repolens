@@ -1,0 +1,277 @@
+package agent
+
+import (
+	"reflect"
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+
+func at(sec float64) time.Time { return t0.Add(time.Duration(sec * float64(time.Second))) }
+
+// ev builds a record received at sec.
+func ev(client string, p Provider, session, turn string, k Kind, sec float64, mods ...func(*Event)) Record {
+	e := Event{Provider: p, SessionID: session, TurnKey: turn, Kind: k, Cwd: "/work/repo", RecvAt: at(sec)}
+	for _, m := range mods {
+		m(&e)
+	}
+	return NewRecord(client, e)
+}
+
+func wrote(paths ...string) func(*Event) {
+	return func(e *Event) {
+		e.Tool = "Write"
+		for _, p := range paths {
+			e.Paths = append(e.Paths, PathChange{Path: p, Op: OpUpdate})
+		}
+	}
+}
+
+func shell(cmd string) func(*Event) { return func(e *Event) { e.Tool, e.Summary = "Bash", cmd } }
+func cwd(dir string) func(*Event)   { return func(e *Event) { e.Cwd = dir } }
+func background(ids ...string) func(*Event) {
+	return func(e *Event) { e.Background = ids }
+}
+func agentID(id string) func(*Event) { return func(e *Event) { e.AgentID = id } }
+
+func saveObs(id string, sec float64, files ...string) Observation {
+	return Observation{ID: id, Checkout: "/work/repo", Files: files, Kind: ObsChange, Start: at(sec), End: at(sec)}
+}
+
+func claudeTurn(session, turn string) TurnRef { return TurnRef{Claude, session, turn} }
+
+func TestTrackerAttribution(t *testing.T) {
+	A, B := "sess-a", "sess-b"
+	turnA := claudeTurn(A, "p1")
+	type obs struct {
+		o    Observation
+		want Verdict // zero Attribution: stays observed
+	}
+	tests := []struct {
+		name string
+		recs []Record
+		obs  []obs
+	}{
+		{
+			name: "reported write",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p1", KindTool, 5, wrote("/work/repo/a.txt")),
+				ev("claude", Claude, A, "p1", KindStop, 8),
+			},
+			obs: []obs{{saveObs("o1", 5.4, "a.txt"), Verdict{ID: "o1", Attribution: AttrReported, Source: "claude",
+				Turns: []TurnRef{turnA}, Reported: []string{"a.txt"}}}},
+		},
+		{
+			name: "shell change is during the turn, never reported",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p1", KindTool, 5, shell("rm b.txt")),
+				ev("claude", Claude, A, "p1", KindStop, 8),
+			},
+			obs: []obs{{saveObs("o1", 5.3, "b.txt"), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}}},
+		},
+		{
+			name: "partly reported change is during the turn with per-file marks",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p1", KindTool, 5, wrote("/work/repo/a.txt")),
+			},
+			obs: []obs{{saveObs("o1", 5.5, "a.txt", "b.txt"), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude",
+				Turns: []TurnRef{turnA}, Reported: []string{"a.txt"}}}},
+		},
+		{
+			name: "manual edit after the stop grace stays observed",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p1", KindStop, 8),
+			},
+			obs: []obs{
+				{saveObs("o1", 9.5, "a.txt"), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}},
+				{saveObs("o2", 10.5, "a.txt"), Verdict{}},
+				{saveObs("o3", -1, "a.txt"), Verdict{}},
+			},
+		},
+		{
+			name: "background subagent holds the window until SubagentStop",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p1", KindStop, 8, background("ag1")),
+				ev("claude", Claude, A, "p2", KindPrompt, 9, func(e *Event) { e.Continuation = true }),
+				ev("claude", Claude, A, "p2", KindStop, 10),
+				ev("claude", Claude, A, "p1", KindSubagentStop, 30, agentID("ag1")),
+			},
+			obs: []obs{
+				{saveObs("o1", 20, "a.txt"), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}},
+				{saveObs("o2", 40, "a.txt"), Verdict{}},
+			},
+		},
+		{
+			name: "session end and a new prompt close an open turn",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p2", KindPrompt, 10),
+				ev("claude", Claude, A, "p2", KindSessionEnd, 20),
+			},
+			obs: []obs{
+				{saveObs("o1", 5, "a.txt"), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}},
+				{saveObs("o2", 15, "a.txt"), Verdict{ID: "o2", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{claudeTurn(A, "p2")}}},
+				{saveObs("o3", 25, "a.txt"), Verdict{}},
+			},
+		},
+		{
+			name: "commit during a turn that ran git commit",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p1", KindTool, 5, shell("git add -A && git commit -m wip")),
+				ev("claude", Claude, A, "p1", KindStop, 8),
+				ev("claude", Claude, A, "p2", KindPrompt, 20),
+				ev("claude", Claude, A, "p2", KindTool, 22, shell("go test ./...")),
+				ev("claude", Claude, A, "p2", KindStop, 30),
+			},
+			obs: []obs{
+				{Observation{ID: "c1", Checkout: "/work/repo", Kind: ObsCommit, Start: at(5.5), End: at(5.5)},
+					Verdict{ID: "c1", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}},
+				{Observation{ID: "c2", Checkout: "/work/repo", Kind: ObsCommit, Start: at(25), End: at(25)}, Verdict{}},
+			},
+		},
+		{
+			name: "two sessions in one checkout",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, B, "q1", KindPrompt, 1),
+				ev("claude", Claude, A, "p1", KindTool, 5, wrote("/work/repo/a.txt")),
+				ev("claude", Claude, B, "q1", KindTool, 5, wrote("/work/repo/b.txt")),
+			},
+			obs: []obs{
+				{saveObs("o1", 5.2, "a.txt"), Verdict{ID: "o1", Attribution: AttrReported, Source: "claude", Turns: []TurnRef{turnA}, Reported: []string{"a.txt"}}},
+				{saveObs("o2", 5.2, "b.txt"), Verdict{ID: "o2", Attribution: AttrReported, Source: "claude", Turns: []TurnRef{claudeTurn(B, "q1")}, Reported: []string{"b.txt"}}},
+				{saveObs("o3", 5.2, "a.txt", "b.txt"), Verdict{ID: "o3", Attribution: AttrDuringTurn, Source: "claude",
+					Turns: []TurnRef{turnA, claudeTurn(B, "q1")}, Reported: []string{"a.txt", "b.txt"}}},
+			},
+		},
+		{
+			name: "providers disagree: source unknown",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("codex", Codex, "thr", "t1", KindPrompt, 1),
+			},
+			obs: []obs{{saveObs("o1", 5, "a.txt"), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "unknown",
+				Turns: []TurnRef{turnA, {Codex, "thr", "t1"}}}}},
+		},
+		{
+			name: "a session in another checkout is not involved",
+			recs: []Record{ev("claude", Claude, A, "p1", KindPrompt, 0, cwd("/work/other"))},
+			obs:  []obs{{saveObs("o1", 5, "a.txt"), Verdict{}}},
+		},
+		{
+			name: "session cwd above the checkout is involved",
+			recs: []Record{ev("claude", Claude, A, "p1", KindPrompt, 0, cwd("/work"))},
+			obs:  []obs{{saveObs("o1", 5, "a.txt"), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tr := NewTracker()
+			tr.Add(tt.recs)
+			for _, o := range tt.obs {
+				got, ok := tr.Observe(o.o, at(40))
+				if o.want.Attribution == "" {
+					if ok {
+						t.Errorf("%s: got %+v, want observed", o.o.ID, got)
+					}
+					continue
+				}
+				if !ok || !reflect.DeepEqual(got, o.want) {
+					t.Errorf("%s:\n got %+v (%v)\nwant %+v", o.o.ID, got, ok, o.want)
+				}
+			}
+		})
+	}
+}
+
+func TestTrackerLateEventsUpgradeRecentObservations(t *testing.T) {
+	tr := NewTracker()
+	if _, ok := tr.Observe(saveObs("o1", 5, "a.txt"), at(5.1)); ok {
+		t.Fatal("no agent events yet: observed")
+	}
+	if _, ok := tr.Observe(saveObs("old", 5, "c.txt"), at(5.1)); ok {
+		t.Fatal("no agent events yet: observed")
+	}
+	tr.Add([]Record{
+		ev("claude", Claude, "s", "p1", KindPrompt, 0),
+		ev("claude", Claude, "s", "p1", KindTool, 4.8, wrote("/work/repo/a.txt")),
+	})
+	got := tr.Recheck(at(5.2))
+	want := []Verdict{
+		{ID: "o1", Attribution: AttrReported, Source: "claude", Turns: []TurnRef{claudeTurn("s", "p1")}, Reported: []string{"a.txt"}},
+		{ID: "old", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{claudeTurn("s", "p1")}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("recheck:\n got %+v\nwant %+v", got, want)
+	}
+	if again := tr.Recheck(at(5.3)); len(again) != 0 {
+		t.Fatalf("nothing new: %+v", again)
+	}
+	// Past Recent, an observation is no longer re-evaluated.
+	tr.Observe(saveObs("o2", 6, "b.txt"), at(6))
+	tr.Add([]Record{ev("claude", Claude, "s", "p1", KindTool, 6, wrote("/work/repo/b.txt"))})
+	if got := tr.Recheck(at(6).Add(Recent + time.Second)); len(got) != 0 {
+		t.Fatalf("too old to re-evaluate: %+v", got)
+	}
+}
+
+func TestTrackerIdleClose(t *testing.T) {
+	tr := NewTracker()
+	tr.Add([]Record{ev("claude", Claude, "s", "p1", KindPrompt, 0)})
+	late := t0.Add(IdleClose + time.Minute)
+	tr.Recheck(late)
+	if v, ok := tr.Observe(Observation{ID: "o", Checkout: "/work/repo", Files: []string{"a"}, Start: late, End: late}, late); ok {
+		t.Fatalf("idle turn closed: got %+v", v)
+	}
+}
+
+func TestTrackerCodexExecOwnsLifecycle(t *testing.T) {
+	// A hook session_id equal to the exec thread_id (assumed; see the
+	// TODO in tracker.go): one window, from the exec stream.
+	tr := NewTracker()
+	tr.Add([]Record{
+		ev("codex", Codex, "thr", "turn-abc", KindPrompt, 0),
+		ev("codex-exec", Codex, "thr", "1", KindPrompt, 0.1),
+		ev("codex", Codex, "thr", "turn-abc", KindTool, 3, func(e *Event) {
+			e.Tool, e.Paths = "apply_patch", []PathChange{{Path: "/work/repo/a.txt", Op: OpAdd}}
+		}),
+		ev("codex", Codex, "thr", "turn-abc", KindStop, 4),
+		ev("codex-exec", Codex, "thr", "1", KindStop, 20),
+	})
+	exec1 := TurnRef{Codex, "thr", "1"}
+	got, ok := tr.Observe(saveObs("o1", 3.2, "a.txt"), at(30))
+	want := Verdict{ID: "o1", Attribution: AttrReported, Source: "codex", Turns: []TurnRef{exec1}, Reported: []string{"a.txt"}}
+	if !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	// The hook's Stop at 4 s did not end the exec turn.
+	got, ok = tr.Observe(saveObs("o2", 15, "z.txt"), at(30))
+	if !ok || got.Attribution != AttrDuringTurn || !reflect.DeepEqual(got.Turns, []TurnRef{exec1}) {
+		t.Fatalf("o2: got %+v", got)
+	}
+}
+
+func TestGitCommitCommand(t *testing.T) {
+	for cmd, want := range map[string]bool{
+		"git commit -m x":             true,
+		"git add . && git commit":     true,
+		"git -C /r commit --amend":    true,
+		"cd x; git commit -am wip":    true,
+		"git status":                  false,
+		"echo commit":                 false,
+		"legit commit":                false,
+		"go test ./... && git push":   false,
+		"git log --oneline | head -1": false,
+	} {
+		if got := gitCommit.MatchString(cmd); got != want {
+			t.Errorf("%q: %v, want %v", cmd, got, want)
+		}
+	}
+}

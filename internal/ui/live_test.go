@@ -341,3 +341,13 @@ func TestLiveStatusShowsWatchMode(t *testing.T) {
 		t.Fatalf("one polled: status = %q", got)
 	}
 }
+
+func TestLiveReattributionEvent(t *testing.T) {
+	m, _ := newLive(t, 140, 40)
+	before := len(m.st.Timeline(liveA))
+	send(m, model.Event{Reattribute: &model.Reattribution{Activity: "a#1", Source: model.SourceClaude, Attribution: model.AttributionReported}})
+	a, _ := m.st.Activity("a#1")
+	if a.Source != model.SourceClaude || len(m.st.Timeline(liveA)) != before || len(m.unacked) != 0 {
+		t.Fatalf("source %s, timeline %d (was %d), unacked %v", a.Source, len(m.st.Timeline(liveA)), before, m.unacked)
+	}
+}

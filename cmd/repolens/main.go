@@ -18,6 +18,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/psfranchi/repolens/internal/agent"
 	"github.com/psfranchi/repolens/internal/gitsrc"
 	"github.com/psfranchi/repolens/internal/model"
 	"github.com/psfranchi/repolens/internal/scenario"
@@ -52,7 +53,8 @@ type liveRun struct {
 	Interval time.Duration
 	Store    *store.Store // history
 	Config   snapshot.Config
-	DataDir  string // private (0700), outside every checkout: frozen diff files
+	DataDir  string   // private (0700), outside every checkout: frozen diff files and the agent spool
+	Watched  []string // checkout paths listed in roots.json at startup
 }
 
 // cli carries run's environment; tests replace fixture and live so no
@@ -276,7 +278,7 @@ func (c cli) watch(dbPath string, paths []string, interval time.Duration, record
 		watched = append(watched, paths...)
 	}
 	c.writeRoots(ctx, s, watched)
-	if err := c.live(liveRun{Repos: repos, Interval: interval, Store: s, Config: cfg, DataDir: filepath.Dir(dbPath)}); err != nil {
+	if err := c.live(liveRun{Repos: repos, Interval: interval, Store: s, Config: cfg, DataDir: filepath.Dir(dbPath), Watched: watched}); err != nil {
 		fmt.Fprintln(c.stderr, "repolens:", err)
 		return 1
 	}
@@ -317,8 +319,18 @@ func runLive(r liveRun) error {
 		return err
 	}
 	defer j.Close(context.Background())
+	notice := func(t string) { out.send(ctx, model.Notice{Text: t}) }
+	attrib := newAttributor(r.Store, agent.SpoolIn(r.DataDir), func(msg any) { out.send(ctx, msg) })
+	var agents sync.WaitGroup
+	agents.Add(1)
+	go func() {
+		defer agents.Done()
+		attrib.run(ctx)
+	}()
+	defer func() { cancel(); agents.Wait() }()
+	journal := newAttribJournal(j, attrib.observe, newRootsRefresher(r.Store, r.Watched, notice).enrolled)
 	c := gitsrc.NewWith(r.Repos, r.Interval, func(ctx context.Context, msg any) { out.send(ctx, msg) },
-		gitsrc.Options{Journal: j, Snapshots: r.Config, Watch: watchOptions(r.Config.Watch), TempDir: r.DataDir,
+		gitsrc.Options{Journal: journal, Snapshots: r.Config, Watch: watchOptions(r.Config.Watch), TempDir: r.DataDir,
 			Allow: func(path string) error {
 				return dataDirOutside(filepath.Join(r.DataDir, "x"), map[string][]string{"": {path}})
 			}})
@@ -336,7 +348,7 @@ func runLive(r liveRun) error {
 	if err != nil {
 		return err
 	}
-	st := restoredState(ctx, loaded, updates, j)
+	st := restoredState(ctx, loaded, updates, journal)
 	var writes sync.WaitGroup
 	defer writes.Wait()
 	record := func(what string, fn func(context.Context) error) {
@@ -373,6 +385,7 @@ func runLive(r liveRun) error {
 	cancel() // Send no longer blocks once the program is done; stop polling first
 	c.Close()
 	maint.Wait()
+	agents.Wait()
 	out.close()
 	return err
 }

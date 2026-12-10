@@ -1,0 +1,292 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+
+	"github.com/psfranchi/repolens/internal/agent"
+	"github.com/psfranchi/repolens/internal/gitsrc"
+	"github.com/psfranchi/repolens/internal/model"
+	"github.com/psfranchi/repolens/internal/store"
+)
+
+// Agent attribution in a live session. One attributor goroutine owns the
+// agent.Tracker: it drains the spool `repolens ingest` appends to (woken
+// by filesystem events, debounced, with a fallback poll), records the
+// events in the store, and upgrades the attribution of git observations
+// that agent turns explain. Observations reach it from the collector
+// through attribJournal, which wraps the store's journal (gitsrc does not
+// know about agents).
+
+// Drainer timing.
+const (
+	spoolDebounce = 20 * time.Millisecond
+	spoolPoll     = 5 * time.Second
+)
+
+// agentStore is what the attributor needs of the store.
+type agentStore interface {
+	IngestEvents(ctx context.Context, recs []agent.Record) (store.IngestResult, error)
+	Attribute(ctx context.Context, ups []store.AttributionUpdate) error
+	RecordIngestProblem(ctx context.Context, client string, drops int64, errMsg string) error
+}
+
+type attributor struct {
+	store   agentStore
+	spool   agent.Spool
+	tracker *agent.Tracker
+	now     func() time.Time
+	send    func(msg any) // to the UI: model events and notices
+	obs     chan agent.Observation
+
+	debounce, poll time.Duration
+	drops          int64  // spool drops already recorded
+	lastErr        string // last problem shown, so it is not repeated
+}
+
+func newAttributor(s agentStore, spool agent.Spool, send func(any)) *attributor {
+	return &attributor{store: s, spool: spool, tracker: agent.NewTracker(), now: time.Now, send: send,
+		obs: make(chan agent.Observation, 256), debounce: spoolDebounce, poll: spoolPoll}
+}
+
+// observe hands a git observation to the attributor; it waits for room
+// only as long as ctx lasts.
+func (a *attributor) observe(ctx context.Context, o agent.Observation) {
+	select {
+	case a.obs <- o:
+	case <-ctx.Done():
+	}
+}
+
+// run works until ctx ends. The spool's backlog (events spooled while no
+// monitor ran) is recorded first, without attributing: the observations it
+// could explain were recorded long ago.
+func (a *attributor) run(ctx context.Context) {
+	a.drain(ctx, false)
+	var events <-chan fsnotify.Event
+	var errs <-chan error
+	if err := os.MkdirAll(a.spool.Dir, 0o700); err == nil {
+		if w, err := fsnotify.NewWatcher(); err == nil {
+			defer w.Close()
+			if w.Add(a.spool.Dir) == nil {
+				events, errs = w.Events, w.Errors
+			}
+		}
+	}
+	debounce := time.NewTimer(time.Hour)
+	debounce.Stop()
+	defer debounce.Stop()
+	poll := time.NewTicker(a.poll)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case o := <-a.obs:
+			if v, ok := a.tracker.Observe(o, a.now()); ok {
+				a.apply(ctx, []agent.Verdict{v})
+			}
+		case ev, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
+			if filepath.Base(ev.Name) == agent.SpoolFile && ev.Op&(fsnotify.Write|fsnotify.Create) != 0 {
+				debounce.Reset(a.debounce)
+			}
+		case _, ok := <-errs:
+			if !ok {
+				errs = nil
+			}
+		case <-debounce.C:
+			a.drain(ctx, true)
+		case <-poll.C:
+			a.drain(ctx, true)
+		}
+	}
+}
+
+// drain records spooled events, feeds them to the tracker and, when
+// attribute is set, applies what recent observations gained.
+func (a *attributor) drain(ctx context.Context, attribute bool) {
+	st, err := a.spool.Drain(a.now(), func(recs []agent.Record) error {
+		if _, err := a.store.IngestEvents(ctx, recs); err != nil {
+			return err
+		}
+		a.tracker.Add(recs)
+		return nil
+	})
+	if ctx.Err() != nil {
+		return
+	}
+	msg := ""
+	switch {
+	case err != nil:
+		msg = "agent events: " + err.Error()
+	case st.Malformed > 0:
+		msg = fmt.Sprintf("agent events: %d unreadable spool lines skipped", st.Malformed)
+	}
+	if drops := a.spool.Drops(); drops != a.drops || msg != "" {
+		if a.store.RecordIngestProblem(ctx, "spool", drops, msg) == nil {
+			a.drops = drops
+		}
+	}
+	a.problem(msg)
+	if attribute {
+		a.apply(ctx, a.tracker.Recheck(a.now()))
+	}
+}
+
+// apply records verdicts and tells the UI.
+func (a *attributor) apply(ctx context.Context, vs []agent.Verdict) {
+	if len(vs) == 0 {
+		return
+	}
+	ups := make([]store.AttributionUpdate, len(vs))
+	for i, v := range vs {
+		ups[i] = store.AttributionUpdate{Observation: v.ID, Attribution: store.Attribution(v.Attribution), Source: v.Source}
+		for _, t := range v.Turns {
+			ups[i].Turns = append(ups[i].Turns, store.TurnRef{Provider: string(t.Provider), SessionID: t.SessionID, TurnKey: t.TurnKey})
+		}
+	}
+	if err := a.store.Attribute(ctx, ups); err != nil {
+		if ctx.Err() == nil {
+			a.problem("agent attribution: " + err.Error())
+		}
+		return
+	}
+	for _, v := range vs {
+		a.send(model.Event{Reattribute: &model.Reattribution{Activity: v.ID, Source: modelSource(v.Source),
+			Attribution: model.Attribution(v.Attribution)}})
+	}
+}
+
+func modelSource(s string) model.Source {
+	switch s {
+	case string(agent.Claude):
+		return model.SourceClaude
+	case string(agent.Codex):
+		return model.SourceCodex
+	}
+	return model.SourceUnknown
+}
+
+// problem shows a drain or attribution problem once (until it changes).
+func (a *attributor) problem(msg string) {
+	if msg == a.lastErr {
+		return
+	}
+	a.lastErr = msg
+	if msg != "" {
+		a.send(model.Notice{Text: msg})
+	}
+}
+
+// obsKinds maps the git observations agents can explain.
+var obsKinds = map[string]agent.ObsKind{
+	gitsrc.KindSave:   agent.ObsChange,
+	gitsrc.KindStage:  agent.ObsStage,
+	gitsrc.KindCommit: agent.ObsCommit,
+}
+
+// attribJournal is the collector's journal in a live session: it passes
+// every call to the store's journal, then hands recorded observations to
+// the attributor and reports newly enrolled checkouts.
+type attribJournal struct {
+	gitsrc.Journal
+	observe  func(context.Context, agent.Observation)
+	enrolled func(path string) // nil: nothing to do
+
+	mu    sync.Mutex
+	paths map[string]string // worktree ID → checkout path
+}
+
+func newAttribJournal(j gitsrc.Journal, observe func(context.Context, agent.Observation), enrolled func(string)) *attribJournal {
+	return &attribJournal{Journal: j, observe: observe, enrolled: enrolled, paths: map[string]string{}}
+}
+
+func (j *attribJournal) Enroll(ctx context.Context, repo gitsrc.Repo, w model.Worktree) (gitsrc.Resume, error) {
+	r, err := j.Journal.Enroll(ctx, repo, w)
+	if err != nil {
+		return r, err
+	}
+	j.mu.Lock()
+	j.paths[r.ID] = w.Path
+	j.mu.Unlock()
+	if j.enrolled != nil {
+		j.enrolled(w.Path)
+	}
+	return r, nil
+}
+
+func (j *attribJournal) Record(ctx context.Context, b gitsrc.Batch) error {
+	err := j.Journal.Record(ctx, b)
+	if err != nil && !errors.Is(err, gitsrc.ErrRecorded) {
+		return err // not recorded: nothing to attribute
+	}
+	j.mu.Lock()
+	path := j.paths[b.Worktree]
+	j.mu.Unlock()
+	if path == "" {
+		return err
+	}
+	for _, o := range b.Observations {
+		kind, ok := obsKinds[o.Kind]
+		if !ok {
+			continue
+		}
+		a := o.Activity
+		j.observe(ctx, agent.Observation{ID: a.ID, Checkout: path, Files: a.Files, Kind: kind, Start: a.Start, End: a.End})
+	}
+	return err
+}
+
+func (j *attribJournal) Retire(ctx context.Context, worktree string) error {
+	j.mu.Lock()
+	delete(j.paths, worktree)
+	j.mu.Unlock()
+	return j.Journal.Retire(ctx, worktree)
+}
+
+// rootsRefresher rewrites roots.json when a checkout not listed yet is
+// enrolled (a worktree created while monitoring), so ingest keeps its
+// agent events.
+type rootsRefresher struct {
+	store  *store.Store
+	notice func(string)
+
+	mu    sync.Mutex
+	known map[string]bool
+}
+
+func newRootsRefresher(s *store.Store, watched []string, notice func(string)) *rootsRefresher {
+	r := &rootsRefresher{store: s, notice: notice, known: map[string]bool{}}
+	for _, p := range watched {
+		r.known[filepath.Clean(p)] = true
+	}
+	return r
+}
+
+func (r *rootsRefresher) enrolled(path string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	path = filepath.Clean(path)
+	if r.known[path] {
+		return
+	}
+	r.known[path] = true
+	extra := make([]string, 0, len(r.known))
+	for p := range r.known {
+		extra = append(extra, p)
+	}
+	if err := writeRootsFile(context.Background(), r.store, extra); err != nil {
+		r.notice("agent roots: " + err.Error())
+	}
+}
