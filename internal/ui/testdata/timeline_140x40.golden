@@ -36,5 +36,5 @@ infra                                                    │
                                                          │                                                                                  
                                                          │                                                                                  
                                                          │                                                                                  
-FOLLOWING live · filter: all · script 0/2                                                                                                   
-enter open  esc back  f pause  space expand  1 all in worktree  2 files  3 commits  4 agent  . next scripted event  ? help  q quit          
+PAUSED · filter: all · script 0/2                                                                                                           
+enter open  esc back  f follow  space expand  1 all in worktree  2 files  3 commits  4 agent  . next scripted event  ? help  q quit         

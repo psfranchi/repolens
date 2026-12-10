@@ -172,14 +172,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Exactly one tick is outstanding; a stale one (the event was
 		// stepped manually) just reschedules the chain.
 		if msg.idx == m.next {
-			m.applyNext()
+			m.keepView(m.applyNext)
 		}
 		cmd = m.scheduleFrom(msg.idx)
 	case clockMsg:
 		m.now = time.Time(msg)
 		cmd = clockTick()
 	case model.Update:
-		m.applyLive(msg)
+		m.keepView(func() { m.applyLive(msg) })
 	case model.Notice:
 		m.notice = msg.Text
 	case model.AgentHealth:
@@ -188,7 +188,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Activity.End.After(m.now) && !msg.Restored {
 			m.now = msg.Activity.End
 		}
-		m.applyEvent(msg)
+		m.keepView(func() { m.applyEvent(msg) })
 	case diffLoadedMsg:
 		m.diffLoaded(msg)
 	case tea.KeyPressMsg:
@@ -203,7 +203,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	case key.Matches(msg, m.keys.Quit):
 		return tea.Quit
 	case key.Matches(msg, m.keys.Step):
-		m.applyNext()
+		m.keepView(m.applyNext)
 		return nil
 	}
 	if len(m.stack) == 0 {
@@ -293,8 +293,10 @@ func (m *Model) removeWorktree(id string) {
 
 // applyEvent adds an event to the state. While the reader is on a detail
 // screen, paused, looking at another worktree, or filtering the event out, the
-// event only bumps the "new" counter and never moves a cursor. Events without
-// an activity (a version changing state) only update the state.
+// event only bumps the "new" counter and never moves a cursor. When following,
+// the cursor goes to the newest row (the event's, or a turn it re-sorted to
+// the top). Events without an activity (a version changing state) only update
+// the state.
 func (m *Model) applyEvent(e model.Event) {
 	m.st.Apply(e)
 	id := e.Activity.ID
@@ -302,10 +304,32 @@ func (m *Model) applyEvent(e model.Event) {
 		return
 	}
 	if m.following && len(m.stack) == 0 && e.Activity.Worktree == m.overview && m.filter.keep(e.Activity) {
-		m.pos(m.overview).cursor = id
+		m.pos(m.overview).cursor = m.visible()[0].ID
 		return
 	}
 	m.unacked[id] = true
+}
+
+// keepView applies a change the reader did not ask for (an event, a live
+// update) without moving what they look at: the selected timeline row and
+// the selected worktree stay on the same screen line, whatever is inserted,
+// updated or re-sorted around them. When following, sync then moves the
+// cursor to the newest row instead.
+func (m *Model) keepView(apply func()) {
+	left, right := m.paneWidths()
+	wt := m.overview
+	row, rowOK := m.cursorRow(right)
+	ovRow, ovOK := m.selectedOverviewRow(left)
+	apply()
+	if m.overview != wt {
+		return
+	}
+	if rowOK && !m.following {
+		m.setCursorRow(right, row)
+	}
+	if ovOK {
+		m.setSelectedOverviewRow(left, ovRow)
+	}
 }
 
 // catchUp jumps to the newest unseen activity and clears the counter.
@@ -574,6 +598,7 @@ func (m *Model) renderHelp() []string {
 		{"1 2 3 4", "timeline filter: all / files / commits / agent work"},
 		{"i", "agent turn a change or commit happened during"},
 		{"f", "follow live / pause / catch up on new events"},
+		{"g home", "newest row, following again (moving away pauses)"},
 		{"n p", "next / previous file"},
 		{"+ -", "more / less diff context"},
 		{"r", "mark this file version reviewed (newer stay unread)"},

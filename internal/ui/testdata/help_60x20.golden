@@ -8,6 +8,7 @@ HELP
   1 2 3 4  timeline filter: all / files / commits / agent w…
   i        agent turn a change or commit happened during    
   f        follow live / pause / catch up on new events     
+  g home   newest row, following again (moving away pauses) 
   n p      next / previous file                             
   + -      more / less diff context                         
   r        mark this file version reviewed (newer stay unre…
@@ -15,6 +16,5 @@ HELP
   .        inject the next scripted event (demo)            
   ?        close help                                       
   q        quit                                             
-  labels: [N to review] [unseen commit] [dirty at start] [a…
 READING (new events held) · script 0/2                      
 esc back  ↓/j down  q quit                                  

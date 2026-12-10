@@ -36,5 +36,5 @@ shop                                                     │ HEAD c0ffee1 · ~/s
                                                          │                                                                                  
                                                          │                                                                                  
                                                          │                                                                                  
-FOLLOWING live · filter: all                                                                                                                
-enter open  esc back  f pause  space expand  1 all in worktree  2 files  3 commits  4 agent  ? help  q quit                                 
+PAUSED · filter: all                                                                                                                        
+enter open  esc back  f follow  space expand  1 all in worktree  2 files  3 commits  4 agent  ? help  q quit                                

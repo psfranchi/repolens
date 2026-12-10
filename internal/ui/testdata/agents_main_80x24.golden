@@ -20,5 +20,5 @@ HEAD 7a8b9c0 · ~/src/shop · filter: all
                                                                                 
                                                                                 
                                                                                 
-FOLLOWING live · filter: all                                                    
-enter open  esc back  f pause  space expand  1 all in worktree  2 files  ? help 
+PAUSED · filter: all                                                            
+enter open  esc back  f follow  space expand  1 all in worktree  2 files  ? help

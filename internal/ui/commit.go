@@ -36,6 +36,7 @@ func (m *Model) toTimeline(sha string) {
 	m.stack = nil
 	m.overview = c.Worktree
 	m.focus = paneTimeline
+	m.following = false // reading this commit, not the newest row
 	for _, a := range m.st.Timeline(c.Worktree) {
 		if a.CommitSHA == sha {
 			m.pos(c.Worktree).cursor = a.ID

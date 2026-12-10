@@ -22,8 +22,10 @@ func (m *Model) listKey(msg tea.KeyPressMsg) {
 	switch {
 	case key.Matches(msg, k.Help):
 		m.stack = append(m.stack, screen{kind: screenHelp})
+	case key.Matches(msg, k.Focus) && m.focus == paneTimeline:
+		m.focus = paneOverview
 	case key.Matches(msg, k.Focus):
-		m.focus = 1 - m.focus
+		m.focusTimeline()
 	case key.Matches(msg, k.Follow):
 		switch {
 		case !m.following:
@@ -58,7 +60,18 @@ func (m *Model) overviewKey(msg tea.KeyPressMsg) {
 	case key.Matches(msg, m.keys.Down) && i < len(ids)-1:
 		m.overview = ids[i+1]
 	case key.Matches(msg, m.keys.Open):
-		m.focus = paneTimeline
+		m.focusTimeline()
+	}
+}
+
+// focusTimeline moves the focus to the timeline. A timeline with nothing
+// selected (paused, or the selected row filtered out) starts at its newest
+// row, so enter opens something.
+func (m *Model) focusTimeline() {
+	m.focus = paneTimeline
+	p := m.pos(m.overview)
+	if list := m.visible(); len(list) > 0 && activityIndex(list, p.cursor) < 0 {
+		p.cursor = list[0].ID
 	}
 }
 
@@ -265,6 +278,37 @@ func (m *Model) syncOverview(w, h int) {
 		m.ovOffset = end - h
 	}
 	m.ovOffset = max(0, min(m.ovOffset, line-h))
+}
+
+// overviewStart is the first line of the selected worktree's row among all
+// overview lines, or -1.
+func (m *Model) overviewStart(w int) int {
+	line := 0
+	for _, r := range m.overviewRows(w) {
+		if r.worktree != "" && r.worktree == m.overview {
+			return line
+		}
+		line += len(r.lines)
+	}
+	return -1
+}
+
+// selectedOverviewRow is how many lines the selected worktree sits below the
+// first shown overview line, when it is in view.
+func (m *Model) selectedOverviewRow(w int) (int, bool) {
+	start := m.overviewStart(w)
+	if start < m.ovOffset {
+		return 0, false
+	}
+	return start - m.ovOffset, true
+}
+
+// setSelectedOverviewRow scrolls the overview so the selected worktree sits
+// row lines below the first shown one; syncOverview then clamps.
+func (m *Model) setSelectedOverviewRow(w, row int) {
+	if start := m.overviewStart(w); start >= 0 {
+		m.ovOffset = max(0, start-row)
+	}
 }
 
 func (m *Model) renderOverview(w, h int) []string {

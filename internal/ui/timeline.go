@@ -73,22 +73,73 @@ func (m *Model) timelineKey(msg tea.KeyPressMsg) {
 	list := m.visible()
 	p := m.pos(m.overview)
 	i := activityIndex(list, p.cursor)
+	// Moving off the newest row, expanding or opening a row pauses following;
+	// g/home (like f) resumes it. Switching panes does not: the cursor is
+	// still on the newest row.
 	switch {
+	case key.Matches(msg, m.keys.Top) && len(list) > 0:
+		p.cursor, p.top = list[0].ID, list[0].ID
+		m.following = true
 	case (key.Matches(msg, m.keys.Up) || key.Matches(msg, m.keys.Down)) && i < 0 && len(list) > 0:
 		p.cursor = list[0].ID // nothing selected yet (paused): start at the top
 	case key.Matches(msg, m.keys.Up) && i > 0:
 		p.cursor = list[i-1].ID
 	case key.Matches(msg, m.keys.Down) && i >= 0 && i < len(list)-1:
 		p.cursor = list[i+1].ID
+		m.following = false
 	case key.Matches(msg, m.keys.Back):
 		m.focus = paneOverview
 	case key.Matches(msg, m.keys.Expand) && i >= 0:
 		m.expanded[p.cursor] = !m.expanded[p.cursor]
+		m.following = false
 	case key.Matches(msg, m.keys.Open) && i >= 0:
+		m.following = false
 		m.open(list[i])
 	case key.Matches(msg, m.keys.Turn) && i >= 0:
+		m.following = false
 		m.openInteraction(list[i])
 	}
+}
+
+// cursorRow is how many lines the selected row sits below the first shown
+// row, when the cursor is in the list and in view.
+func (m *Model) cursorRow(w int) (int, bool) {
+	items := m.timelineItems(w)
+	p := m.pos(m.overview)
+	cur, top := -1, -1
+	for i, it := range items {
+		if it.id == p.cursor {
+			cur = i
+		}
+		if it.id == p.top {
+			top = i
+		}
+	}
+	if cur < 0 || top < 0 || top > cur {
+		return 0, false
+	}
+	return linesBetween(items, top, cur-1), true
+}
+
+// setCursorRow scrolls the timeline so the selected row sits row lines below
+// the first shown row, or as close as whole rows allow.
+func (m *Model) setCursorRow(w, row int) {
+	items := m.timelineItems(w)
+	p := m.pos(m.overview)
+	top := -1
+	for i, it := range items {
+		if it.id == p.cursor {
+			top = i
+		}
+	}
+	if top < 0 {
+		return
+	}
+	for n := 0; top > 0 && n+len(items[top-1].lines) <= row; {
+		top--
+		n += len(items[top].lines)
+	}
+	p.top = items[top].id
 }
 
 // open pushes the detail screen for an activity: an agent turn, a commit,
