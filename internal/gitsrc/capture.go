@@ -23,6 +23,12 @@ func (c *Collector) excluded(path string) bool {
 	return out == snapshot.Excluded
 }
 
+// sensitive reports whether a stored version's content must not be shown
+// as a snapshot: it, its path or its rename source is excluded.
+func (c *Collector) sensitive(v StoredVersion) bool {
+	return v.Snapshot == SnapExcluded || c.excluded(v.Path) || (v.OrigPath != "" && c.excluded(v.OrigPath))
+}
+
 // capture adds content to the new versions the last reconcile recorded:
 // the working file, read again only if it still has the content identity
 // the version was created with (so the stored bytes and the fingerprint
@@ -39,7 +45,7 @@ func (c *Collector) capture(ctx context.Context, co *checkout, guard []string, u
 			continue
 		}
 		path := r.Version.Path
-		if c.excluded(path) {
+		if c.excluded(path) || (r.Version.OrigPath != "" && c.excluded(r.Version.OrigPath)) {
 			r.Snapshot = SnapExcluded
 			if fi, err := os.Lstat(filepath.Join(co.path, path)); err == nil {
 				r.Size = fi.Size()

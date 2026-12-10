@@ -60,6 +60,9 @@ type Options struct {
 	Snapshots snapshot.Config
 	// Watch turns on filesystem-event wakeups; zero polls every interval.
 	Watch WatchOptions
+	// TempDir holds the short-lived files of frozen diffs (stored snapshot
+	// bytes); main sets the data directory. Empty means os.TempDir.
+	TempDir string
 }
 
 type verKey struct{ worktree, path string }
@@ -593,7 +596,11 @@ func (c *Collector) LoadDiff(ctx context.Context, req model.DiffRequest) model.D
 		v, ok, err := c.journal.Snapshot(ctx, req.VersionID)
 		if err == nil && ok {
 			sv = &v
-			if d, ok := c.frozen(ctx, req, v); ok {
+			if c.sensitive(v) {
+				// Excluded content is never shown as a snapshot, even when
+				// an older policy stored it or the HEAD side is reachable.
+				sv.Snapshot = SnapExcluded
+			} else if d, ok := c.frozen(ctx, req, v); ok {
 				return d
 			}
 		}
@@ -619,7 +626,7 @@ func (c *Collector) LoadDiff(ctx context.Context, req model.DiffRequest) model.D
 	d := c.liveDiff(ctx, lc, req, rec)
 	if req.Side != model.SideCommit && d.Unavailable == "" {
 		d.Tag = "live"
-		if sv != nil && sv.Snapshot == SnapExcluded {
+		if (sv != nil && sv.Snapshot == SnapExcluded) || c.excluded(req.Path) || (req.OrigPath != "" && c.excluded(req.OrigPath)) {
 			d.Tag = "live · not stored"
 		}
 	}

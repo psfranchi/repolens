@@ -123,7 +123,7 @@ func (g *gate) start() []model.Update {
 		if n, ok := m.(model.Notice); ok {
 			g.notes = append(g.notes, n.Text)
 		}
-	}, gitsrc.Options{Journal: g.j, Clock: g.clk.now, Snapshots: g.cfg})
+	}, gitsrc.Options{Journal: g.j, Clock: g.clk.now, Snapshots: g.cfg, TempDir: filepath.Dir(g.db)})
 	g.st = model.NewState()
 	loaded, err := g.s.LoadState(ctx, LoadOptions{Window: 14 * 24 * time.Hour, MaxActivities: 1000})
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -51,6 +52,7 @@ type liveRun struct {
 	Interval time.Duration
 	Store    *store.Store // history
 	Config   snapshot.Config
+	DataDir  string // private (0700), outside every checkout: frozen diff files
 }
 
 // cli carries run's environment; tests replace fixture and live so no
@@ -257,7 +259,7 @@ func (c cli) watch(dbPath string, paths []string, interval time.Duration, record
 			}
 		}
 	}
-	if err := c.live(liveRun{Repos: repos, Interval: interval, Store: s, Config: cfg}); err != nil {
+	if err := c.live(liveRun{Repos: repos, Interval: interval, Store: s, Config: cfg, DataDir: filepath.Dir(dbPath)}); err != nil {
 		fmt.Fprintln(c.stderr, "repolens:", err)
 		return 1
 	}
@@ -299,7 +301,7 @@ func runLive(r liveRun) error {
 	}
 	defer j.Close(context.Background())
 	c := gitsrc.NewWith(r.Repos, r.Interval, func(_ context.Context, msg any) { out.send(msg) },
-		gitsrc.Options{Journal: j, Snapshots: r.Config, Watch: watchOptions(r.Config.Watch)})
+		gitsrc.Options{Journal: j, Snapshots: r.Config, Watch: watchOptions(r.Config.Watch), TempDir: r.DataDir})
 	var dirs []string
 	for _, repo := range r.Repos {
 		dirs = append(dirs, repo.CommonDir)

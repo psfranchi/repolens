@@ -384,7 +384,9 @@ func (j *Journal) recordVersion(ctx context.Context, tx *sql.Tx, ref wtRef, r gi
 			return false, err
 		}
 		index, stored = sql.NullString{String: h, Valid: true}, true
-	case r.IndexOID != "":
+	case r.IndexOID != "" && r.Snapshot != gitsrc.SnapExcluded:
+		// Never for an excluded path: the cache may hold the same bytes
+		// staged earlier at an allowed path.
 		err := tx.QueryRowContext(ctx, `SELECT hash FROM git_blobs WHERE repo_id = ? AND oid = ?`, ref.repoID, r.IndexOID).Scan(&index)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, err

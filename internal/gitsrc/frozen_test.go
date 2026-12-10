@@ -19,17 +19,17 @@ func TestFrozenDiffIgnoresRepoConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TMPDIR", tmp)
-	d := frozenDiff(context.Background(), []byte("a\nb\nc\n"), []byte("a\nB\nc\n"))
+	d := frozenDiff(context.Background(), "", []byte("a\nb\nc\n"), []byte("a\nB\nc\n"))
 	if got := hunkText(d); got != " a\n-b\n+B\n c\n" {
 		t.Fatalf("diff = %q (%+v)", got, d)
 	}
-	if again := frozenDiff(context.Background(), []byte("a\nb\nc\n"), []byte("a\nB\nc\n")); hunkText(again) != hunkText(d) {
+	if again := frozenDiff(context.Background(), "", []byte("a\nb\nc\n"), []byte("a\nB\nc\n")); hunkText(again) != hunkText(d) {
 		t.Fatal("not deterministic")
 	}
 	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
 		t.Fatalf("temp dir left behind: %v", entries)
 	}
-	if d := frozenDiff(context.Background(), []byte("x"), []byte("x\x00y")); d.Unavailable != "binary file" {
+	if d := frozenDiff(context.Background(), "", []byte("x"), []byte("x\x00y")); d.Unavailable != "binary file" {
 		t.Fatalf("binary = %+v", d)
 	}
 }

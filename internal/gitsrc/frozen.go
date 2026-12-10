@@ -10,12 +10,14 @@ import (
 )
 
 // frozenDiff diffs two contents with `git diff --no-index` in a private
-// temporary directory (0700, removed afterwards). GIT_CEILING_DIRECTORIES
+// temporary directory (0700, removed afterwards) under tmp (the data
+// directory in the command, so stored bytes never land in a shared $TMPDIR;
+// empty means os.TempDir). GIT_CEILING_DIRECTORIES
 // stops repository discovery at the directory, so no repository's config
 // applies; the call goes through the hardened runner and ClassifyDiff like
 // every other diff. The output only depends on a and b.
-func frozenDiff(ctx context.Context, a, b []byte) model.Diff {
-	dir, err := os.MkdirTemp("", "repolens-diff-")
+func frozenDiff(ctx context.Context, tmp string, a, b []byte) model.Diff {
+	dir, err := os.MkdirTemp(tmp, "repolens-diff-")
 	if err != nil {
 		return model.Diff{Unavailable: "diff failed: " + err.Error()}
 	}
@@ -68,7 +70,7 @@ func (c *Collector) frozen(ctx context.Context, req model.DiffRequest, v StoredV
 	if !ok {
 		return model.Diff{}, false
 	}
-	d := frozenDiff(ctx, a, b)
+	d := frozenDiff(ctx, c.opt.TempDir, a, b)
 	at := v.ObservedAt.Local().Format("15:04")
 	d.Tag = "frozen " + at
 	switch {
