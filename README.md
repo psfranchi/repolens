@@ -37,8 +37,10 @@ agent workspaces and cloned repositories, and git can run programs named there:
 - per checkout: before its first scan RepoLens lists its config (listing runs nothing) and
   blanks every `filter.<name>.clean/smudge/process` and `diff.<name>.command/textconv` it defines,
   on every call; the list is re-read when one of those config files changes;
-- dirty submodules are not inspected (`--ignore-submodules=dirty`): that would run git inside
-  them under configuration that was never read.
+- git never runs inside a submodule, where configuration that was never read applies: dirty
+  submodules are not inspected (`--ignore-submodules=dirty`) and a submodule change is shown as
+  the commit ids it moved between (`--submodule=short`, `diff.submodule=short`,
+  `status.submoduleSummary=false`).
 
 A checkout whose helpers were neutralised shows `[helpers disabled]`: its status can differ from
 plain git (a file whose clean filter would hide a change shows as modified). Your global and system

@@ -433,17 +433,17 @@ func (c *Collector) LoadDiff(ctx context.Context, req model.DiffRequest) model.D
 	var args []string
 	switch req.Side {
 	case model.SideUnstaged:
-		args = []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "--", lit}
+		args = []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--ignore-submodules=dirty", "--", lit}
 	case model.SideStaged:
-		args = []string{"diff", "--cached", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--", lit}
+		args = []string{"diff", "--cached", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--", lit}
 		if req.OrigPath != "" {
 			args = append(args, ":(literal)"+req.OrigPath)
 		}
 	case model.SideUntracked:
 		// "./": a file named "-" would otherwise be read as stdin.
-		args = []string{"diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", "/dev/null", "./" + req.Path}
+		args = []string{"diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--", "/dev/null", "./" + req.Path}
 	case model.SideCommit:
-		args = []string{"show", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", "--diff-merges=first-parent", req.Commit, "--", lit}
+		args = []string{"show", "--format=", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--diff-merges=first-parent", req.Commit, "--", lit}
 	}
 	out, truncated, err := git(ctx, lc.path, lc.guard, maxDiffBytes, args...)
 	if err != nil && !(req.Side == model.SideUntracked && exitCode(err) == 1) {

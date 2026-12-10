@@ -24,6 +24,10 @@ var baseConfig = []string{
 	"-c", "core.fsmonitor=false",
 	"-c", "core.pager=cat",
 	"-c", "log.showSignature=false",
+	// Submodule diffs and summaries would run git inside the submodule,
+	// under its own config, which no guard has read.
+	"-c", "diff.submodule=short",
+	"-c", "status.submoduleSummary=false",
 }
 
 // guard neutralises the program-running drivers a checkout's own config
