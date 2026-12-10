@@ -151,3 +151,31 @@ func TestSchemaGolden(t *testing.T) {
 		t.Errorf("schema differs from %s (run go test ./internal/store -run SchemaGolden -update after adding a migration)", golden)
 	}
 }
+
+// Migrations run only under the monitor lock: a database a running monitor
+// holds is not migrated under it by another command.
+func TestOpenMigratesOnlyUnderLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "repolens.db")
+	lock, err := AcquireLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(path, Options{}); err == nil {
+		s.Close()
+		t.Fatal("migrated a database whose lock another holder has")
+	}
+	s, err := Open(path, Options{Locked: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	lock.Release()
+	// Up to date: opening needs no lock.
+	lock, _ = AcquireLock(path)
+	defer lock.Release()
+	if s, err := Open(path, Options{}); err != nil {
+		t.Fatalf("up-to-date database refused: %v", err)
+	} else {
+		s.Close()
+	}
+}

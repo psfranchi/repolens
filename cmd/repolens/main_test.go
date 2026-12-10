@@ -216,6 +216,12 @@ func TestSecondMonitorRefused(t *testing.T) {
 	if err := ensureDataDir(h.defaultDB()); err != nil {
 		t.Fatal(err)
 	}
+	// A running monitor has created (migrated) the database.
+	s, err := store.Open(h.defaultDB(), store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
 	l, err := store.AcquireLock(h.defaultDB())
 	if err != nil {
 		t.Fatal(err)

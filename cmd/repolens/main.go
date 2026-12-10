@@ -246,7 +246,7 @@ func (c cli) watch(dbPath string, paths []string, interval time.Duration, record
 		return c.fail(err)
 	}
 	defer lock.Release()
-	s, err := store.Open(dbPath, store.Options{})
+	s, err := store.Open(dbPath, store.Options{Locked: true})
 	if err != nil {
 		return c.fail(err)
 	}

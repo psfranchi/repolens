@@ -243,7 +243,7 @@ func (c cli) remove(db string, args []string) int {
 		defer lock.Release()
 	}
 	ctx := context.Background()
-	s, err := store.Open(dbPath, store.Options{})
+	s, err := store.Open(dbPath, store.Options{Locked: purge})
 	if err != nil {
 		return c.fail(err)
 	}
@@ -380,7 +380,7 @@ func (c cli) purge(db string, args []string) int {
 	}
 	defer lock.Release()
 	ctx := context.Background()
-	s, err := store.Open(dbPath, store.Options{})
+	s, err := store.Open(dbPath, store.Options{Locked: true})
 	if err != nil {
 		return c.fail(err)
 	}

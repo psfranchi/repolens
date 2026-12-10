@@ -25,6 +25,10 @@ type Options struct {
 	// Clock returns the current time; nil means time.Now. Tests inject a
 	// fake clock so stored timestamps are deterministic.
 	Clock func() time.Time
+	// Locked: the caller holds the monitor lock (AcquireLock). Otherwise a
+	// database that needs migrating is migrated only if the lock is free,
+	// taken for the migration.
+	Locked bool
 }
 
 // ErrClosed is returned by writes after Close.
@@ -80,7 +84,7 @@ func Open(path string, opt Options) (*Store, error) {
 		w.Close()
 		return nil, fmt.Errorf("open %s: %w", abs, err)
 	}
-	if err := migrate(context.Background(), w, abs, migrations); err != nil {
+	if err := migrateLocked(w, abs, opt.Locked); err != nil {
 		w.Close()
 		return nil, err
 	}
@@ -92,6 +96,34 @@ func Open(path string, opt Options) (*Store, error) {
 	s := &Store{path: abs, clock: opt.Clock, w: w, r: r, jobs: make(chan job, 64), done: make(chan struct{})}
 	go s.writer()
 	return s, nil
+}
+
+// migrateLocked migrates the database under the monitor lock, never under
+// a running monitor that has the old schema open.
+func migrateLocked(w *sql.DB, abs string, locked bool) error {
+	ctx := context.Background()
+	if !locked {
+		ms, err := loadMigrations(migrations)
+		if err != nil {
+			return err
+		}
+		cur, err := userVersion(ctx, w)
+		if err != nil {
+			return err
+		}
+		if cur < len(ms) {
+			l, err := AcquireLock(abs)
+			var le *LockedError
+			if errors.As(err, &le) {
+				return fmt.Errorf("database needs upgrading but a monitor is running (pid %d); quit it first", le.PID)
+			}
+			if err != nil {
+				return err
+			}
+			defer l.Release()
+		}
+	}
+	return migrate(ctx, w, abs, migrations)
 }
 
 // prepareFile creates the database directory (0700) and file (0600) so
