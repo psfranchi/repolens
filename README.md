@@ -88,6 +88,35 @@ the checkout's own), backing the previous file up to `<file>.repolens.bak`:
   entries moves those, and `hooks remove` warns that Codex will ask to trust them again
   (`/hooks`).
 
+## Agent events: what is stored
+
+Agent hooks send events to `repolens ingest`, which keeps only events whose working directory is
+inside a checkout you added (`repolens add`). The list lives in `roots.json` next to the
+database; `add`, `hooks install` and the monitor write it. Without a readable `roots.json` every
+event is dropped (and counted as a spool drop).
+
+- **Stored by default (metadata):** provider and session id, working directory, turn and tool
+  ids, tool names, subagent ids and types, status, exit codes, timings, the files the agent
+  reported changing inside your checkouts (including paths your exclusions match: their content
+  is never shown), and a summary per tool call: the first line of a shell command (nothing after
+  a `<<` heredoc) or the agent's own description of it, or the first line of an error, cut short
+  and redacted.
+- **Never stored:** file contents, edit strings, patch bodies, command output, and reported paths
+  outside your checkouts (for example `~/.ssh/config`).
+- **Prompt and response text is opt-in** per repository: `repolens add --agent-text <repo>` or
+  `repolens agent-text <repo> on` (redacted, at most 4 KiB each). Turning it off
+  (`agent-text <repo> off`) stops storing new text; text already stored stays until
+  `repolens purge`.
+- **Redaction is best effort:** common token shapes, secret-looking names given a value
+  (`API_KEY=…`, `password: …`, `--token …`), `Authorization` headers, URL credentials and private
+  key blocks are replaced with `[REDACTED]`, but a secret in an unusual shape can still be kept.
+  Avoid putting secrets on command lines.
+- **Where:** `$REPOLENS_DATA_DIR`, else `$XDG_DATA_HOME/repolens` (usually
+  `~/.local/share/repolens`): the database `repolens.db`, the hook spool `spool/` (drained into
+  the database by the monitor; files it cannot read go to `spool/quarantine/`), `roots.json` and
+  `ingest.log` (problems only, never payloads). Everything is private to your user and never
+  leaves the machine.
+
 ## Develop
 
 ```bash
