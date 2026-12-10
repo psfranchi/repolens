@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"time"
 )
 
@@ -32,6 +33,7 @@ type PurgeSummary struct {
 	Evicted      int64 // versions whose snapshot was evicted (SnapshotsOnly)
 	Blobs        int64
 	BlobBytes    int64 // stored snapshot bytes freed
+	Backups      int64 // migration backups (<db>.bak-v*), full copies deleted too
 }
 
 // Empty reports whether the purge touches nothing.
@@ -74,7 +76,22 @@ func (s *Store) Purge(ctx context.Context, scope PurgeScope, apply bool) (PurgeS
 	if errors.Is(err, errDryRun) {
 		err = nil
 	}
-	return sum, err
+	if err != nil {
+		return sum, err
+	}
+	baks, err := backupFiles(s.path)
+	if err != nil {
+		return sum, err
+	}
+	sum.Backups = int64(len(baks))
+	if apply {
+		for _, b := range baks {
+			if err := os.Remove(b); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return sum, err
+			}
+		}
+	}
+	return sum, nil
 }
 
 // inScope is a worktree_id filter for scope.RepoID (bound twice).

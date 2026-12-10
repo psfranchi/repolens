@@ -405,6 +405,7 @@ func (c cli) applyPurge(ctx context.Context, s *store.Store, scope store.PurgeSc
 	}{
 		{sum.Repos, "repositories"}, {sum.Worktrees, "worktrees"}, {sum.Observations, "activities"},
 		{sum.Versions, "file versions"}, {sum.Commits, "commits"}, {sum.Evicted, "evicted snapshots"},
+		{sum.Backups, "migration backups"},
 	} {
 		if p.n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", p.n, p.what))

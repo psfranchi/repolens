@@ -2,9 +2,11 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -181,4 +183,44 @@ func TestPurgeScopes(t *testing.T) {
 			t.Error("want error")
 		}
 	})
+}
+
+// Purge deletes migration backups too: each is a full copy of the history,
+// snapshot bytes included.
+func TestPurgeDeletesMigrationBackups(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "repolens.db")
+	s, err := Open(path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	marker := []byte("SECRET_MARKER_backup_1234567890")
+	if _, err := s.PutBlob(ctx, marker); err != nil {
+		t.Fatal(err)
+	}
+	// A backup left by a failed migration (or an older RepoLens).
+	if err := backup(ctx, s.w, path+".bak-v1"); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := s.Purge(ctx, PurgeScope{}, false)
+	if err != nil || sum.Backups != 1 {
+		t.Fatalf("dry run = %+v, %v; want 1 backup listed", sum, err)
+	}
+	if _, err := os.Stat(path + ".bak-v1"); err != nil {
+		t.Fatalf("dry run deleted the backup: %v", err)
+	}
+	if _, err := s.Purge(ctx, PurgeScope{}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Compact(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ents, _ := os.ReadDir(filepath.Dir(path))
+	for _, e := range ents {
+		b, _ := os.ReadFile(filepath.Join(filepath.Dir(path), e.Name()))
+		if bytes.Contains(b, marker) {
+			t.Errorf("%s still holds purged bytes", e.Name())
+		}
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,7 +18,10 @@ import (
 // Migrations are forward-only: migrations/NNNN_name.sql, applied in order,
 // each in its own transaction that also sets PRAGMA user_version = NNNN.
 // Before migrating a database that already has a schema, it is copied to
-// <db>.bak-v<N> (VACUUM INTO); rolling back means restoring that copy.
+// <db>.bak-v<N> (VACUUM INTO); rolling back means restoring that copy. The
+// copy holds every stored snapshot, so it is deleted once the migrated
+// database passes PRAGMA integrity_check, and kept only on failure. Purge
+// deletes any left over.
 //
 //go:embed migrations/*.sql
 var embedded embed.FS
@@ -94,8 +98,10 @@ func migrate(ctx context.Context, db *sql.DB, dbPath string, fsys fs.FS) error {
 	if cur == latest {
 		return nil
 	}
+	bak := ""
 	if cur > 0 {
-		if err := backup(ctx, db, fmt.Sprintf("%s.bak-v%d", dbPath, cur)); err != nil {
+		bak = fmt.Sprintf("%s.bak-v%d", dbPath, cur)
+		if err := backup(ctx, db, bak); err != nil {
 			return fmt.Errorf("backup before migrating: %w", err)
 		}
 	}
@@ -104,7 +110,30 @@ func migrate(ctx context.Context, db *sql.DB, dbPath string, fsys fs.FS) error {
 			return err
 		}
 	}
-	return nil
+	if bak == "" {
+		return nil
+	}
+	var check string
+	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&check); err != nil || check != "ok" {
+		return fmt.Errorf("integrity check after migrating failed (%q, %v); backup kept at %s", check, err, bak)
+	}
+	return os.Remove(bak)
+}
+
+// backupFiles lists the migration backups of the database at dbPath.
+func backupFiles(dbPath string) ([]string, error) {
+	ents, err := os.ReadDir(filepath.Dir(dbPath))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	prefix := filepath.Base(dbPath) + ".bak-v"
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), prefix) && !e.IsDir() {
+			out = append(out, filepath.Join(filepath.Dir(dbPath), e.Name()))
+		}
+	}
+	return out, nil
 }
 
 // apply runs one migration in a transaction, unless another process applied

@@ -109,6 +109,10 @@ func TestMigrateBackupAndBrokenRollsBack(t *testing.T) {
 	if v, _ := userVersion(ctx, db); v != 2 {
 		t.Errorf("user_version = %d, want 2", v)
 	}
+	// A verified migration leaves no full copy of the history behind.
+	if _, err := os.Stat(path + ".bak-v1"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("backup kept after a successful migration: %v", err)
+	}
 }
 
 func TestMigrationsNumbering(t *testing.T) {
