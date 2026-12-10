@@ -177,7 +177,7 @@ func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadIn
 		t.rec.paths = append(t.rec.paths, e.Path)
 		v := t.version(e, cur, now, from)
 		switch {
-		case had && old.Work == nfp.Work && headMoved:
+		case had && old.Work == nfp.Work && headMoved && headExplains(head, e.Path, old, nfp):
 			// Explained by the HEAD move (e.g. the staged half was committed).
 			u.Events = append(u.Events, model.Event{Version: &v})
 		case had && old.Work == nfp.Work && !resuming:
@@ -221,6 +221,20 @@ func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadIn
 	}
 	t.snap, t.fp = cur, fp
 	return u
+}
+
+// headExplains reports whether a HEAD move accounts for a path's changed
+// fingerprint: its HEAD blob changed, or a listed commit touched it. An
+// index change next to an unrelated commit is the user's own (staged).
+func headExplains(head *HeadInfo, path string, old, cur Fingerprint) bool {
+	if old.HeadOID != cur.HeadOID {
+		return true
+	}
+	if head == nil {
+		return false
+	}
+	_, ok := head.committedIn(path)
+	return ok
 }
 
 // gap queues a gap activity for the next update.

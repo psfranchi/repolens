@@ -186,6 +186,10 @@ func TestReconcile(t *testing.T) {
 			{files: []model.FileStatus{partial("a.txt")}},
 			{oid: oid2, files: []model.FileStatus{modified("a.txt")}, head: commitTo(oid2, "a.txt")}},
 			[]string{"commit[commit 2222222] fix", "-[a.txt@v2 Uncommitted]"}},
+		{"staged alongside an unrelated commit", []poll{
+			{files: []model.FileStatus{modified("a.txt"), staged("b.txt")}},
+			{oid: oid2, files: []model.FileStatus{staged("a.txt")}, index: map[string]string{"a.txt": "i2"}, head: commitTo(oid2, "b.txt")}},
+			[]string{"commit[commit 2222222] fix", "stage[a.txt@v2 Staged] ", "-[b.txt@v1 Committed]"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
