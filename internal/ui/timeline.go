@@ -30,7 +30,7 @@ func (f filter) keep(a model.Activity) bool {
 	case filterFiles:
 		return a.Type == model.ActivitySave || a.Type == model.ActivityStage
 	case filterCommits:
-		return a.Type == model.ActivityCommit
+		return a.Type == model.ActivityCommit || a.Type == model.ActivityHead
 	case filterAgent:
 		return a.Type == model.ActivityAgent || (a.Source != model.SourceManual && a.Source != model.SourceUnknown)
 	}
@@ -189,7 +189,7 @@ func (m *Model) activityWhat(a model.Activity, room int) string {
 	switch a.Type {
 	case model.ActivityCommit:
 		return a.CommitSHA + " " + a.Summary
-	case model.ActivityAgent:
+	case model.ActivityAgent, model.ActivityHead:
 		return a.Summary
 	}
 	what := strings.Join(a.Files, ", ")

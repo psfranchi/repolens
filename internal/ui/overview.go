@@ -87,6 +87,12 @@ func (m *Model) worktreeLines(wt model.Worktree, w int) []string {
 	review := styleGood.Render("clean")
 	if n := m.st.UnreadCount(wt.ID); n > 0 {
 		review = styleWarn.Render(fmt.Sprintf("%d to review", n))
+	} else if len(wt.Status) > 0 {
+		review = styleGood.Render("reviewed") // dirty, but every change seen
+	}
+	branchName := wt.Branch
+	if wt.Detached {
+		branchName = "HEAD " + wt.Head
 	}
 	last, hasLast := m.st.LastActivity(wt.ID)
 	when := ""
@@ -96,12 +102,15 @@ func (m *Model) worktreeLines(wt model.Worktree, w int) []string {
 	// Review count and elapsed time are reserved first; the branch gets what
 	// is left.
 	room := w - ansi.StringWidth(marker) - 2 - ansi.StringWidth(review) - 1 - ansi.StringWidth(when)
-	branch := ansi.Truncate(wt.Branch, max(room, 1), "…")
+	branch := ansi.Truncate(branchName, max(room, 1), "…")
 	line1 := spread(marker+branch+"  "+review, when, w)
 
 	var labels []string
 	if n := m.unackedIn(wt.ID); n > 0 {
 		labels = append(labels, label(styleNew, fmt.Sprintf("%d new", n)))
+	}
+	if m.live {
+		labels = append(labels, liveLabels(wt, w)...)
 	}
 	if len(wt.UnseenCommits) > 0 {
 		labels = append(labels, label(styleWarn, "unseen commit"))
@@ -129,6 +138,35 @@ func (m *Model) worktreeLines(wt model.Worktree, w int) []string {
 		}
 	}
 	return lines
+}
+
+// liveLabels describe a live checkout's git state: status counts, HEAD
+// state and refresh problems.
+func liveLabels(wt model.Worktree, w int) []string {
+	var out []string
+	staged, unstaged, untracked, conflicted := wt.StatusCounts()
+	for _, c := range []struct {
+		n    int
+		what string
+	}{{staged, "staged"}, {unstaged, "modified"}, {untracked, "untracked"}, {conflicted, "conflicted"}} {
+		if c.n > 0 {
+			out = append(out, label(styleInfo, fmt.Sprintf("%d %s", c.n, c.what)))
+		}
+	}
+	if wt.Detached {
+		out = append(out, label(styleWarn, "detached"))
+	}
+	if wt.Unborn {
+		out = append(out, label(styleDim, "no commits"))
+	}
+	if wt.Err != "" {
+		msg := ansi.Truncate(wt.Err, max(w-16, 10), "…")
+		out = append(out, label(styleDel, "error: "+msg))
+	}
+	if wt.Stale {
+		out = append(out, label(styleWarn, "stale"))
+	}
+	return out
 }
 
 // wrapLabels lays labels out on indented lines without ever cutting one, then
@@ -169,6 +207,8 @@ func (m *Model) activityBrief(a model.Activity) string {
 		return "commit " + a.CommitSHA + " " + a.Summary
 	case model.ActivityAgent:
 		return string(a.Source) + ": " + a.Summary
+	case model.ActivityHead:
+		return a.Summary
 	}
 	files := make([]string, len(a.Files))
 	for i, f := range a.Files {

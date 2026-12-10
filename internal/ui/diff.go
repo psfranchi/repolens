@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -63,6 +64,9 @@ func (m *Model) diffLayout(s screen, w int) (header, body []string) {
 	header = append(header, wrapPath(v.Path, w)...)
 
 	from, to := m.st.Comparison(v)
+	if m.live { // live diffs compare git states, not earlier versions
+		from, to = v.From, v.To
+	}
 	header = append(header, styleInfo.Render(from+" → "+to))
 
 	labels := []string{label(styleTitle, v.Label())}
@@ -90,8 +94,21 @@ func (m *Model) diffLayout(s screen, w int) (header, body []string) {
 		header = append(header, styleGood.Render(s.note))
 	}
 	header = append(header, styleDim.Render(strings.Repeat("─", w)))
-	return header, renderDiffBody(v.Path, v.Diff, s.context)
+	if !present(v.StagedDiff) {
+		return header, renderDiffBody(v.Path, v.Diff, s.context)
+	}
+	body = append(body, styleInfo.Render("HEAD → index (staged)"))
+	body = append(body, renderDiffBody(v.Path, v.StagedDiff, s.context)...)
+	body = append(body, "", styleInfo.Render("Index → working tree (unstaged)"))
+	if !present(v.Diff) {
+		return header, append(body, styleDim.Render("  no unstaged changes"))
+	}
+	return header, append(body, renderDiffBody(v.Path, v.Diff, s.context)...)
 }
+
+// present reports whether a diff side has something to show: hunks, a
+// pending load or a reason it cannot be shown.
+func present(d model.Diff) bool { return d.Lazy || d.Unavailable != "" || len(d.Hunks) > 0 }
 
 func commitState(v model.FileVersion) string {
 	switch v.State {
@@ -101,6 +118,10 @@ func commitState(v model.FileVersion) string {
 		return "partially staged, not committed"
 	case model.Committed:
 		return "committed in " + v.CommitSHA
+	case model.Untracked:
+		return "untracked, not committed"
+	case model.Resolved:
+		return "no longer changed"
 	}
 	return "not committed"
 }
@@ -122,6 +143,9 @@ func window(header, body []string, scroll, h int) []string {
 // renderDiffBody renders hunks with ctx context lines around each change, or
 // a placeholder naming path, size and reason when no preview is available.
 func renderDiffBody(path string, d model.Diff, ctx int) []string {
+	if d.Lazy {
+		return []string{styleDim.Render("  loading…")}
+	}
 	if d.Unavailable != "" {
 		return []string{
 			styleWarn.Render("Preview unavailable"),
@@ -191,4 +215,85 @@ func plural(n int, word string) string {
 		return word
 	}
 	return word + "s"
+}
+
+// diffLoadedMsg carries a lazy diff loaded by the live source.
+type diffLoadedMsg struct {
+	key     string
+	version string // version ID; empty for a commit file
+	staged  bool
+	sha     string // commit file
+	path    string
+	diff    model.Diff
+}
+
+func (m *Model) diffLoaded(msg diffLoadedMsg) {
+	delete(m.inflight, msg.key)
+	if msg.version != "" {
+		m.st.SetVersionDiff(msg.version, msg.staged, msg.diff)
+		return
+	}
+	m.st.SetCommitFileDiff(msg.sha, msg.path, msg.diff)
+}
+
+// loadCurrent requests the lazy sides of the file shown on the top detail
+// screen, once each while a load is in flight.
+func (m *Model) loadCurrent() tea.Cmd {
+	if m.loadDiff == nil || len(m.stack) == 0 {
+		return nil
+	}
+	top := m.stack[len(m.stack)-1]
+	var cmds []tea.Cmd
+	switch top.kind {
+	case screenDiff:
+		v := m.st.Versions[top.files[top.idx]]
+		req := model.DiffRequest{Worktree: v.Worktree, Path: v.Path, VersionSeq: v.Seq}
+		if v.StagedDiff.Lazy {
+			r := req
+			r.Side, r.OrigPath = model.SideStaged, m.origPath(v.Worktree, v.Path)
+			cmds = append(cmds, m.load(r, diffLoadedMsg{version: v.ID, staged: true}))
+		}
+		if v.Diff.Lazy {
+			r := req
+			r.Side = model.SideUnstaged
+			if v.State == model.Untracked {
+				r.Side = model.SideUntracked
+			}
+			cmds = append(cmds, m.load(r, diffLoadedMsg{version: v.ID}))
+		}
+	case screenCommit:
+		c := m.st.Commits[top.sha]
+		if top.idx < len(c.Files) && c.Files[top.idx].Diff.Lazy {
+			f := c.Files[top.idx]
+			r := model.DiffRequest{Worktree: c.Worktree, Path: f.Path, Commit: c.SHA, Side: model.SideCommit}
+			cmds = append(cmds, m.load(r, diffLoadedMsg{sha: c.SHA, path: f.Path}))
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+// load returns a command loading one diff, or nil when it is in flight.
+func (m *Model) load(req model.DiffRequest, msg diffLoadedMsg) tea.Cmd {
+	msg.key = fmt.Sprintf("%s|%s|%t|%s|%s", msg.version, msg.sha, msg.staged, msg.path, req.Path)
+	if m.inflight[msg.key] {
+		return nil
+	}
+	m.inflight[msg.key] = true
+	load := m.loadDiff
+	return func() tea.Msg {
+		msg.diff = load(context.Background(), req)
+		return msg
+	}
+}
+
+// origPath is the rename source of a path in the worktree's status.
+func (m *Model) origPath(worktree, path string) string {
+	if w, ok := m.st.Worktree(worktree); ok {
+		for _, f := range w.Status {
+			if f.Path == path {
+				return f.OrigPath
+			}
+		}
+	}
+	return ""
 }

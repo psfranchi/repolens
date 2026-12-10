@@ -1,9 +1,10 @@
 // Package ui is the RepoLens Bubble Tea interface. It renders a model.State
 // and never touches Git, the filesystem or storage: data comes from fixture
-// scenarios now and from collectors later.
+// scenarios or, live, as model.Update messages plus a LoadDiff function.
 package ui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -49,13 +50,20 @@ type screen struct {
 // activities never moves the cursor or the scroll.
 type listPos struct{ cursor, top string }
 
-// Config wires a scenario (or, later, live data) into the UI.
+// Config wires a scenario or a live source into the UI.
 type Config struct {
 	State  *model.State
 	Script []model.Event // ascending At offsets from Now
 	Now    time.Time     // fixed clock; elapsed times are relative to it
 	Speed  float64       // script playback speed; 0 = manual step only
 	Name   string        // scenario name shown in the header
+
+	// Live mode: model.Update messages arrive from a collector, the clock
+	// ticks every second and lazy diffs are loaded on demand.
+	Live     bool
+	LoadDiff func(context.Context, model.DiffRequest) model.Diff
+	Source   string        // header label, e.g. "live: 2 repos"
+	Interval time.Duration // poll interval shown in the status line
 }
 
 // Model is the root Bubble Tea model.
@@ -79,6 +87,12 @@ type Model struct {
 	expanded      map[string]bool
 	following     bool
 	unacked       map[string]bool // activity IDs not yet seen by the reader
+
+	live     bool
+	loadDiff func(context.Context, model.DiffRequest) model.Diff
+	source   string
+	interval time.Duration
+	inflight map[string]bool // lazy diffs being loaded, by diffKey
 }
 
 // New builds the root model.
@@ -88,6 +102,8 @@ func New(cfg Config) *Model {
 		name: cfg.Name, keys: newKeyMap(), width: 80, height: 24,
 		timelines: map[string]*listPos{}, expanded: map[string]bool{}, unacked: map[string]bool{},
 		following: true,
+		live:      cfg.Live, loadDiff: cfg.LoadDiff, source: cfg.Source, interval: cfg.Interval,
+		inflight: map[string]bool{},
 	}
 	if ids := m.st.WorktreeIDs(); len(ids) > 0 {
 		m.overview = ids[0]
@@ -98,8 +114,20 @@ func New(cfg Config) *Model {
 
 type scriptTickMsg struct{ idx int }
 
-// Init starts scripted playback when Speed > 0.
-func (m *Model) Init() tea.Cmd { return m.scheduleFrom(-1) }
+// clockMsg advances the live clock.
+type clockMsg time.Time
+
+// Init starts scripted playback when Speed > 0, and the clock when live.
+func (m *Model) Init() tea.Cmd {
+	if m.live {
+		return tea.Batch(m.scheduleFrom(-1), clockTick())
+	}
+	return m.scheduleFrom(-1)
+}
+
+func clockTick() tea.Cmd {
+	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return clockMsg(t) })
+}
 
 // scheduleFrom schedules the tick for m.next, timed from script event prev
 // (-1 = start).
@@ -132,11 +160,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.applyNext()
 		}
 		cmd = m.scheduleFrom(msg.idx)
+	case clockMsg:
+		m.now = time.Time(msg)
+		cmd = clockTick()
+	case model.Update:
+		m.applyLive(msg)
+	case diffLoadedMsg:
+		m.diffLoaded(msg)
 	case tea.KeyPressMsg:
 		cmd = m.handleKey(msg)
 	}
 	m.sync()
-	return m, cmd
+	return m, tea.Batch(cmd, m.loadCurrent())
 }
 
 func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -169,9 +204,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-// applyNext applies the next scripted event. While the reader is on a detail
-// screen, paused, looking at another worktree, or filtering the event out, the
-// event only bumps the "new" counter and never moves a cursor.
+// applyNext applies the next scripted event.
 func (m *Model) applyNext() {
 	if m.next >= len(m.script) {
 		return
@@ -181,8 +214,64 @@ func (m *Model) applyNext() {
 	if t := m.start.Add(e.At); t.After(m.now) {
 		m.now = t
 	}
+	m.applyEvent(e)
+}
+
+// applyLive applies a collector update. The worktree header changes in place;
+// a removed worktree hands the selection to its neighbour and closes detail
+// screens showing it. Events go through applyEvent like scripted ones.
+func (m *Model) applyLive(u model.Update) {
+	if u.Removed {
+		m.removeWorktree(u.Worktree.ID)
+		return
+	}
+	m.st.ApplyUpdate(model.Update{Worktree: u.Worktree})
+	for _, e := range u.Events {
+		if e.Activity.End.After(m.now) {
+			m.now = e.Activity.End
+		}
+		m.applyEvent(e)
+	}
+}
+
+func (m *Model) removeWorktree(id string) {
+	ids := m.st.WorktreeIDs()
+	i := indexOf(ids, id)
+	m.st.ApplyUpdate(model.Update{Worktree: model.Worktree{ID: id}, Removed: true})
+	if i < 0 {
+		return
+	}
+	if m.overview == id {
+		rest := m.st.WorktreeIDs()
+		m.overview = ""
+		if len(rest) > 0 {
+			m.overview = rest[min(i, len(rest)-1)]
+		}
+	}
+	kept := m.stack[:0]
+	for _, s := range m.stack {
+		if s.worktree != id {
+			kept = append(kept, s)
+		}
+	}
+	m.stack = kept
+	for aid := range m.unacked {
+		if a, ok := m.st.Activity(aid); ok && a.Worktree == id {
+			delete(m.unacked, aid)
+		}
+	}
+}
+
+// applyEvent adds an event to the state. While the reader is on a detail
+// screen, paused, looking at another worktree, or filtering the event out, the
+// event only bumps the "new" counter and never moves a cursor. Events without
+// an activity (a version changing state) only update the state.
+func (m *Model) applyEvent(e model.Event) {
 	m.st.Apply(e)
 	id := e.Activity.ID
+	if id == "" {
+		return
+	}
 	if m.following && len(m.stack) == 0 && e.Activity.Worktree == m.overview && m.filter.keep(e.Activity) {
 		m.pos(m.overview).cursor = id
 		return
@@ -316,6 +405,9 @@ func (m *Model) renderHeader() string {
 	if m.name != "" {
 		left += styleDim.Render("  scenario: " + m.name)
 	}
+	if m.source != "" {
+		left += styleDim.Render("  " + m.source)
+	}
 	return spread(left, "? help", m.width)
 }
 
@@ -335,12 +427,31 @@ func (m *Model) renderStatus() string {
 	if len(m.stack) == 0 {
 		parts = append(parts, "filter: "+m.filter.String())
 	}
-	parts = append(parts, fmt.Sprintf("script %d/%d", m.next, len(m.script)))
+	if len(m.script) > 0 {
+		parts = append(parts, fmt.Sprintf("script %d/%d", m.next, len(m.script)))
+	}
+	if m.live {
+		parts = append(parts, fmt.Sprintf("poll %s · last %s", m.interval, m.slowestRefresh().Round(time.Millisecond)))
+	}
 	return strings.Join(parts, " · ")
+}
+
+// slowestRefresh is the longest last refresh across live worktrees.
+func (m *Model) slowestRefresh() time.Duration {
+	var d time.Duration
+	for _, p := range m.st.Projects {
+		for _, w := range p.Worktrees {
+			d = max(d, w.RefreshTook)
+		}
+	}
+	return d
 }
 
 func (m *Model) renderHints() string {
 	k := m.keys
+	if len(m.script) == 0 {
+		k.Step.SetEnabled(false)
+	}
 	if len(m.stack) > 0 {
 		switch m.stack[len(m.stack)-1].kind {
 		case screenDiff:
@@ -379,15 +490,19 @@ func (m *Model) renderHelp(w, h int) []string {
 		{"+ -", "more / less diff context"},
 		{"r", "mark this file version reviewed (newer stay unread)"},
 		{"t", "from a commit, back to its worktree timeline"},
-		{".", "inject the next scripted event (demo)"},
-		{"?", "close help"},
-		{"q", "quit"},
 	}
+	if len(m.script) > 0 {
+		rows = append(rows, [2]string{".", "inject the next scripted event (demo)"})
+	}
+	rows = append(rows, [2]string{"?", "close help"}, [2]string{"q", "quit"})
 	out := []string{styleTitle.Render("HELP")}
 	for _, r := range rows {
 		out = append(out, fmt.Sprintf("  %-8s %s", r[0], r[1]))
 	}
 	out = append(out, styleDim.Render("  labels: [N to review] [unseen commit] [dirty at start] [active] [idle] [linked] [N new]"))
+	if m.live {
+		out = append(out, styleDim.Render("  live: [N staged] [N modified] [N untracked] [N conflicted] [detached] [no commits] [error: …] [stale]"))
+	}
 	if len(out) > h {
 		out = out[:h]
 	}

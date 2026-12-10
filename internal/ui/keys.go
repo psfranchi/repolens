@@ -46,8 +46,14 @@ func newKeyMap() keyMap {
 // hints renders "key desc" pairs for the status bar within w cells. Bindings
 // are listed in priority order: when they do not all fit, the lowest-priority
 // ones are dropped whole, never cut, and "? help" is always kept.
-func hints(w int, bs ...key.Binding) string {
+func hints(w int, all ...key.Binding) string {
 	const sep = "  "
+	var bs []key.Binding
+	for _, b := range all {
+		if b.Enabled() {
+			bs = append(bs, b)
+		}
+	}
 	text := func(b key.Binding) string { return b.Help().Key + " " + b.Help().Desc }
 	isHelp := func(b key.Binding) bool { return b.Help().Key == "?" }
 	used, n := 0, 0 // cells and hints kept so far
