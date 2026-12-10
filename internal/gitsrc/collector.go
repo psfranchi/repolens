@@ -620,7 +620,7 @@ func (c *Collector) scan(ctx context.Context, co *checkout, now time.Time) (mode
 	}
 	var back []CommitInfo
 	if co.first && co.record && !co.tr.started && !snap.Unborn {
-		if back, err = backfill(ctx, co.path, g.args, c.opt.Snapshots.BackfillCommits); err != nil {
+		if back, err = backfill(ctx, co.path, g.args, c.opt.Snapshots.BackfillCommits, co.otherHeads(ctx)); err != nil {
 			return model.Update{}, err
 		}
 	}
@@ -639,6 +639,26 @@ func (c *Collector) scan(ctx context.Context, co *checkout, now time.Time) (mode
 	}
 	c.mu.Unlock()
 	return u, nil
+}
+
+// otherHeads lists the HEADs of the repository's other worktrees when co
+// is a linked worktree: their history is the main checkout's (or theirs) to
+// list, not this one's. A listing failure leaves nothing out.
+func (co *checkout) otherHeads(ctx context.Context) []string {
+	if !co.tr.ident.Linked {
+		return nil
+	}
+	entries, err := co.repo.list(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.HEAD != "" && filepath.Clean(e.Path) != filepath.Clean(co.path) {
+			out = append(out, e.HEAD)
+		}
+	}
+	return out
 }
 
 // fingerprints identifies every path in the snapshot, hashing the working

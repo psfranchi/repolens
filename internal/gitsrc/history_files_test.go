@@ -21,7 +21,7 @@ func TestChangedFilesRenamesAndOddNames(t *testing.T) {
 	gitT(t, dir, "commit", "-qm", "rename")
 	gitT(t, dir, "commit", "-q", "--allow-empty", "-m", "empty")
 	head := strings.TrimSpace(gitT(t, dir, "rev-parse", "HEAD~1"))
-	files, err := changedFiles(context.Background(), dir, nil, "HEAD~2..HEAD", 10, true)
+	files, err := changedFiles(context.Background(), dir, nil, []string{"HEAD~2..HEAD"}, 10, true)
 	if err != nil {
 		t.Fatal(err)
 	}

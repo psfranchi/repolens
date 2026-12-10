@@ -313,7 +313,7 @@ func (m *Model) activityWhat(a model.Activity, room int) string {
 	}
 	switch a.Type {
 	case model.ActivityCommit:
-		return kind + a.CommitSHA + " " + a.Summary
+		return kind + a.CommitSHA + " " + commitSummary(a)
 	case model.ActivityAgent, model.ActivityHead:
 		return kind + a.Summary
 	}
@@ -325,6 +325,15 @@ func (m *Model) activityWhat(a model.Activity, room int) string {
 		what += " " + m.st.Versions[id].Label()
 	}
 	return what
+}
+
+// legacyBackfill prefixed backfilled commit summaries recorded before the
+// [pre] tag existed.
+const legacyBackfill = "before monitoring: "
+
+// commitSummary is a commit row's subject.
+func commitSummary(a model.Activity) string {
+	return strings.TrimPrefix(a.Summary, legacyBackfill)
 }
 
 func (m *Model) syncTimeline(w, h int) {

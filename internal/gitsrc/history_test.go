@@ -159,3 +159,18 @@ func TestHeadInfoTransientErrorIsNotRewrite(t *testing.T) {
 		t.Fatalf("missing previous HEAD = %+v, %v", h, err)
 	}
 }
+
+// A known HEAD git no longer has (gc'd) does not fail the backfill.
+func TestBackfillIgnoresMissingKnownHead(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "a\n"})
+	commitEmpty(t, dir, "two")
+	cs, err := backfill(context.Background(), dir, nil, 5, []string{strings.Repeat("1", 40)})
+	if err != nil || len(cs) != 2 {
+		t.Fatalf("backfill = %d commits, %v", len(cs), err)
+	}
+	base := strings.TrimSpace(gitT(t, dir, "rev-parse", "HEAD~1"))
+	if cs, err = backfill(context.Background(), dir, nil, 5, []string{base}); err != nil || len(cs) != 1 || cs[0].Subject != "two" {
+		t.Fatalf("backfill past a known HEAD = %+v, %v", cs, err)
+	}
+}

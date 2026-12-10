@@ -371,7 +371,7 @@ func TestGateBackfill(t *testing.T) {
 			subjects = append(subjects, a.Summary)
 		}
 	}
-	if strings.Join(subjects, "|") != "before monitoring: three|before monitoring: two" {
+	if strings.Join(subjects, "|") != "three|two" {
 		t.Fatalf("backfilled %q", subjects)
 	}
 	w, _ := g.st.Worktree(g.id)
@@ -613,5 +613,48 @@ func TestGateReviewPersists(t *testing.T) {
 	}
 	if len(g.st.ToReview(g.id)) != 0 {
 		t.Fatalf("to review = %+v", g.st.ToReview(g.id))
+	}
+}
+
+// D2: a linked worktree enrolled for the first time lists only the commits
+// no other worktree's HEAD already reaches, without the "before monitoring"
+// prefix in the row text.
+func TestGateBackfillLinkedWorktreeSkipsSharedHistory(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "a\n"})
+	for i, s := range []string{"two", "three"} {
+		writeFile(t, dir, "a.txt", strings.Repeat("a\n", i+2))
+		gitIn(t, dir, "commit", "-qam", s)
+	}
+	linked := filepath.Join(filepath.Dir(dir), "linked")
+	gitIn(t, dir, "worktree", "add", "-q", "-b", "side", linked)
+	writeFile(t, linked, "b.txt", "b\n")
+	gitIn(t, linked, "add", "b.txt")
+	gitIn(t, linked, "commit", "-qm", "side only")
+	g := newGate(t, dir)
+	g.cfg.BackfillCommits = 5
+	ups := g.start()
+	subjects := func(id string) string {
+		var out []string
+		for _, a := range g.st.Timeline(id) {
+			if a.Type == model.ActivityCommit {
+				out = append(out, a.Summary)
+			}
+		}
+		return strings.Join(out, "|")
+	}
+	if got := subjects(g.id); got != "three|two|init" {
+		t.Fatalf("main backfill %q", got)
+	}
+	var lid string
+	for _, u := range ups {
+		if u.Worktree.Linked {
+			lid = u.Worktree.ID
+		}
+	}
+	if lid == "" {
+		t.Fatal("linked worktree not enrolled")
+	}
+	if got := subjects(lid); got != "side only" {
+		t.Fatalf("linked backfill %q, want only its own commit", got)
 	}
 }

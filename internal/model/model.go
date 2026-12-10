@@ -456,7 +456,13 @@ func (s *State) Apply(e Event) {
 		s.Versions[v.ID] = v
 	}
 	if e.Commit != nil {
-		s.Commits[e.Commit.SHA] = *e.Commit
+		c := *e.Commit
+		if old, ok := s.Commits[c.SHA]; ok && c.Backfilled && !old.Backfilled {
+			// Another worktree sharing the history lists it at its
+			// enrollment: it was seen landing, it is not [pre].
+			c = old
+		}
+		s.Commits[c.SHA] = c
 		if w, ok := s.Worktree(e.Commit.Worktree); ok && !e.Restored && !e.Commit.Backfilled {
 			w.Head = e.Commit.SHA
 			w.UnseenCommits = append(w.UnseenCommits, e.Commit.SHA)

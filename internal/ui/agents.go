@@ -364,7 +364,7 @@ func (m *Model) interactionLayout(s screen, w int) ([]string, int) {
 	if len(commits) > 0 {
 		lines = append(lines, "", styleTitle.Render("COMMITS"))
 		for _, c := range commits {
-			lines = append(lines, "  "+c.CommitSHA+" "+c.Summary)
+			lines = append(lines, "  "+c.CommitSHA+" "+commitSummary(c))
 		}
 	}
 	if s.note != "" {

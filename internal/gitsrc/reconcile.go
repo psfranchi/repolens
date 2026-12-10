@@ -80,11 +80,10 @@ const (
 
 // Labels of versions and activities first seen after a restart.
 const (
-	resumedFrom   = "changed while RepoLens was not running"
-	startupFrom   = "At startup (dirty)"
-	notRunning    = "RepoLens was not running"
-	wasSuspended  = "RepoLens was suspended"
-	beforeMonitor = "before monitoring: "
+	resumedFrom  = "changed while RepoLens was not running"
+	startupFrom  = "At startup (dirty)"
+	notRunning   = "RepoLens was not running"
+	wasSuspended = "RepoLens was suspended"
 )
 
 func newTracker(ident model.Worktree, r Resume) *tracker {
@@ -356,7 +355,7 @@ func (t *tracker) backfill(u *model.Update, cs []CommitInfo) {
 		c := t.commit(ci)
 		c.Backfilled = true
 		a := model.Activity{ID: t.nextID(), Worktree: t.ident.ID, Type: model.ActivityCommit, Source: model.SourceUnknown,
-			Start: ci.AuthorTime, End: ci.AuthorTime, CommitSHA: c.SHA, Summary: beforeMonitor + ci.Subject}
+			Start: ci.AuthorTime, End: ci.AuthorTime, CommitSHA: c.SHA, Summary: ci.Subject}
 		for _, f := range c.Files {
 			a.Files = append(a.Files, f.Path)
 		}

@@ -151,11 +151,17 @@ func isAncestor(ctx context.Context, dir string, guard []string, a, b string) (b
 // listCommits lists the newest n commits of rng, oldest first, with the
 // paths each changed, and how many older ones rng has beyond them.
 func listCommits(ctx context.Context, dir string, guard []string, rng string, n int, firstParent bool) ([]CommitInfo, int, error) {
+	return listRevs(ctx, dir, guard, []string{rng}, n, firstParent)
+}
+
+// listRevs is listCommits for a revision list ("HEAD", "^<oid>" ...).
+// Revisions git does not know are ignored.
+func listRevs(ctx context.Context, dir string, guard []string, revs []string, n int, firstParent bool) ([]CommitInfo, int, error) {
 	args := []string{"log", "-z", headFormat, fmt.Sprintf("--max-count=%d", n)}
 	if firstParent {
 		args = append(args, "--first-parent")
 	}
-	out, truncated, err := git(ctx, dir, guard, maxListBytes, append(args, rng, "--")...)
+	out, truncated, err := git(ctx, dir, guard, maxListBytes, append(append(args, "--ignore-missing"), append(revs, "--")...)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -166,7 +172,7 @@ func listCommits(ctx context.Context, dir string, guard []string, rng string, n 
 	if err != nil {
 		return nil, 0, err
 	}
-	files, err := changedFiles(ctx, dir, guard, rng, n, firstParent)
+	files, err := changedFiles(ctx, dir, guard, revs, n, firstParent)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -177,7 +183,7 @@ func listCommits(ctx context.Context, dir string, guard []string, rng string, n 
 	}
 	more := 0
 	if len(recs) == n {
-		total, err := countCommits(ctx, dir, guard, rng, firstParentArg(firstParent)...)
+		total, err := countRevs(ctx, dir, guard, revs, firstParentArg(firstParent)...)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -202,11 +208,11 @@ func firstParentArg(on bool) []string {
 // makes an empty field, which no path can be), then "\n<path>\x00" for the
 // first path and "<path>\x00" for the rest. Headers and paths are told apart
 // by position, never by content.
-func changedFiles(ctx context.Context, dir string, guard []string, rng string, n int, firstParent bool) (map[string][]string, error) {
+func changedFiles(ctx context.Context, dir string, guard []string, revs []string, n int, firstParent bool) (map[string][]string, error) {
 	args := []string{"log", "-z", "--name-only", "--no-renames", "--root", "--format=%x00%x01%H", "--diff-merges=first-parent",
-		fmt.Sprintf("--max-count=%d", n)}
+		fmt.Sprintf("--max-count=%d", n), "--ignore-missing"}
 	args = append(args, firstParentArg(firstParent)...)
-	out, truncated, err := git(ctx, dir, guard, maxListBytes, append(args, rng, "--")...)
+	out, truncated, err := git(ctx, dir, guard, maxListBytes, append(args, append(revs, "--")...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -239,8 +245,12 @@ func parseChangedFiles(fields []string) map[string][]string {
 }
 
 func countCommits(ctx context.Context, dir string, guard []string, rng string, extra ...string) (int, error) {
-	args := append([]string{"rev-list", "--count"}, extra...)
-	out, _, err := git(ctx, dir, guard, 1<<10, append(args, rng, "--")...)
+	return countRevs(ctx, dir, guard, []string{rng}, extra...)
+}
+
+func countRevs(ctx context.Context, dir string, guard []string, revs []string, extra ...string) (int, error) {
+	args := append([]string{"rev-list", "--count", "--ignore-missing"}, extra...)
+	out, _, err := git(ctx, dir, guard, 1<<10, append(args, append(revs, "--")...)...)
 	if err != nil {
 		return 0, err
 	}
@@ -248,11 +258,17 @@ func countCommits(ctx context.Context, dir string, guard []string, rng string, e
 }
 
 // backfill lists the newest n commits of HEAD for a checkout enrolled for
-// the first time.
-func backfill(ctx context.Context, dir string, guard []string, n int) ([]CommitInfo, error) {
+// the first time, leaving out those the known HEADs (other worktrees of the
+// repository) already reach: a linked worktree lists only its own commits.
+// A known HEAD git no longer has is ignored.
+func backfill(ctx context.Context, dir string, guard []string, n int, known []string) ([]CommitInfo, error) {
 	if n <= 0 {
 		return nil, nil
 	}
-	cs, _, err := listCommits(ctx, dir, guard, "HEAD", n, false)
+	revs := []string{"HEAD"}
+	for _, oid := range known {
+		revs = append(revs, "^"+oid)
+	}
+	cs, _, err := listRevs(ctx, dir, guard, revs, n, false)
 	return cs, err
 }

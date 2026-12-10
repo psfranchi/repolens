@@ -247,3 +247,23 @@ func TestReattributeBeforeActivity(t *testing.T) {
 		t.Errorf("a2 = %+v", a2)
 	}
 }
+
+// A commit one worktree saw land stays a live commit when another worktree
+// sharing the history lists it as backfill at its enrollment (D1: live
+// commits showed [pre]).
+func TestBackfillNeverDowngradesLiveCommit(t *testing.T) {
+	s := NewState()
+	s.ApplyUpdate(Update{Worktree: Worktree{ID: "main", Project: "p"}})
+	s.ApplyUpdate(Update{Worktree: Worktree{ID: "linked", Project: "p", Linked: true}})
+	s.Apply(Event{Commit: &Commit{SHA: "3b340b3", Worktree: "main", Subject: "s"}})
+	s.Apply(Event{Commit: &Commit{SHA: "3b340b3", Worktree: "linked", Subject: "s", Backfilled: true}})
+	if c := s.Commits["3b340b3"]; c.Backfilled || c.Worktree != "main" {
+		t.Fatalf("live commit overwritten by a backfill: %+v", c)
+	}
+	// Backfilled first, then seen landing elsewhere: no longer [pre].
+	s.Apply(Event{Commit: &Commit{SHA: "aaaaaaa", Worktree: "linked", Backfilled: true}})
+	s.Apply(Event{Commit: &Commit{SHA: "aaaaaaa", Worktree: "main"}})
+	if c := s.Commits["aaaaaaa"]; c.Backfilled {
+		t.Fatalf("commit seen landing still backfilled: %+v", c)
+	}
+}
