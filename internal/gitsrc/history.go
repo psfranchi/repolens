@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -58,6 +59,9 @@ func headInfo(ctx context.Context, dir string, guard []string, oid string, prev 
 		fwd, err := isAncestor(ctx, dir, guard, prev.OID, oid)
 		switch {
 		case err != nil:
+			if !missingCommit(ctx, dir, guard, prev.OID) {
+				return nil, err // a timeout or other failure: retry next poll
+			}
 			// The previous HEAD is gone (gc'd, or a repository swapped):
 			// nothing to compare with.
 			h.Kind = model.HeadRewrite
@@ -98,9 +102,37 @@ func rewriteInfo(ctx context.Context, dir string, guard []string, h *HeadInfo, p
 	}
 	h.Kind = model.HeadRewrite
 	if h.Replaced == 1 && len(h.Commits) == 1 && h.More == 0 {
-		h.Kind, h.Prev = model.HeadAmend, prev
+		// An amend keeps the parents: one commit replaced by a merge on
+		// the same first parent is a rewrite.
+		old, err := parents(ctx, dir, guard, prev)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Equal(old, h.Commits[0].Parents) {
+			h.Kind, h.Prev = model.HeadAmend, prev
+		}
 	}
 	return h, nil
+}
+
+// parents lists a commit's parent OIDs.
+func parents(ctx context.Context, dir string, guard []string, oid string) ([]string, error) {
+	out, _, err := git(ctx, dir, guard, 1<<12, "log", "-1", "--format=%P", oid, "--")
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(string(out)), nil
+}
+
+// missingCommit reports whether git says oid names no commit in the
+// repository (as opposed to failing for another reason).
+func missingCommit(ctx context.Context, dir string, guard []string, oid string) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	_, _, err := git(ctx, dir, guard, 1<<10, "cat-file", "-e", oid+"^{commit}")
+	code := exitCode(err)
+	return err != nil && ctx.Err() == nil && (code == 1 || code == 128)
 }
 
 // isAncestor reports whether a is an ancestor of b; an error means git

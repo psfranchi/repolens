@@ -1,6 +1,7 @@
 package gitsrc
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -116,5 +117,45 @@ func TestUnbornToFirstCommit(t *testing.T) {
 	}
 	if v, _ := m.st.LatestVersion(m.id, "a.txt"); v.State != model.Committed || v.CommitSHA != shortHead(t, dir) {
 		t.Fatalf("a.txt = %+v", v)
+	}
+}
+
+// One commit replaced by a merge on the same base is a rewrite, not an
+// amend: the amend test compares parent lists, not first-parent counts.
+func TestMergeReplacingCommitIsNotAmend(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "a\n"})
+	base := strings.TrimSpace(gitT(t, dir, "rev-parse", "HEAD"))
+	gitT(t, dir, "checkout", "-q", "-b", "side")
+	commitEmpty(t, dir, "side")
+	gitT(t, dir, "checkout", "-q", "main")
+	commitEmpty(t, dir, "c1")
+	m := newManual(t, dir)
+	gitT(t, dir, "reset", "-q", "--hard", base)
+	gitT(t, dir, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+	got := m.step(t)
+	if len(got) == 0 || !strings.HasPrefix(got[0], "head rewrite ") {
+		t.Fatalf("merge replacing c1: %q", got)
+	}
+}
+
+// A git failure that is not a missing object (here: cancelled) fails the
+// poll instead of being taken for a history rewrite.
+func TestHeadInfoTransientErrorIsNotRewrite(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "a\n"})
+	prev := strings.TrimSpace(gitT(t, dir, "rev-parse", "HEAD"))
+	commitEmpty(t, dir, "next")
+	cur := strings.TrimSpace(gitT(t, dir, "rev-parse", "HEAD"))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	h, err := headInfo(ctx, dir, nil, cur, Snapshot{OID: prev})
+	if err == nil {
+		t.Fatalf("cancelled headInfo = %+v, want an error", h)
+	}
+	// A previous HEAD that no longer exists still reads as a rewrite.
+	h, err = headInfo(context.Background(), dir, nil, cur, Snapshot{OID: strings.Repeat("1", 40)})
+	if err != nil || h.Kind != model.HeadRewrite {
+		t.Fatalf("missing previous HEAD = %+v, %v", h, err)
 	}
 }
