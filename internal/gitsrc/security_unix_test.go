@@ -36,7 +36,7 @@ func TestContentIDNeverBlocks(t *testing.T) {
 			t.Fatal(err)
 		}
 		done := make(chan string, 1)
-		go func() { done <- contentID(p, fi) }()
+		go func() { done <- contentID(dir, name, fi) }()
 		select {
 		case id := <-done:
 			if strings.HasPrefix(id, "sha256:") {

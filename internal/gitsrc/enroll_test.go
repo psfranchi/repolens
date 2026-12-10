@@ -3,6 +3,7 @@ package gitsrc
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -104,5 +105,25 @@ func TestNewWorktreeRefusedByAllow(t *testing.T) {
 		case <-deadline:
 			t.Fatal("no refusal notice")
 		}
+	}
+}
+
+// A parent directory swapped for a symlink after git status listed the
+// path must not make RepoLens hash or store a file outside the checkout.
+func TestWorkReadStaysInsideCheckout(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "x"), []byte("outside secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	id := workIDOf(root, "sub/x")
+	if strings.HasPrefix(id, "sha256:") {
+		t.Fatalf("hashed a file through a symlinked parent: %s", id)
+	}
+	if data, _, ok := readWork(root, "sub/x", id, 1<<20); ok && data != nil {
+		t.Fatalf("read %q through a symlinked parent", data)
 	}
 }
