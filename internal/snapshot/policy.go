@@ -25,11 +25,18 @@ var DefaultExclude = []string{
 	"*.keystore", "*.kdbx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
 	".netrc", ".npmrc", ".pypirc", "*credentials*", "*.tfstate", "*.tfvars",
 	"**/secrets/**", "**/.secrets/**", "**/.ssh/**", "**/.aws/**",
+	".envrc", "*.tfstate.*", "*.tfvars.json", ".pgpass", ".htpasswd", "*.ovpn",
+	"kubeconfig", "**/.kube/**", "**/.docker/config.json", "**/.gnupg/**",
+	"*secret*.json", "*secret*.yml", "*secret*.yaml", "*secret*.toml",
+	"*secret*.env", "*.gpg",
 }
 
+// Classify matches exclusions case-insensitively: checkouts on macOS and
+// Windows usually are, and .ENV is as sensitive as .env.
 func (p Policy) Classify(name string, size int64, head []byte) (Outcome, string) {
+	lower := strings.ToLower(name)
 	for _, pattern := range p.Exclude {
-		if matchGlob(pattern, name) {
+		if matchGlob(strings.ToLower(pattern), lower) {
 			return Excluded, pattern
 		}
 	}

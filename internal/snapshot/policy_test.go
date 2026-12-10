@@ -30,6 +30,22 @@ func TestDefaultExclude(t *testing.T) {
 		{"**/.secrets/**", ".secrets/file", "app/.secrets.go"},
 		{"**/.ssh/**", "app/.ssh/deep/file", "app/ssh/file"},
 		{"**/.aws/**", ".aws/file", "app/aws/file"},
+		{".envrc", "app/.envrc", "app/envrc.go"},
+		{"*.tfstate.*", "app/terraform.tfstate.backup", "app/tfstate.go"},
+		{"*.tfvars.json", "app/x.tfvars.json", "app/tfvars.json"},
+		{".pgpass", "app/.pgpass", "app/pgpass.go"},
+		{".htpasswd", "app/.htpasswd", "app/htpasswd.go"},
+		{"*.ovpn", "app/client.ovpn", "app/ovpn.go"},
+		{"kubeconfig", "app/kubeconfig", "app/kubeconfig.go"},
+		{"**/.kube/**", ".kube/config", "app/kube/config"},
+		{"**/.docker/config.json", ".docker/config.json", "app/docker/config.json"},
+		{"**/.gnupg/**", "home/.gnupg/pubring.kbx", "app/gnupg.go"},
+		{"*secret*.json", "app/sa-secret.json", "app/secret_santa.go"},
+		{"*secret*.yml", "config/secrets.yml", "app/secrets.go"},
+		{"*secret*.yaml", "config/client-secret.yaml", "app/secretary.go"},
+		{"*secret*.toml", "config/secrets.toml", "app/secret.go"},
+		{"*secret*.env", "app/secrets.env", "app/secrets.go"},
+		{"*.gpg", "app/backup.gpg", "app/gpg.go"},
 	}
 	if len(tests) != len(DefaultExclude) {
 		t.Fatalf("covered %d of %d default patterns", len(tests), len(DefaultExclude))
@@ -45,10 +61,28 @@ func TestDefaultExclude(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"id_test.go", "environment.go", "keys.go", "src/key.go", "secrets.go"} {
+	for _, name := range []string{"id_test.go", "environment.go", "keys.go", "src/key.go", "secrets.go", "secret_santa.go", "kube.go", "docker/config.json"} {
 		if outcome, pattern := policy.Classify(name, 0, nil); outcome != Stored {
 			t.Errorf("%q classified as %q by %q", name, outcome, pattern)
 		}
+	}
+}
+
+// Exclusion must not depend on case: macOS and Windows checkouts are usually
+// case-insensitive, and .ENV is as secret as .env.
+func TestDefaultExcludeIgnoresCase(t *testing.T) {
+	policy := Policy{MaxFileBytes: 10, Exclude: DefaultExclude}
+	for _, name := range []string{
+		".ENV", ".Env.local", "Prod.PEM", "ID_RSA", "Credentials.json",
+		"aws/CREDENTIALS", ".SSH/id", "Secrets/a.txt", "app/.AWS/config",
+		"KubeConfig", ".Docker/Config.JSON", "x.TFVARS.json", "Terraform.TFState.backup",
+	} {
+		if outcome, _ := policy.Classify(name, 1, []byte("x")); outcome != Excluded {
+			t.Errorf("%q classified as %q, want excluded", name, outcome)
+		}
+	}
+	if outcome, _ := (Policy{MaxFileBytes: 10, Exclude: []string{"Private/**"}}).Classify("private/a", 1, nil); outcome != Excluded {
+		t.Errorf("user pattern case: got %q", outcome)
 	}
 }
 
