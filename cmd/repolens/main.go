@@ -293,14 +293,14 @@ func watchOptions(w snapshot.WatchConfig) gitsrc.WatchOptions {
 func runLive(r liveRun) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	out := &outbox{}
+	out := newOutbox()
 	j, err := r.Store.StartJournal(ctx, store.JournalOptions{PID: os.Getpid(), Version: version,
-		BudgetBytes: r.Config.Snapshots.BudgetBytes, Notify: func(t string) { out.send(model.Notice{Text: t}) }})
+		BudgetBytes: r.Config.Snapshots.BudgetBytes, Notify: func(t string) { out.send(ctx, model.Notice{Text: t}) }})
 	if err != nil {
 		return err
 	}
 	defer j.Close(context.Background())
-	c := gitsrc.NewWith(r.Repos, r.Interval, func(_ context.Context, msg any) { out.send(msg) },
+	c := gitsrc.NewWith(r.Repos, r.Interval, func(ctx context.Context, msg any) { out.send(ctx, msg) },
 		gitsrc.Options{Journal: j, Snapshots: r.Config, Watch: watchOptions(r.Config.Watch), TempDir: r.DataDir})
 	var dirs []string
 	for _, repo := range r.Repos {
@@ -324,7 +324,7 @@ func runLive(r liveRun) error {
 		go func() {
 			defer writes.Done()
 			if err := fn(context.Background()); err != nil {
-				out.send(model.Notice{Text: what + " not saved: " + err.Error()})
+				out.send(ctx, model.Notice{Text: what + " not saved: " + err.Error()})
 			}
 		}()
 	}
@@ -343,10 +343,17 @@ func runLive(r liveRun) error {
 	p := tea.NewProgram(m)
 	out.attach(p)
 	c.Start(ctx)
-	go maintainLoop(ctx, r.Store, r.Config, out)
+	var maint sync.WaitGroup
+	maint.Add(1)
+	go func() {
+		defer maint.Done()
+		maintainLoop(ctx, r.Store, r.Config, out)
+	}()
 	_, err = p.Run()
 	cancel() // Send no longer blocks once the program is done; stop polling first
 	c.Close()
+	maint.Wait()
+	out.close()
 	return err
 }
 
@@ -400,50 +407,82 @@ func maintainLoop(ctx context.Context, s *store.Store, cfg snapshot.Config, out 
 		case <-tick.C:
 		}
 		if _, err := s.Retention(ctx, s.Now(), cfg.RetentionDays); err != nil && ctx.Err() == nil {
-			out.send(model.Notice{Text: "retention: " + err.Error()})
+			out.send(ctx, model.Notice{Text: "retention: " + err.Error()})
 		}
 		res, err := s.EnforceBudget(ctx, cfg.Snapshots.BudgetBytes)
 		switch {
 		case err != nil && ctx.Err() == nil:
-			out.send(model.Notice{Text: "snapshot budget: " + err.Error()})
+			out.send(ctx, model.Notice{Text: "snapshot budget: " + err.Error()})
 		case err == nil && res.LatestEvicted:
-			out.send(model.Notice{Text: "snapshot budget reached: some latest versions lost their stored content"})
+			out.send(ctx, model.Notice{Text: "snapshot budget reached: some latest versions lost their stored content"})
 		}
 	}
 }
 
 // outbox delivers messages to the program once it exists; earlier ones
-// wait for it.
+// wait for it. One dispatcher goroutine hands them to the program in
+// order; a sender waits for it only as long as its context lasts, so a
+// cancelled worktree loop never blocks on a program that is not reading.
 type outbox struct {
-	mu      sync.Mutex
-	p       *tea.Program
-	pending []any
+	mu       sync.Mutex
+	pending  []any // sent before attach
+	attached bool
+	ch       chan any
+	quit     chan struct{}
+	wg       sync.WaitGroup
+	once     sync.Once
 }
 
-func (o *outbox) attach(p *tea.Program) {
+// program is what the outbox needs of a tea.Program.
+type program interface{ Send(tea.Msg) }
+
+func newOutbox() *outbox { return &outbox{ch: make(chan any), quit: make(chan struct{})} }
+
+// attach starts delivering to p: first what was sent before, then the rest.
+func (o *outbox) attach(p program) {
 	o.mu.Lock()
-	o.p = p
 	pending := o.pending
 	o.pending = nil
-	o.mu.Unlock()
-	if len(pending) > 0 {
-		go func() {
-			for _, m := range pending {
-				p.Send(m)
+	o.wg.Add(1)
+	go func() {
+		defer o.wg.Done()
+		for _, m := range pending {
+			p.Send(m)
+		}
+		for {
+			select {
+			case <-o.quit:
+				return
+			case m := <-o.ch:
+				p.Send(m) // returns once the program took it or has exited
 			}
-		}()
+		}
+	}()
+	o.pending = nil
+	o.attached = true
+	o.mu.Unlock()
+}
+
+// send delivers msg, or queues it until attach; it gives up when ctx ends
+// or the outbox is closed.
+func (o *outbox) send(ctx context.Context, msg any) {
+	o.mu.Lock()
+	if !o.attached {
+		o.pending = append(o.pending, msg)
+		o.mu.Unlock()
+		return
+	}
+	o.mu.Unlock()
+	select {
+	case o.ch <- msg:
+	case <-ctx.Done():
+	case <-o.quit:
 	}
 }
 
-// send delivers msg; it returns once the program took it or has exited.
-func (o *outbox) send(msg any) {
-	o.mu.Lock()
-	p := o.p
-	if p == nil {
-		o.pending = append(o.pending, msg)
-	}
-	o.mu.Unlock()
-	if p != nil {
-		p.Send(msg)
-	}
+// close stops delivery and waits for the dispatcher (the program must have
+// exited, or be reading, for an in-flight Send to return).
+func (o *outbox) close() {
+	o.once.Do(func() { close(o.quit) })
+	o.wg.Wait()
 }
