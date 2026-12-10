@@ -16,7 +16,7 @@ type Lock struct{ f *os.File }
 // AcquireLock takes the monitor lock of the database at dbPath without
 // waiting. When another process holds it the error is a *LockedError.
 func AcquireLock(dbPath string) (*Lock, error) {
-	f, err := os.OpenFile(LockPath(dbPath), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := openPrivate(LockPath(dbPath), os.O_RDWR)
 	if err != nil {
 		return nil, err
 	}

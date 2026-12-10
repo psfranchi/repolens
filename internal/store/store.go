@@ -104,12 +104,11 @@ func prepareFile(path string) error {
 			return err
 		}
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := openPrivate(path, os.O_RDWR)
 	if err != nil {
 		return err
 	}
-	f.Close()
-	return os.Chmod(path, 0o600)
+	return f.Close()
 }
 
 func dsn(path string, extra ...string) string {
