@@ -177,7 +177,7 @@ func (s *Store) loadWorktree(ctx context.Context, w loadWT, cutoff int64, max in
 		commitOID string
 	}
 	rows, err := s.r.QueryContext(ctx, `
-		SELECT id, key, kind, source, start, "end", summary, coalesce(head_kind, ''), coalesce(commit_oid, '')
+		SELECT id, key, kind, source, start, "end", summary, coalesce(head_kind, ''), coalesce(commit_oid, ''), attribution
 		FROM observations WHERE worktree_id = ? AND "end" >= ? ORDER BY "end" DESC, id DESC LIMIT ?`, w.id, cutoff, max)
 	if err != nil {
 		return model.Update{}, nil, err
@@ -185,14 +185,17 @@ func (s *Store) loadWorktree(ctx context.Context, w loadWT, cutoff int64, max in
 	var list []obs
 	for rows.Next() {
 		var o obs
-		var kind, source string
+		var kind, source, attribution string
 		var start, end int64
-		if err := rows.Scan(&o.id, &o.a.ID, &kind, &source, &start, &end, &o.a.Summary, &o.a.HeadKind, &o.commitOID); err != nil {
+		if err := rows.Scan(&o.id, &o.a.ID, &kind, &source, &start, &end, &o.a.Summary, &o.a.HeadKind, &o.commitOID, &attribution); err != nil {
 			rows.Close()
 			return model.Update{}, nil, err
 		}
 		o.a.Worktree, o.a.Type, o.a.Source = w.key, kindTypes[kind], sourceOf(source)
 		o.a.Start, o.a.End = time.Unix(0, start), time.Unix(0, end)
+		if o.a.Type != model.ActivityGap && o.a.Type != model.ActivityHead {
+			o.a.Attribution = model.Attribution(attribution)
+		}
 		if o.a.Type == model.ActivitySave || o.a.Type == model.ActivityStage {
 			o.a.Saves = []time.Time{o.a.End}
 		}
@@ -207,6 +210,14 @@ func (s *Store) loadWorktree(ctx context.Context, w loadWT, cutoff int64, max in
 	}
 	for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 { // oldest first
 		list[i], list[j] = list[j], list[i]
+	}
+	byID := make(map[int64]*model.Activity, len(list))
+	for i := range list {
+		byID[list[i].id] = &list[i].a
+	}
+	interactions, err := s.linkTurns(ctx, w, cutoff, byID)
+	if err != nil {
+		return model.Update{}, nil, err
 	}
 
 	versions := map[string]gitsrc.StoredVersion{}
@@ -317,6 +328,9 @@ func (s *Store) loadWorktree(ctx context.Context, w loadWT, cutoff int64, max in
 	for _, k := range vkeys {
 		v := versions[k].Model()
 		events = append(events, model.Event{Version: &v, Restored: true})
+	}
+	for i := range interactions {
+		events = append(events, model.Event{Interaction: &interactions[i], Restored: true})
 	}
 	attached := map[string]bool{}
 	for _, o := range list {

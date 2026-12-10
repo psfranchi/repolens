@@ -1,0 +1,105 @@
+package store
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/psfranchi/repolens/internal/model"
+)
+
+const (
+	fixtureSession = "0e2341cf-2326-42f6-96c8-8110492d946b"
+	fixtureTurn1   = "342e2724-66ea-4356-a25a-2f17ae3906ea"
+)
+
+// History restores agent turns as interactions (tools, reported files,
+// stored text), and links attributed activities to them.
+func TestLoadStateInteractions(t *testing.T) {
+	a := newAgentDB(t)
+	a.ingest(claudeRecords(t, "claude-session.jsonl", true))
+	if _, err := a.s.w.ExecContext(a.ctx, `INSERT INTO observations(key, worktree_id, kind, source, observed_at, start, "end")
+		VALUES ('repo:main#1', ?, 'save', 'git', ?, ?, ?)`, a.wt.ID, unixNano(t0), unixNano(t0), unixNano(t0.Add(3*time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	first := TurnRef{Provider: "claude", SessionID: fixtureSession, TurnKey: fixtureTurn1}
+	if err := a.s.Attribute(a.ctx, []AttributionUpdate{{Observation: "repo:main#1", Attribution: Reported, Source: "claude", Turns: []TurnRef{first}}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := a.s.LoadState(a.ctx, LoadOptions{Window: 24 * time.Hour, MaxActivities: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	its := map[string]model.Interaction{}
+	acts := map[string]model.Activity{}
+	for _, u := range loaded.Updates {
+		for _, e := range u.Events {
+			if e.Interaction != nil {
+				its[e.Interaction.ID] = *e.Interaction
+			}
+			if e.Activity.ID != "" {
+				acts[e.Activity.ID] = e.Activity
+			}
+		}
+	}
+	id := model.InteractionID(model.SourceClaude, fixtureSession, fixtureTurn1)
+	it, ok := its[id]
+	if !ok || len(its) != 2 {
+		t.Fatalf("interactions %v, want 2 including %s", its, id)
+	}
+	if it.Seq != 1 || it.State != model.TurnDone || it.Prompt == "" || it.Continuation {
+		t.Errorf("turn 1 = seq %d state %s prompt %q continuation %v", it.Seq, it.State, it.Prompt, it.Continuation)
+	}
+	var tools []string
+	for _, tc := range it.Tools {
+		tools = append(tools, tc.Tool+":"+tc.Agent)
+	}
+	if got := strings.Join(tools, " "); got != "Write: Bash: Agent: Bash:general-purpose" {
+		t.Errorf("tools %q", got)
+	}
+	if len(it.Subagents) != 1 || it.Subagents[0] != "general-purpose" {
+		t.Errorf("subagents %v", it.Subagents)
+	}
+	if len(it.Reported) != 1 || it.Reported[0] != (model.ReportedFile{Worktree: "repo:main", Path: "hello.txt", Op: "add"}) {
+		t.Errorf("reported %+v", it.Reported)
+	}
+	save := acts["repo:main#1"]
+	if save.Attribution != model.AttributionReported || save.Source != model.SourceClaude || len(save.Turns) != 1 || save.Turns[0] != id {
+		t.Errorf("save activity %+v", save)
+	}
+	for _, act := range acts {
+		if act.Type == model.ActivityAgent && act.Turns[0] == id && (len(act.Files) != 1 || act.Files[0] != "hello.txt") {
+			t.Errorf("agent activity files %v, want the reported file", act.Files)
+		}
+	}
+}
+
+func TestAgentTurns(t *testing.T) {
+	a := newAgentDB(t)
+	a.ingest(claudeRecords(t, "claude-session.jsonl", false))
+	evs, err := a.s.AgentTurns(a.ctx, []TurnRef{
+		{Provider: "claude", SessionID: fixtureSession, TurnKey: fixtureTurn1},
+		{Provider: "claude", SessionID: fixtureSession},                        // latest turn: the continuation
+		{Provider: "claude", SessionID: fixtureSession, TurnKey: fixtureTurn1}, // duplicate
+		{Provider: "codex", SessionID: "nope", TurnKey: "1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 {
+		t.Fatalf("%d events, want one per turn", len(evs))
+	}
+	for i, e := range evs {
+		if e.Interaction == nil || e.Activity.Type != model.ActivityAgent || e.Activity.Worktree != "repo:main" ||
+			e.Activity.Turns[0] != e.Interaction.ID || e.Interaction.Seq != i+1 {
+			t.Errorf("event %d: %+v", i, e)
+		}
+	}
+	if !evs[1].Interaction.Continuation || evs[1].Interaction.Prompt != "" {
+		t.Errorf("turn 2 %+v", evs[1].Interaction)
+	}
+	h, err := a.s.AgentHealth(a.ctx)
+	if err != nil || len(h) != 1 || h[0].Client != "claude" || h[0].Unknown != 4 {
+		t.Errorf("health %+v %v", h, err)
+	}
+}

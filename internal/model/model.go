@@ -93,6 +93,9 @@ type Activity struct {
 	// Attribution says how sure the source is (live agent monitoring);
 	// empty for fixtures and plain git activity.
 	Attribution Attribution
+	// Turns are the agent interactions (Interaction IDs) the activity
+	// happened during or, for an agent activity, the one it shows.
+	Turns []string
 }
 
 // Attribution says how sure RepoLens is that an agent made a change.
@@ -111,6 +114,7 @@ type Reattribution struct {
 	Activity    string // activity ID
 	Source      Source
 	Attribution Attribution
+	Turns       []string // interactions to link, added to the activity's
 }
 
 // Hunk is one block of a unified diff.
@@ -208,6 +212,8 @@ type Event struct {
 	Restored bool
 	// Reattribute changes an existing activity's source in place.
 	Reattribute *Reattribution
+	// Interaction adds or replaces an agent turn.
+	Interaction *Interaction
 }
 
 type reviewKey struct{ worktree, path string }
@@ -218,7 +224,9 @@ type State struct {
 	Activities []Activity
 	Versions   map[string]FileVersion
 	Commits    map[string]Commit
-	reviewed   map[reviewKey]string // review pointer: (worktree, path) → version ID
+	// Interactions are agent turns by ID (live agent monitoring).
+	Interactions map[string]Interaction
+	reviewed     map[reviewKey]string // review pointer: (worktree, path) → version ID
 }
 
 // NewState returns an empty State ready for use.
@@ -227,6 +235,8 @@ func NewState() *State {
 		Versions: map[string]FileVersion{},
 		Commits:  map[string]Commit{},
 		reviewed: map[reviewKey]string{},
+
+		Interactions: map[string]Interaction{},
 	}
 }
 
@@ -417,10 +427,18 @@ func (s *State) MarkCommitSeen(sha string) {
 	w.UnseenCommits = kept
 }
 
-// Apply adds an event's activity, version and commit to the state. An event
-// without an activity ID only updates its version or commit. A loaded diff is
-// never replaced by a lazy placeholder of the same version.
+// Apply adds an event's activity, version, commit and interaction to the
+// state. An event without an activity ID only updates its version, commit or
+// interaction. An agent activity whose ID is known replaces it in place (a
+// running turn grows). A loaded diff is never replaced by a lazy placeholder
+// of the same version.
 func (s *State) Apply(e Event) {
+	if e.Interaction != nil {
+		if s.Interactions == nil {
+			s.Interactions = map[string]Interaction{}
+		}
+		s.Interactions[e.Interaction.ID] = *e.Interaction
+	}
 	if e.Version != nil {
 		v := *e.Version
 		if old, ok := s.Versions[v.ID]; ok {
@@ -436,7 +454,7 @@ func (s *State) Apply(e Event) {
 			w.UnseenCommits = append(w.UnseenCommits, e.Commit.SHA)
 		}
 	}
-	if e.Activity.ID != "" {
+	if e.Activity.ID != "" && !s.replaceAgent(e.Activity) {
 		s.Activities = append(s.Activities, e.Activity)
 	}
 	if r := e.Reattribute; r != nil {
@@ -449,9 +467,25 @@ func (s *State) reattribute(r Reattribution) {
 	for i := range s.Activities {
 		if a := &s.Activities[i]; a.ID == r.Activity {
 			a.Source, a.Attribution = r.Source, r.Attribution
+			a.Turns = mergeTurns(a.Turns, r.Turns)
 			return
 		}
 	}
+}
+
+// replaceAgent replaces a known agent activity with a, reporting whether it
+// did.
+func (s *State) replaceAgent(a Activity) bool {
+	if a.Type != ActivityAgent {
+		return false
+	}
+	for i := range s.Activities {
+		if s.Activities[i].ID == a.ID {
+			s.Activities[i] = a
+			return true
+		}
+	}
+	return false
 }
 
 func keepLoaded(old, cur Diff) Diff {
