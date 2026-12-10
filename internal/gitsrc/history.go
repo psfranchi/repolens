@@ -1,0 +1,209 @@
+package gitsrc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/psfranchi/repolens/internal/model"
+)
+
+// maxEnumerated caps the commits one HEAD move lists; older ones are
+// counted ("+N earlier commits not listed").
+const maxEnumerated = 200
+
+// Commit path lists are capped; a longer one fails the scan (stale) rather
+// than being parsed partially.
+var maxListBytes = maxStatusBytes
+
+// HeadInfo says how HEAD moved between two polls and which commits it
+// brought.
+type HeadInfo struct {
+	OID string // new HEAD
+	// Kind is "" when HEAD moved forward (or got its first commits), else
+	// model.HeadAmend, HeadRewrite or HeadReset.
+	Kind     string
+	Commits  []CommitInfo // new commits, oldest first, at most maxEnumerated
+	More     int          // new commits older than those listed
+	Replaced int          // rewrite: commits no longer on the branch; reset: commits gone back
+	Prev     string       // amend: the replaced commit
+}
+
+// CommitInfo is one commit with the paths it changed (first parent).
+type CommitInfo struct {
+	LogRecord
+	Files []string
+}
+
+// committedIn returns the full SHA of the newest new commit that changed
+// path, if any did.
+func (h *HeadInfo) committedIn(path string) (string, bool) {
+	for i := len(h.Commits) - 1; i >= 0; i-- {
+		if contains(h.Commits[i].Files, path) {
+			return h.Commits[i].OID, true
+		}
+	}
+	return "", false
+}
+
+// headInfo works out how HEAD moved from prev to oid on the same branch:
+// forward (the commits in between, first-parent), an amend, a rewrite
+// (rebase, reset and recommit) or a reset back to an ancestor.
+func headInfo(ctx context.Context, dir string, guard []string, oid string, prev Snapshot) (*HeadInfo, error) {
+	h := &HeadInfo{OID: oid}
+	rng := oid
+	if !prev.Unborn {
+		fwd, err := isAncestor(ctx, dir, guard, prev.OID, oid)
+		switch {
+		case err != nil:
+			// The previous HEAD is gone (gc'd, or a repository swapped):
+			// nothing to compare with.
+			h.Kind = model.HeadRewrite
+			return h, nil
+		case fwd:
+			rng = prev.OID + ".." + oid
+		default:
+			return rewriteInfo(ctx, dir, guard, h, prev.OID)
+		}
+	}
+	var err error
+	h.Commits, h.More, err = listCommits(ctx, dir, guard, rng, maxEnumerated, true)
+	return h, err
+}
+
+// rewriteInfo classifies a move to a commit prev is not an ancestor of.
+func rewriteInfo(ctx context.Context, dir string, guard []string, h *HeadInfo, prev string) (*HeadInfo, error) {
+	back, err := isAncestor(ctx, dir, guard, h.OID, prev)
+	if err != nil {
+		return nil, err
+	}
+	if back {
+		h.Kind = model.HeadReset
+		h.Replaced, err = countCommits(ctx, dir, guard, h.OID+".."+prev)
+		return h, err
+	}
+	out, _, err := git(ctx, dir, guard, 1<<10, "merge-base", prev, h.OID)
+	mb := strings.TrimSpace(string(out))
+	if err != nil || mb == "" {
+		h.Kind = model.HeadRewrite // unrelated histories: list nothing
+		return h, nil
+	}
+	if h.Commits, h.More, err = listCommits(ctx, dir, guard, mb+".."+h.OID, maxEnumerated, true); err != nil {
+		return nil, err
+	}
+	if h.Replaced, err = countCommits(ctx, dir, guard, mb+".."+prev); err != nil {
+		return nil, err
+	}
+	h.Kind = model.HeadRewrite
+	if h.Replaced == 1 && len(h.Commits) == 1 && h.More == 0 {
+		h.Kind, h.Prev = model.HeadAmend, prev
+	}
+	return h, nil
+}
+
+// isAncestor reports whether a is an ancestor of b; an error means git
+// could not tell (an object is missing).
+func isAncestor(ctx context.Context, dir string, guard []string, a, b string) (bool, error) {
+	_, _, err := git(ctx, dir, guard, 1<<10, "merge-base", "--is-ancestor", a, b)
+	switch code := exitCode(err); {
+	case err == nil:
+		return true, nil
+	case code == 1:
+		return false, nil
+	}
+	return false, err
+}
+
+// listCommits lists the newest n commits of rng, oldest first, with the
+// paths each changed, and how many older ones rng has beyond them.
+func listCommits(ctx context.Context, dir string, guard []string, rng string, n int, firstParent bool) ([]CommitInfo, int, error) {
+	args := []string{"log", "-z", headFormat, fmt.Sprintf("--max-count=%d", n)}
+	if firstParent {
+		args = append(args, "--first-parent")
+	}
+	out, truncated, err := git(ctx, dir, guard, maxListBytes, append(args, rng, "--")...)
+	if err != nil {
+		return nil, 0, err
+	}
+	if truncated {
+		return nil, 0, errors.New("log: commit metadata over the limit")
+	}
+	recs, err := ParseLogRecords(out)
+	if err != nil {
+		return nil, 0, err
+	}
+	files, err := changedFiles(ctx, dir, guard, rng, n, firstParent)
+	if err != nil {
+		return nil, 0, err
+	}
+	cs := make([]CommitInfo, len(recs))
+	for i, r := range recs {
+		r.AuthorTime = r.AuthorTime.Local()
+		cs[len(recs)-1-i] = CommitInfo{LogRecord: r, Files: files[r.OID]}
+	}
+	more := 0
+	if len(recs) == n {
+		total, err := countCommits(ctx, dir, guard, rng, firstParentArg(firstParent)...)
+		if err != nil {
+			return nil, 0, err
+		}
+		more = total - n
+	}
+	return cs, more, nil
+}
+
+func firstParentArg(on bool) []string {
+	if on {
+		return []string{"--first-parent"}
+	}
+	return nil
+}
+
+// changedFiles maps each of rng's newest n commits to the paths it
+// changed (against its first parent; a root commit lists all its files).
+func changedFiles(ctx context.Context, dir string, guard []string, rng string, n int, firstParent bool) (map[string][]string, error) {
+	args := []string{"log", "-z", "--name-only", "--root", "--format=%x01%H", "--diff-merges=first-parent",
+		fmt.Sprintf("--max-count=%d", n)}
+	args = append(args, firstParentArg(firstParent)...)
+	out, truncated, err := git(ctx, dir, guard, maxListBytes, append(args, rng, "--")...)
+	if err != nil {
+		return nil, err
+	}
+	if truncated {
+		return nil, errors.New("log: commit file lists over the limit")
+	}
+	files := map[string][]string{}
+	sha := ""
+	for _, f := range strings.Split(string(out), "\x00") {
+		if c, ok := strings.CutPrefix(f, "\x01"); ok {
+			sha = c
+			continue
+		}
+		// The first path after a commit header starts with a newline.
+		if f = strings.TrimPrefix(f, "\n"); f != "" && sha != "" {
+			files[sha] = append(files[sha], f)
+		}
+	}
+	return files, nil
+}
+
+func countCommits(ctx context.Context, dir string, guard []string, rng string, extra ...string) (int, error) {
+	args := append([]string{"rev-list", "--count"}, extra...)
+	out, _, err := git(ctx, dir, guard, 1<<10, append(args, rng, "--")...)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(string(out)))
+}
+
+// backfill lists the newest n commits of HEAD for a checkout enrolled for
+// the first time.
+func backfill(ctx context.Context, dir string, guard []string, n int) ([]CommitInfo, error) {
+	if n <= 0 {
+		return nil, nil
+	}
+	cs, _, err := listCommits(ctx, dir, guard, "HEAD", n, false)
+	return cs, err
+}

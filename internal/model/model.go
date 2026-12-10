@@ -225,11 +225,14 @@ func (s *State) WorktreeIDs() []string {
 	return ids
 }
 
-// Timeline returns a worktree's activities, newest first.
+// Timeline returns a worktree's activities, newest first. Activities
+// ending at the same time list the one added last first (a poll adds
+// commits oldest first), except gaps, which go below: they end when
+// monitoring resumed, before what it then observed.
 func (s *State) Timeline(worktree string) []Activity {
 	var out []Activity
-	for _, a := range s.Activities {
-		if a.Worktree == worktree {
+	for i := len(s.Activities) - 1; i >= 0; i-- {
+		if a := s.Activities[i]; a.Worktree == worktree {
 			out = append(out, a)
 		}
 	}

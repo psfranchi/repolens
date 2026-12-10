@@ -28,33 +28,6 @@ func fingerprint(e entry, s Snapshot, work string) Fingerprint {
 		HeadOID: s.HeadOID[e.Path], IndexOID: s.IndexOID[e.Path], Work: work}
 }
 
-// HeadInfo describes a new HEAD commit, fetched when HEAD moved.
-type HeadInfo struct {
-	OID     string
-	Author  string
-	Time    time.Time
-	Parents []string // full SHAs
-	Subject string
-	Files   []string // paths the commit changed (first parent, or all for a root)
-	// Ahead is how many commits lead from the previous HEAD to this one when
-	// the previous HEAD is an ancestor (all commits when it was unborn), 0
-	// otherwise (reset, rebase, unrelated branch).
-	Ahead int
-	// Changed maps each path changed by those commits to the full SHA of the
-	// newest one that changed it; nil when only this commit is new.
-	Changed map[string]string
-}
-
-// committedIn returns the full SHA of the commit that committed path, if
-// any of the new commits changed it.
-func (h *HeadInfo) committedIn(path string) (string, bool) {
-	if h.Changed != nil {
-		sha, ok := h.Changed[path]
-		return sha, ok
-	}
-	return h.OID, contains(h.Files, path)
-}
-
 // tracker is the per-checkout memory between polls: the last snapshot, the
 // fingerprint and version count of every dirty path. It is owned by one
 // worktree loop and needs no locking. A Journal persists it (rec) and
@@ -287,48 +260,108 @@ func (t *tracker) startup(u *model.Update, cur Snapshot, now time.Time) {
 	t.activity(u, model.ActivitySave, KindStartup, vs, summary, now)
 }
 
-// headEvent records why HEAD moved or changed branch: a new commit
-// (returned), a branch switch, a detach or a reset/rebase.
+// headEvent records why HEAD moved or changed branch: new commits (one
+// activity each, oldest first; the newest is returned), an amend, a
+// rewrite, a reset, a branch switch or a detach.
 func (t *tracker) headEvent(u *model.Update, prev, cur Snapshot, head *HeadInfo, now time.Time) *model.Commit {
 	switched := branchChanged(prev, cur)
-	a := model.Activity{Worktree: t.ident.ID, Type: model.ActivityHead, Source: model.SourceUnknown, Start: now, End: now}
+	a := model.Activity{Worktree: t.ident.ID, Type: model.ActivityHead, Source: model.SourceUnknown, Start: now, End: now,
+		HeadKind: model.HeadSwitch}
 	switch {
 	case cur.Unborn:
 		a.Summary = fmt.Sprintf("switched to %s (no commits)", cur.Branch)
-	case !switched && head != nil && (prev.Unborn || head.Ahead >= 1):
-		c := t.commit(head)
-		a.Type, a.CommitSHA, a.Summary = model.ActivityCommit, c.SHA, head.Subject
-		for _, f := range c.Files {
-			a.Files = append(a.Files, f.Path)
-		}
-		if head.Ahead > 1 {
-			a.Summary += fmt.Sprintf(" (+%d earlier %s; M3 lists them)", head.Ahead-1, pluralWord(head.Ahead-1, "commit"))
-		}
-		a.ID = t.nextID()
-		u.Events = append(u.Events, model.Event{Commit: &c, Activity: a})
-		t.rec.obs = append(t.rec.obs, Observation{Activity: a, Kind: KindCommit})
-		t.rec.commits = append(t.rec.commits, CommitRecord{OID: head.OID, Subject: head.Subject, Author: head.Author,
-			Time: head.Time, Parents: head.Parents, Files: head.Files, Activity: a.ID})
-		return &c
-	case cur.Detached:
+	case switched && cur.Detached:
 		a.Summary = "detached HEAD at " + short(cur.OID)
 	case switched:
 		a.Summary = fmt.Sprintf("switched to %s at %s", cur.Branch, short(cur.OID))
+	case head == nil:
+		a.Summary, a.HeadKind = "HEAD moved to "+short(cur.OID), model.HeadRewrite
+	case head.Kind == model.HeadReset:
+		a.Summary = fmt.Sprintf("reset back %d %s to %s", head.Replaced, pluralWord(head.Replaced, "commit"), short(cur.OID))
+		a.HeadKind = model.HeadReset
+	case head.Kind == model.HeadRewrite:
+		a.HeadKind = model.HeadRewrite
+		a.Summary = fmt.Sprintf("HEAD moved to %s (history rewritten)", short(cur.OID))
+		if head.Replaced > 0 {
+			a.Summary = fmt.Sprintf("%s rewritten: %d %s replaced (reset/rebase/amend)", branchName(cur),
+				head.Replaced, pluralWord(head.Replaced, "commit"))
+		}
 	default:
-		a.Summary = fmt.Sprintf("HEAD moved to %s (reset/rebase?)", short(cur.OID))
+		return t.commits(u, head, now)
 	}
 	a.ID = t.nextID()
 	u.Events = append(u.Events, model.Event{Activity: a})
 	t.rec.obs = append(t.rec.obs, Observation{Activity: a, Kind: KindHead})
+	if head != nil && head.Kind == model.HeadRewrite && len(head.Commits) > 0 {
+		return t.commits(u, head, now)
+	}
 	return nil
+}
+
+func branchName(s Snapshot) string {
+	if s.Detached {
+		return "HEAD"
+	}
+	return s.Branch
+}
+
+// commits adds one commit activity per new commit, oldest first (ending a
+// nanosecond apart so the newest sorts on top), and returns the newest.
+func (t *tracker) commits(u *model.Update, head *HeadInfo, now time.Time) *model.Commit {
+	var last *model.Commit
+	n := len(head.Commits)
+	for i, ci := range head.Commits {
+		c := t.commit(ci)
+		end := now.Add(-time.Duration(n-1-i) * time.Nanosecond)
+		a := model.Activity{ID: t.nextID(), Worktree: t.ident.ID, Type: model.ActivityCommit, Source: model.SourceUnknown,
+			Start: end, End: end, CommitSHA: c.SHA, Summary: ci.Subject, HeadKind: head.Kind}
+		for _, f := range c.Files {
+			a.Files = append(a.Files, f.Path)
+		}
+		switch {
+		case head.Kind == model.HeadAmend:
+			a.Summary = fmt.Sprintf("%s (amends %s)", ci.Subject, short(head.Prev))
+		case i == 0 && head.More > 0:
+			a.Summary += fmt.Sprintf(" (+%d earlier %s not listed)", head.More, pluralWord(head.More, "commit"))
+		}
+		u.Events = append(u.Events, model.Event{Commit: &c, Activity: a})
+		t.rec.obs = append(t.rec.obs, Observation{Activity: a, Kind: KindCommit})
+		t.rec.commits = append(t.rec.commits, commitRecord(ci, a.ID, head.Kind == model.HeadRewrite))
+		last = &c
+	}
+	return last
+}
+
+// backfill lists commits made before monitoring started: one commit
+// activity each at its author time, already seen.
+func (t *tracker) backfill(u *model.Update, cs []CommitInfo) {
+	for _, ci := range cs {
+		c := t.commit(ci)
+		c.Backfilled = true
+		a := model.Activity{ID: t.nextID(), Worktree: t.ident.ID, Type: model.ActivityCommit, Source: model.SourceUnknown,
+			Start: ci.AuthorTime, End: ci.AuthorTime, CommitSHA: c.SHA, Summary: beforeMonitor + ci.Subject}
+		for _, f := range c.Files {
+			a.Files = append(a.Files, f.Path)
+		}
+		u.Events = append(u.Events, model.Event{Commit: &c, Activity: a})
+		t.rec.obs = append(t.rec.obs, Observation{Activity: a, Kind: KindCommit})
+		rec := commitRecord(ci, a.ID, false)
+		rec.Backfilled, rec.Seen = true, true
+		t.rec.commits = append(t.rec.commits, rec)
+	}
+}
+
+func commitRecord(ci CommitInfo, activity string, rewritten bool) CommitRecord {
+	return CommitRecord{OID: ci.OID, Subject: ci.Subject, Author: ci.Author, Time: ci.AuthorTime, Parents: ci.Parents,
+		Files: ci.Files, Activity: activity, Rewritten: rewritten}
 }
 
 func branchChanged(prev, cur Snapshot) bool {
 	return cur.Branch != prev.Branch || cur.Detached != prev.Detached
 }
 
-func (t *tracker) commit(h *HeadInfo) model.Commit {
-	c := model.Commit{SHA: short(h.OID), Worktree: t.ident.ID, Subject: h.Subject, Author: h.Author, Time: h.Time}
+func (t *tracker) commit(h CommitInfo) model.Commit {
+	c := model.Commit{SHA: short(h.OID), Worktree: t.ident.ID, Subject: h.Subject, Author: h.Author, Time: h.AuthorTime}
 	for _, p := range h.Parents {
 		c.Parents = append(c.Parents, short(p))
 	}

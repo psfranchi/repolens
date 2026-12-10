@@ -338,3 +338,74 @@ func TestRecordIsAtomic(t *testing.T) {
 		t.Fatal("blob left by a failed batch")
 	}
 }
+
+// Gate (4): a newly enrolled clean repository lists its last commits, each
+// opening with its patch; they are seen, not unseen, and listed once.
+func TestGateBackfill(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "a\n"})
+	for i, s := range []string{"two", "three"} {
+		writeFile(t, dir, "a.txt", strings.Repeat("a\n", i+2))
+		gitIn(t, dir, "commit", "-qam", s)
+	}
+	g := newGate(t, dir)
+	g.cfg.BackfillCommits = 2
+	g.start()
+	var subjects []string
+	for _, a := range g.st.Timeline(g.id) {
+		if a.Type == model.ActivityCommit {
+			subjects = append(subjects, a.Summary)
+		}
+	}
+	if strings.Join(subjects, "|") != "before monitoring: three|before monitoring: two" {
+		t.Fatalf("backfilled %q", subjects)
+	}
+	w, _ := g.st.Worktree(g.id)
+	if len(w.UnseenCommits) != 0 {
+		t.Fatalf("backfilled commits unseen: %v", w.UnseenCommits)
+	}
+	head := strings.TrimSpace(gitIn(t, dir, "rev-parse", "--short=7", "HEAD"))
+	c := g.st.Commits[head]
+	if !c.Backfilled || len(c.Files) != 1 {
+		t.Fatalf("commit = %+v", c)
+	}
+	d := g.c.LoadDiff(context.Background(), model.DiffRequest{Worktree: g.id, Path: "a.txt", Commit: head, Side: model.SideCommit})
+	if len(d.Hunks) != 1 {
+		t.Fatalf("commit diff = %+v", d)
+	}
+	if n := g.count(`SELECT count(*) FROM worktree_commits WHERE backfilled = 1 AND seen = 1 AND observation_id IS NOT NULL`); n != 2 {
+		t.Fatalf("%d backfilled commits stored", n)
+	}
+	g.stop()
+	g.start()
+	if n := g.count(`SELECT count(*) FROM observations WHERE kind = 'commit'`); n != 2 {
+		t.Fatalf("%d commit observations after a restart, want the backfill once", n)
+	}
+}
+
+// Gate (3): two commits between polls are two entries, each path
+// attributed to the commit that changed it.
+func TestGateCommitsBetweenPolls(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "a\n", "b.txt": "b\n"})
+	writeFile(t, dir, "a.txt", "a2\n")
+	writeFile(t, dir, "b.txt", "b2\n")
+	g := newGate(t, dir)
+	g.cfg.BackfillCommits = 0
+	g.start()
+	gitIn(t, dir, "commit", "-qm", "first", "a.txt")
+	first := strings.TrimSpace(gitIn(t, dir, "rev-parse", "HEAD"))
+	gitIn(t, dir, "commit", "-qm", "second", "b.txt")
+	second := strings.TrimSpace(gitIn(t, dir, "rev-parse", "HEAD"))
+	g.poll()
+	if a, b := g.latest("a.txt"), g.latest("b.txt"); a.CommitSHA != first[:7] || b.CommitSHA != second[:7] {
+		t.Fatalf("a = %+v\nb = %+v", a, b)
+	}
+	for _, c := range []struct{ oid, path string }{{first, "a.txt"}, {second, "b.txt"}} {
+		if n := g.count(`SELECT count(*) FROM worktree_commits wc JOIN commit_files cf ON cf.oid = wc.oid
+			WHERE wc.oid = ? AND wc.seen = 0 AND cf.path = ?`, c.oid, c.path); n != 1 {
+			t.Errorf("commit %s not stored with %s", c.oid, c.path)
+		}
+	}
+	if n := g.count(`SELECT count(*) FROM file_versions WHERE state = ?`, StateCommitted); n != 2 {
+		t.Fatalf("%d committed versions stored", n)
+	}
+}

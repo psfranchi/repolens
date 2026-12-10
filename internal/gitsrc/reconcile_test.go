@@ -12,7 +12,13 @@ import (
 const (
 	oid1 = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	oid2 = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	oid3 = "3333333ccccccccccccccccccccccccccccccccc"
 )
+
+// ci is a commit whose first parent is oid1.
+func ci(oid, subject string, files ...string) CommitInfo {
+	return CommitInfo{LogRecord: LogRecord{OID: oid, Parents: []string{oid1}, Subject: subject, Author: "T"}, Files: files}
+}
 
 var rt0 = time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
 
@@ -101,7 +107,7 @@ func partial(p string) model.FileStatus  { return fs(p, 'M', 'M') }
 
 func TestReconcile(t *testing.T) {
 	commitTo := func(oid string, files ...string) *HeadInfo {
-		return &HeadInfo{OID: oid, Parents: []string{oid1}, Subject: "fix", Author: "T", Files: files, Ahead: 1}
+		return &HeadInfo{OID: oid, Commits: []CommitInfo{ci(oid, "fix", files...)}}
 	}
 	tests := []struct {
 		name  string
@@ -131,8 +137,16 @@ func TestReconcile(t *testing.T) {
 			{oid: oid2, files: []model.FileStatus{modified("b.txt")}, head: commitTo(oid2, "a.txt")}},
 			[]string{"commit[commit 2222222] fix", "-[a.txt@v1 Committed]"}},
 		{"several commits at once", []poll{{},
-			{oid: oid2, head: &HeadInfo{OID: oid2, Parents: []string{"x"}, Subject: "last", Ahead: 3}}},
-			[]string{"commit[commit 2222222] last (+2 earlier commits; M3 lists them)"}},
+			{oid: oid2, head: &HeadInfo{OID: oid2, Commits: []CommitInfo{ci(oid3, "first"), ci(oid2, "last")}, More: 2}}},
+			[]string{"commit[commit 3333333] first (+2 earlier commits not listed)", "commit[commit 2222222] last"}},
+		{"amend", []poll{{files: []model.FileStatus{staged("a.txt")}},
+			{oid: oid2, head: &HeadInfo{OID: oid2, Kind: model.HeadAmend, Prev: oid1, Commits: []CommitInfo{ci(oid2, "fix", "a.txt")}}}},
+			[]string{"commit[commit 2222222] fix (amends 1111111)", "-[a.txt@v1 Committed]"}},
+		{"rewrite", []poll{{},
+			{oid: oid2, head: &HeadInfo{OID: oid2, Kind: model.HeadRewrite, Replaced: 3, Commits: []CommitInfo{ci(oid3, "a"), ci(oid2, "b")}}}},
+			[]string{"head[] main rewritten: 3 commits replaced (reset/rebase/amend)", "commit[commit 3333333] a", "commit[commit 2222222] b"}},
+		{"rewrite of a vanished HEAD", []poll{{}, {oid: oid2, head: &HeadInfo{OID: oid2, Kind: model.HeadRewrite}}},
+			[]string{"head[] HEAD moved to 2222222 (history rewritten)"}},
 		{"revert", []poll{{files: []model.FileStatus{modified("a.txt")}}, {}},
 			[]string{"-[a.txt@v1 Resolved]"}},
 		{"delete", []poll{{}, {files: []model.FileStatus{fs("a.txt", '.', 'D')}, stat: map[string]string{"a.txt": "absent"}}},
@@ -146,16 +160,16 @@ func TestReconcile(t *testing.T) {
 		{"soft reset under a staged file", []poll{
 			{files: []model.FileStatus{staged("a.txt")}, heads: map[string]string{"a.txt": "h1"}},
 			{oid: oid2, files: []model.FileStatus{staged("a.txt")}, heads: map[string]string{"a.txt": "h2"},
-				head: &HeadInfo{OID: oid2, Parents: []string{"zzz"}}}},
-			[]string{"head[] HEAD moved to 2222222 (reset/rebase?)", "-[a.txt@v2 Staged]"}},
+				head: &HeadInfo{OID: oid2, Kind: model.HeadReset, Replaced: 1}}},
+			[]string{"head[] reset back 1 commit to 2222222", "-[a.txt@v2 Staged]"}},
 		{"rename source changed", []poll{
 			{files: []model.FileStatus{{Path: "b.txt", OrigPath: "a.txt", X: 'R', Y: '.'}}},
 			{files: []model.FileStatus{{Path: "b.txt", OrigPath: "c.txt", X: 'R', Y: '.'}}}},
 			[]string{"stage[b.txt@v2 Staged] "}},
 		{"branch switch", []poll{{}, {oid: oid2, branch: "feat", head: &HeadInfo{OID: oid2}}},
 			[]string{"head[] switched to feat at 2222222"}},
-		{"reset", []poll{{}, {oid: oid2, head: &HeadInfo{OID: oid2, Parents: []string{"zzz"}}}},
-			[]string{"head[] HEAD moved to 2222222 (reset/rebase?)"}},
+		{"reset", []poll{{}, {oid: oid2, head: &HeadInfo{OID: oid2, Kind: model.HeadReset, Replaced: 2}}},
+			[]string{"head[] reset back 2 commits to 2222222"}},
 		{"detached", []poll{{}, {oid: oid2, detached: true, head: &HeadInfo{OID: oid2}}},
 			[]string{"head[] detached HEAD at 2222222"}},
 		{"new branch at same commit", []poll{{}, {branch: "feat"}},
@@ -166,7 +180,7 @@ func TestReconcile(t *testing.T) {
 			[]string{"head[] switched to orphan (no commits)"}},
 		{"unborn to first commit", []poll{
 			{unborn: true, files: []model.FileStatus{untracked("a.txt")}},
-			{oid: oid1, head: &HeadInfo{OID: oid1, Subject: "init", Files: []string{"a.txt"}, Ahead: 1}}},
+			{oid: oid1, head: &HeadInfo{OID: oid1, Commits: []CommitInfo{ci(oid1, "init", "a.txt")}}}},
 			[]string{"commit[commit 1111111] init", "-[a.txt@v1 Committed]"}},
 		{"staged half committed", []poll{
 			{files: []model.FileStatus{partial("a.txt")}},
@@ -214,7 +228,7 @@ func TestReconcileHeaderAndLabels(t *testing.T) {
 }
 
 func TestReconcileCommitIsLazy(t *testing.T) {
-	u := run(t, newTestTracker(), poll{}, poll{oid: oid2, head: &HeadInfo{OID: oid2, Parents: []string{oid1}, Files: []string{"a", "b"}, Ahead: 1}})
+	u := run(t, newTestTracker(), poll{}, poll{oid: oid2, head: &HeadInfo{OID: oid2, Commits: []CommitInfo{ci(oid2, "x", "a", "b")}}})
 	c := u.Events[0].Commit
 	if c == nil || c.Parents[0] != "1111111" || len(c.Files) != 2 || !c.Files[0].Diff.Lazy {
 		t.Fatalf("commit = %+v", c)
@@ -286,7 +300,7 @@ func TestReconcileCarriesComparisonInputs(t *testing.T) {
 		t.Fatalf("version = %+v", v)
 	}
 	u = run(t, tr, poll{oid: oid2, files: []model.FileStatus{{Path: "b.txt", OrigPath: "c.txt", X: 'R', Y: '.'}},
-		heads: map[string]string{"b.txt": "h2"}, head: &HeadInfo{OID: oid2, Parents: []string{"zzz"}}})
+		heads: map[string]string{"b.txt": "h2"}, head: &HeadInfo{OID: oid2, Kind: model.HeadReset, Replaced: 1}})
 	if v := u.Events[1].Version; v.From != "HEAD 2222222" || v.Seq != 3 {
 		t.Fatalf("after reset = %+v", v)
 	}

@@ -200,14 +200,18 @@ func TestCommitsBetweenPolls(t *testing.T) {
 	if a.State != model.Committed || a.CommitSHA != first || b.State != model.Committed || b.CommitSHA != second {
 		t.Fatalf("a = %+v\nb = %+v", a, b)
 	}
-	commits := 0
+	var commits []string
 	for _, act := range st.Timeline(id) {
 		if act.Type == model.ActivityCommit {
-			commits++
+			commits = append(commits, act.CommitSHA+" "+act.Summary+" "+strings.Join(act.Files, ","))
 		}
 	}
-	if commits != 1 || !strings.Contains(st.Timeline(id)[0].Summary, "second (+1 earlier commit") {
-		t.Fatalf("%d commit activities: %+v", commits, st.Timeline(id))
+	want := []string{second + " second b.txt", first + " first a.txt"} // newest first
+	if strings.Join(commits, "|") != strings.Join(want, "|") {
+		t.Fatalf("commit activities %q, want %q", commits, want)
+	}
+	if w, _ := st.Worktree(id); strings.Join(w.UnseenCommits, ",") != first+","+second || w.Head != second {
+		t.Fatalf("worktree %+v", w)
 	}
 }
 

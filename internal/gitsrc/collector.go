@@ -447,8 +447,15 @@ func (c *Collector) scan(ctx context.Context, co *checkout, now time.Time) (mode
 			return model.Update{}, err
 		}
 	}
+	var back []CommitInfo
+	if co.first && co.record && !co.tr.started && !snap.Unborn {
+		if back, err = backfill(ctx, co.path, g.args, c.opt.Snapshots.BackfillCommits); err != nil {
+			return model.Update{}, err
+		}
+	}
 	fp := co.fingerprints(snap)
 	u := reconcile(co.tr, snap, fp, head, now)
+	co.tr.backfill(&u, back)
 	if co.record {
 		c.capture(ctx, co, g.args, &u)
 	}
@@ -479,104 +486,6 @@ func (co *checkout) fingerprints(s Snapshot) map[string]Fingerprint {
 		fp[e.Path] = fingerprint(e, s, ids[e.Path])
 	}
 	return fp
-}
-
-// Commit path lists are capped; a longer one fails the scan (stale) rather
-// than being parsed partially.
-var maxListBytes = maxStatusBytes
-
-// maxRangeCommits bounds how many commits of one observed range are searched
-// to attribute committed paths; paths changed only in older ones resolve.
-const maxRangeCommits = 1000
-
-// headInfo describes the commit HEAD moved to, how far it is ahead of the
-// previous HEAD and, across the commits in between, which commit last
-// changed each path.
-func headInfo(ctx context.Context, dir string, guard []string, oid string, prev Snapshot) (*HeadInfo, error) {
-	out, truncated, err := git(ctx, dir, guard, 1<<20, "log", "-1", "-z", headFormat, oid)
-	if err != nil {
-		return nil, err
-	}
-	if truncated {
-		return nil, errors.New("log: commit metadata over 1 MB")
-	}
-	f := strings.SplitN(strings.TrimRight(string(out), "\x00\n"), "\x00", 5)
-	if len(f) != 5 {
-		return nil, fmt.Errorf("log: unexpected output %q", out)
-	}
-	secs, _ := strconv.ParseInt(f[2], 10, 64)
-	h := &HeadInfo{OID: f[0], Author: f[1], Time: time.Unix(secs, 0), Parents: strings.Fields(f[3]), Subject: f[4]}
-	out, truncated, err = git(ctx, dir, guard, maxListBytes, "diff-tree", "--root", "--no-commit-id", "-r", "-z", "--name-only", "--diff-merges=first-parent", oid)
-	if err != nil {
-		return nil, err
-	}
-	if truncated {
-		return nil, errors.New("diff-tree: commit file list over the limit")
-	}
-	for _, p := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
-		if p != "" {
-			h.Files = append(h.Files, p)
-		}
-	}
-	rng := oid
-	switch {
-	case prev.Unborn:
-		h.Ahead, err = countCommits(ctx, dir, guard, oid)
-	case len(h.Parents) > 0 && h.Parents[0] == prev.OID:
-		h.Ahead = 1
-	default:
-		_, _, aerr := git(ctx, dir, guard, 1<<10, "merge-base", "--is-ancestor", prev.OID, oid)
-		switch {
-		case aerr == nil:
-			rng = prev.OID + ".." + oid
-			h.Ahead, err = countCommits(ctx, dir, guard, rng)
-		case exitCode(aerr) == 1: // not an ancestor: reset, rebase or another branch
-		default:
-			err = aerr
-		}
-	}
-	if err != nil || h.Ahead <= 1 {
-		return h, err
-	}
-	h.Changed, err = changedIn(ctx, dir, guard, rng)
-	return h, err
-}
-
-// changedIn maps each path changed in the range's newest maxRangeCommits
-// commits to the newest commit that changed it.
-func changedIn(ctx context.Context, dir string, guard []string, rng string) (map[string]string, error) {
-	out, truncated, err := git(ctx, dir, guard, maxListBytes, "log", "-z", "--name-only", "--format=%x01%H",
-		"--diff-merges=first-parent", fmt.Sprintf("--max-count=%d", maxRangeCommits), rng)
-	if err != nil {
-		return nil, err
-	}
-	if truncated {
-		return nil, errors.New("log: commit file lists over the limit")
-	}
-	changed := map[string]string{}
-	sha := ""
-	for _, f := range strings.Split(string(out), "\x00") {
-		if c, ok := strings.CutPrefix(f, "\x01"); ok {
-			sha = c
-			continue
-		}
-		// The first path after a commit header starts with a newline.
-		if f = strings.TrimPrefix(f, "\n"); f == "" || sha == "" {
-			continue
-		}
-		if _, seen := changed[f]; !seen {
-			changed[f] = sha
-		}
-	}
-	return changed, nil
-}
-
-func countCommits(ctx context.Context, dir string, guard []string, rng string) (int, error) {
-	out, _, err := git(ctx, dir, guard, 1<<10, "rev-list", "--count", rng)
-	if err != nil {
-		return 0, err
-	}
-	return strconv.Atoi(strings.TrimSpace(string(out)))
 }
 
 // Reasons a live preview cannot be shown.
