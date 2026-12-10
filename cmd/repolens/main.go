@@ -293,19 +293,44 @@ func runLive(r liveRun) error {
 	defer j.Close(context.Background())
 	c := gitsrc.NewWith(r.Repos, r.Interval, func(_ context.Context, msg any) { out.send(msg) },
 		gitsrc.Options{Journal: j, Snapshots: r.Config})
+	var dirs []string
+	for _, repo := range r.Repos {
+		dirs = append(dirs, repo.CommonDir)
+	}
+	// History first: the first poll records what it sees, which must not
+	// come back as restored events too.
+	loaded, err := r.Store.LoadState(ctx, store.LoadOptions{Window: restoreWindow, MaxActivities: restoreMax, CommonDirs: dirs})
+	if err != nil {
+		return err
+	}
 	updates, err := c.Initial(ctx)
 	if err != nil {
 		return err
 	}
-	st := model.NewState()
-	for _, u := range updates {
-		st.ApplyUpdate(u)
+	st := restoredState(ctx, loaded, updates, j)
+	var writes sync.WaitGroup
+	defer writes.Wait()
+	record := func(what string, fn func(context.Context) error) {
+		writes.Add(1)
+		go func() {
+			defer writes.Done()
+			if err := fn(context.Background()); err != nil {
+				out.send(model.Notice{Text: what + " not saved: " + err.Error()})
+			}
+		}()
+	}
+	onReviewed := func(id string) {
+		record("review", func(ctx context.Context) error { return r.Store.SetReviewed(ctx, id) })
+	}
+	onSeen := func(wt, sha string) {
+		record("seen commit", func(ctx context.Context) error { return r.Store.MarkCommitSeen(ctx, wt, sha) })
 	}
 	source := fmt.Sprintf("live: %d repo", len(r.Repos))
 	if len(r.Repos) != 1 {
 		source += "s"
 	}
-	m := ui.New(ui.Config{State: st, Now: time.Now(), Live: true, LoadDiff: c.LoadDiff, Source: source, Interval: r.Interval})
+	m := ui.New(ui.Config{State: st, Now: time.Now(), Live: true, LoadDiff: c.LoadDiff, Source: source, Interval: r.Interval,
+		OnReviewed: onReviewed, OnCommitSeen: onSeen})
 	p := tea.NewProgram(m)
 	out.attach(p)
 	c.Start(ctx)
@@ -314,6 +339,39 @@ func runLive(r liveRun) error {
 	cancel() // Send no longer blocks once the program is done; stop polling first
 	c.Close()
 	return err
+}
+
+// What a live session restores from history.
+const (
+	restoreWindow = 14 * 24 * time.Hour
+	restoreMax    = 1000 // activities per worktree
+)
+
+// restoredState builds the starting state: restored history of the
+// worktrees the first poll found (others are gone: retired), their review
+// pointers, then the first poll's updates.
+func restoredState(ctx context.Context, loaded store.Loaded, updates []model.Update, j gitsrc.Journal) *model.State {
+	st := model.NewState()
+	live := map[string]bool{}
+	for _, u := range updates {
+		live[u.Worktree.ID] = true
+	}
+	for _, u := range loaded.Updates {
+		if live[u.Worktree.ID] {
+			st.ApplyUpdate(u)
+		} else {
+			j.Retire(ctx, u.Worktree.ID)
+		}
+	}
+	for _, rv := range loaded.Reviews {
+		if live[rv.Worktree] {
+			st.RestoreReview(rv.Worktree, rv.Path, rv.Version)
+		}
+	}
+	for _, u := range updates {
+		st.ApplyUpdate(u)
+	}
+	return st
 }
 
 // maintainLoop applies retention and the snapshot budget every

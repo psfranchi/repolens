@@ -63,6 +63,9 @@ func (m *Model) commitLayout(s screen, w, h int) (header, body []string) {
 		fmt.Sprintf("author %s · %s · source %s", c.Author, m.clock(c.Time), m.commitSource(c.SHA)),
 	)
 	parents := "parents " + strings.Join(c.Parents, " ")
+	if c.Backfilled {
+		parents += " · " + label(styleDim, "before monitoring")
+	}
 	if c.IsMerge() {
 		parents += " · " + label(styleInfo, "merge: compared with first parent "+c.Parents[0])
 	}

@@ -26,6 +26,9 @@ func (f filter) String() string {
 }
 
 func (f filter) keep(a model.Activity) bool {
+	if a.Type == model.ActivityGap {
+		return true // a gap explains holes in every view
+	}
 	switch f {
 	case filterFiles:
 		return a.Type == model.ActivitySave || a.Type == model.ActivityStage
@@ -91,6 +94,9 @@ func (m *Model) timelineKey(msg tea.KeyPressMsg) {
 func (m *Model) open(a model.Activity) {
 	delete(m.unacked, a.ID)
 	if a.Type == model.ActivityCommit {
+		if w, ok := m.st.Worktree(a.Worktree); ok && m.onSeen != nil && indexOf(w.UnseenCommits, a.CommitSHA) >= 0 {
+			m.onSeen(a.Worktree, a.CommitSHA)
+		}
 		m.st.MarkCommitSeen(a.CommitSHA)
 		m.stack = append(m.stack, screen{kind: screenCommit, worktree: a.Worktree, sha: a.CommitSHA, context: defaultContext})
 		return
@@ -143,6 +149,13 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 	if selected {
 		marker = "▸ "
 	}
+	if a.Type == model.ActivityGap {
+		line := marker + "    " + styleDim.Render(ansi.Truncate("── "+a.Summary+" "+strings.Repeat("─", w), max(w-6, 1), ""))
+		if selected && m.focus == paneTimeline {
+			line = selectRow(line, w)
+		}
+		return []string{line}
+	}
 	tag := "    "
 	if m.unacked[a.ID] {
 		tag = styleNew.Render("NEW ")
@@ -186,11 +199,15 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 
 // activityWhat describes an activity within room cells.
 func (m *Model) activityWhat(a model.Activity, room int) string {
+	kind := ""
+	if a.HeadKind != "" {
+		kind = "[" + a.HeadKind + "] "
+	}
 	switch a.Type {
 	case model.ActivityCommit:
-		return a.CommitSHA + " " + a.Summary
+		return kind + a.CommitSHA + " " + a.Summary
 	case model.ActivityAgent, model.ActivityHead:
-		return a.Summary
+		return kind + a.Summary
 	}
 	what := strings.Join(a.Files, ", ")
 	if len(a.Files) == 1 {

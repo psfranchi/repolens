@@ -27,7 +27,17 @@ func (m *Model) diffKey(s *screen, msg tea.KeyPressMsg) {
 	case key.Matches(msg, k.Reviewed):
 		v := m.st.Versions[s.files[s.idx]]
 		m.st.MarkReviewed(v.ID)
+		if m.onReview != nil {
+			m.onReview(v.ID)
+		}
 		s.note = fmt.Sprintf("marked %s %s reviewed", v.Path, v.Label())
+	case m.live && key.Matches(msg, k.Newer):
+		if id := m.newerOf(*s); id != "" {
+			s.files[s.idx], s.scroll = id, 0
+			s.note = "showing the newest version, " + m.st.Versions[id].Label()
+		}
+	case m.live && key.Matches(msg, k.Compare):
+		s.compare, s.scroll = !s.compare, 0
 	default:
 		m.detailCommonKey(s, msg)
 	}
@@ -64,7 +74,11 @@ func (m *Model) diffLayout(s screen, w int) (header, body []string) {
 	header = append(header, wrapPath(v.Path, w)...)
 
 	from, to := m.st.Comparison(v)
-	if m.live { // live diffs compare git states, not earlier versions
+	base, baseLabel := m.compareBase(v)
+	switch {
+	case m.live && s.compare && base != "":
+		from, to = baseLabel, v.Label()+" (observed "+v.ObservedAt.Format("15:04:05")+")"
+	case m.live: // live diffs compare git states, not earlier versions
 		from, to = v.From, v.To
 	}
 	header = append(header, styleInfo.Render(from+" → "+to))
@@ -81,7 +95,14 @@ func (m *Model) diffLayout(s screen, w int) (header, body []string) {
 		if m.st.IsReviewed(latest) {
 			state = "reviewed"
 		}
-		labels = append(labels, label(styleNew, fmt.Sprintf("newer %s %s", latest.Label(), state)))
+		hint := fmt.Sprintf("newer %s %s", latest.Label(), state)
+		if m.live {
+			hint += " · v to jump"
+		}
+		labels = append(labels, label(styleNew, hint))
+	}
+	for _, tag := range m.diffTags(s, v, base) {
+		labels = append(labels, label(styleDim, tag))
 	}
 	for _, p := range wt.DirtyAtStart {
 		if p == v.Path {
@@ -94,6 +115,12 @@ func (m *Model) diffLayout(s screen, w int) (header, body []string) {
 		header = append(header, styleGood.Render(s.note))
 	}
 	header = append(header, styleDim.Render(strings.Repeat("─", w)))
+	if m.live && s.compare {
+		if base == "" {
+			return header, []string{styleDim.Render("  no earlier version to compare with")}
+		}
+		return header, renderDiffBody(v.Path, m.comparedDiff(v.ID, base), s.context)
+	}
 	if !present(v.StagedDiff) {
 		return header, renderDiffBody(v.Path, v.Diff, s.context)
 	}
@@ -228,11 +255,16 @@ type diffLoadedMsg struct {
 	staged  bool
 	sha     string // commit file
 	path    string
+	base    string // version comparison: the version compared against
 	diff    model.Diff
 }
 
 func (m *Model) diffLoaded(msg diffLoadedMsg) {
 	delete(m.inflight, msg.key)
+	if msg.base != "" {
+		m.compared[msg.version+"|"+msg.base] = msg.diff
+		return
+	}
 	if msg.version != "" {
 		m.st.SetVersionDiff(msg.version, msg.staged, msg.diff)
 		return
@@ -252,6 +284,14 @@ func (m *Model) loadCurrent() tea.Cmd {
 	case screenDiff:
 		v := m.st.Versions[top.files[top.idx]]
 		req := model.DiffRequest{Worktree: v.Worktree, Path: v.Path, VersionSeq: v.Seq, VersionID: v.ID}
+		if top.compare {
+			if base, _ := m.compareBase(v); base != "" && m.comparedDiff(v.ID, base).Lazy {
+				r := req
+				r.Side, r.Base = model.SidePrior, base
+				cmds = append(cmds, m.load(r, diffLoadedMsg{version: v.ID, base: base}))
+			}
+			break
+		}
 		if v.StagedDiff.Lazy {
 			r := req
 			r.Side, r.OrigPath = model.SideStaged, v.OrigPath
@@ -281,7 +321,7 @@ func (m *Model) loadCurrent() tea.Cmd {
 
 // load returns a command loading one diff, or nil when it is in flight.
 func (m *Model) load(req model.DiffRequest, msg diffLoadedMsg) tea.Cmd {
-	msg.key = fmt.Sprintf("%s|%s|%t|%s|%s", msg.version, msg.sha, msg.staged, msg.path, req.Path)
+	msg.key = fmt.Sprintf("%s|%s|%t|%s|%s|%s", msg.version, msg.sha, msg.staged, msg.path, req.Path, msg.base)
 	if m.inflight[msg.key] {
 		return nil
 	}
@@ -303,4 +343,66 @@ func (m *Model) origPath(worktree, path string) string {
 		}
 	}
 	return ""
+}
+
+// newerOf is the ID of the newest version of the shown file's path when it
+// is newer than the one shown, else "".
+func (m *Model) newerOf(s screen) string {
+	v := m.st.Versions[s.files[s.idx]]
+	if latest, ok := m.st.LatestVersion(v.Worktree, v.Path); ok && latest.Seq > v.Seq {
+		return latest.ID
+	}
+	return ""
+}
+
+// compareBase is the version v is compared with in comparison mode: the
+// reviewed version when it is older, else the prior one ("" for a first
+// version), with its label.
+func (m *Model) compareBase(v model.FileVersion) (id, lbl string) {
+	if r, ok := m.st.ReviewedVersion(v.Worktree, v.Path); ok {
+		if rv, ok := m.st.Versions[r]; ok && rv.Seq < v.Seq {
+			return r, "Reviewed " + rv.Label()
+		}
+	}
+	if v.Seq <= 1 {
+		return "", ""
+	}
+	id = model.VersionID(v.Worktree, v.Path, v.Seq-1)
+	if pv, ok := m.st.Versions[id]; ok {
+		return id, fmt.Sprintf("%s (observed %s)", pv.Label(), pv.ObservedAt.Format("15:04:05"))
+	}
+	return id, fmt.Sprintf("v%d", v.Seq-1)
+}
+
+// comparedDiff is the loaded comparison of a version with base, lazy until
+// it is.
+func (m *Model) comparedDiff(version, base string) model.Diff {
+	if d, ok := m.compared[version+"|"+base]; ok {
+		return d
+	}
+	return model.Diff{Lazy: true}
+}
+
+// diffTags lists where the shown diffs come from ("frozen 14:20", "live").
+func (m *Model) diffTags(s screen, v model.FileVersion, base string) []string {
+	sides := []model.Diff{v.StagedDiff, v.Diff}
+	if s.compare && base != "" {
+		sides = []model.Diff{m.comparedDiff(v.ID, base)}
+	}
+	var tags []string
+	for _, d := range sides {
+		if d.Tag != "" && !containsStr(tags, d.Tag) {
+			tags = append(tags, d.Tag)
+		}
+	}
+	return tags
+}
+
+func containsStr(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -168,5 +169,41 @@ func TestMarkReviewedOlderVersionKeepsPointer(t *testing.T) {
 	}
 	if !s.IsReviewed(s.Versions["b2"]) {
 		t.Fatal("v2 unread again after re-reviewing v1")
+	}
+}
+
+func TestHistoryEvents(t *testing.T) {
+	at := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	s := NewState()
+	s.ApplyUpdate(Update{Worktree: Worktree{ID: "w", Project: "p", Head: "aaaaaaa"}})
+	for _, c := range []Event{
+		{Commit: &Commit{SHA: "bbbbbbb", Worktree: "w"}, Restored: true},
+		{Commit: &Commit{SHA: "ccccccc", Worktree: "w", Backfilled: true}},
+	} {
+		s.Apply(c)
+	}
+	if w, _ := s.Worktree("w"); w.Head != "aaaaaaa" || len(w.UnseenCommits) != 0 {
+		t.Fatalf("restored/backfilled commits changed the worktree: %+v", w)
+	}
+	// Same end time: the activity added last first, gaps below.
+	for _, a := range []Activity{
+		{ID: "gap", Worktree: "w", Type: ActivityGap, End: at},
+		{ID: "c1", Worktree: "w", Type: ActivityCommit, End: at},
+		{ID: "c2", Worktree: "w", Type: ActivityCommit, End: at},
+		{ID: "old", Worktree: "w", Type: ActivitySave, End: at.Add(-time.Minute)},
+	} {
+		s.Apply(Event{Activity: a})
+	}
+	var ids []string
+	for _, a := range s.Timeline("w") {
+		ids = append(ids, a.ID)
+	}
+	if strings.Join(ids, ",") != "c2,c1,gap,old" {
+		t.Fatalf("timeline = %v", ids)
+	}
+	s.Apply(Event{Version: &FileVersion{ID: "v1", Worktree: "w", Path: "a", Seq: 1}})
+	s.RestoreReview("w", "a", "v1")
+	if id, ok := s.ReviewedVersion("w", "a"); !ok || id != "v1" {
+		t.Fatalf("restored pointer = %q %v", id, ok)
 	}
 }

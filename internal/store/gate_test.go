@@ -125,9 +125,19 @@ func (g *gate) start() []model.Update {
 		}
 	}, gitsrc.Options{Journal: g.j, Clock: g.clk.now, Snapshots: g.cfg})
 	g.st = model.NewState()
+	loaded, err := g.s.LoadState(ctx, LoadOptions{Window: 14 * 24 * time.Hour, MaxActivities: 1000})
+	if err != nil {
+		g.t.Fatal(err)
+	}
 	ups, err := g.c.Initial(ctx)
 	if err != nil {
 		g.t.Fatal(err)
+	}
+	for _, u := range loaded.Updates { // as the command does
+		g.st.ApplyUpdate(u)
+	}
+	for _, r := range loaded.Reviews {
+		g.st.RestoreReview(r.Worktree, r.Path, r.Version)
 	}
 	for _, u := range ups {
 		g.st.ApplyUpdate(u)
@@ -206,8 +216,8 @@ func TestGateRestartResumesAndRecordsGap(t *testing.T) {
 	if v := g.latest("a.txt"); v.Seq != 2 || v.From != "changed while RepoLens was not running" {
 		t.Fatalf("a.txt = %+v", v)
 	}
-	if _, ok := g.st.LatestVersion(g.id, "b.txt"); ok {
-		t.Fatal("unchanged b.txt got a new version")
+	if v := g.latest("b.txt"); v.Seq != 1 {
+		t.Fatalf("unchanged b.txt = %+v, want its restored v1", v)
 	}
 	if !equalStrings(ups[0].Worktree.DirtyAtStart, []string{"a.txt", "b.txt"}) {
 		t.Fatalf("DirtyAtStart = %v", ups[0].Worktree.DirtyAtStart)
@@ -311,7 +321,7 @@ func TestGateCapturePolicy(t *testing.T) {
 	// The excluded file survives a restart unchanged: no new version.
 	g.stop()
 	g.start()
-	if v := g.latest(".env"); v.Seq != 0 {
+	if v := g.latest(".env"); v.Seq != 1 {
 		t.Fatalf(".env after restart = %+v", v)
 	}
 	if n := g.count(`SELECT count(*) FROM file_versions WHERE path = '.env'`); n != 1 {
@@ -527,5 +537,76 @@ func TestGateDeletionPreviewsAndReasons(t *testing.T) {
 	}
 	if d := g.diff(g.latest(".env"), model.SideUnstaged); d.Tag != "live · not stored" || hunks(d) != "-A=1\n+A=3\n" {
 		t.Fatalf("latest .env = %+v", d)
+	}
+}
+
+// Gate (2): reviewing v1 while v2 arrives leaves v2 unread; the pointer and
+// unseen commits persist across a restart, and history is restored.
+func TestGateReviewPersists(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "one\n", "b.txt": "b\n"})
+	g := newGate(t, dir)
+	g.cfg.BackfillCommits = 0
+	g.start()
+	writeFile(t, dir, "a.txt", "two\n")
+	g.poll()
+	v1 := g.latest("a.txt")
+	g.st.MarkReviewed(v1.ID)
+	if err := g.s.SetReviewed(context.Background(), v1.ID); err != nil { // what OnReviewed does
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "a.txt", "three\n")
+	g.poll()
+	writeFile(t, dir, "b.txt", "b2\n")
+	gitIn(t, dir, "commit", "-qm", "b", "b.txt")
+	g.poll()
+	review := g.st.ToReview(g.id)
+	if len(review) != 1 || review[0].Seq != 2 {
+		t.Fatalf("to review = %+v", review)
+	}
+	acts := len(g.st.Timeline(g.id))
+	g.stop()
+
+	g.start()
+	if r, ok := g.st.ReviewedVersion(g.id, "a.txt"); !ok || r != v1.ID {
+		t.Fatalf("pointer after restart = %q %v", r, ok)
+	}
+	if review := g.st.ToReview(g.id); len(review) != 1 || review[0].Seq != 2 {
+		t.Fatalf("to review after restart = %+v", review)
+	}
+	if n := len(g.st.Timeline(g.id)); n != acts {
+		t.Fatalf("%d activities restored, want %d", n, acts)
+	}
+	w, _ := g.st.Worktree(g.id)
+	head := strings.TrimSpace(gitIn(t, dir, "rev-parse", "--short=7", "HEAD"))
+	if len(w.UnseenCommits) != 1 || w.UnseenCommits[0] != head || w.Head != head {
+		t.Fatalf("worktree after restart = %+v", w)
+	}
+	if c := g.st.Commits[head]; c.Subject != "b" || len(c.Files) != 1 || !c.Files[0].Diff.Lazy {
+		t.Fatalf("restored commit = %+v", c)
+	}
+	if err := g.s.MarkCommitSeen(context.Background(), g.id, head); err != nil {
+		t.Fatal(err)
+	}
+	// An older review never moves the pointer back.
+	if err := g.s.SetReviewed(context.Background(), v1.ID); err != nil {
+		t.Fatal(err)
+	}
+	v2 := g.latest("a.txt")
+	if err := g.s.SetReviewed(context.Background(), v2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.s.SetReviewed(context.Background(), v1.ID); err != nil {
+		t.Fatal(err)
+	}
+	g.stop()
+	g.start()
+	if r, _ := g.st.ReviewedVersion(g.id, "a.txt"); r != v2.ID {
+		t.Fatalf("pointer = %q, want %q", r, v2.ID)
+	}
+	if w, _ := g.st.Worktree(g.id); len(w.UnseenCommits) != 0 {
+		t.Fatalf("seen commit still unseen: %v", w.UnseenCommits)
+	}
+	if len(g.st.ToReview(g.id)) != 0 {
+		t.Fatalf("to review = %+v", g.st.ToReview(g.id))
 	}
 }

@@ -38,6 +38,7 @@ const (
 type screen struct {
 	kind     screenKind
 	worktree string
+	compare  bool     // diff: since the reviewed (or prior) version instead of git sides
 	files    []string // diff: version IDs
 	sha      string   // commit
 	idx      int      // current file
@@ -64,6 +65,11 @@ type Config struct {
 	LoadDiff func(context.Context, model.DiffRequest) model.Diff
 	Source   string        // header label, e.g. "live: 2 repos"
 	Interval time.Duration // poll interval shown in the status line
+	// OnReviewed is called after a version is marked reviewed, OnCommitSeen
+	// after an unseen commit is opened: the source records them. They must
+	// not block.
+	OnReviewed   func(versionID string)
+	OnCommitSeen func(worktree, sha string)
 }
 
 // Model is the root Bubble Tea model.
@@ -94,6 +100,9 @@ type Model struct {
 	interval time.Duration
 	inflight map[string]bool // lazy diffs being loaded, by diffKey
 	notice   string          // last notice from the source, shown in the status line
+	compared map[string]model.Diff
+	onReview func(string)
+	onSeen   func(string, string)
 }
 
 // New builds the root model.
@@ -104,7 +113,8 @@ func New(cfg Config) *Model {
 		timelines: map[string]*listPos{}, expanded: map[string]bool{}, unacked: map[string]bool{},
 		following: true,
 		live:      cfg.Live, loadDiff: cfg.LoadDiff, source: cfg.Source, interval: cfg.Interval,
-		inflight: map[string]bool{},
+		inflight: map[string]bool{}, compared: map[string]model.Diff{},
+		onReview: cfg.OnReviewed, onSeen: cfg.OnCommitSeen,
 	}
 	if ids := m.st.WorktreeIDs(); len(ids) > 0 {
 		m.overview = ids[0]
@@ -272,7 +282,7 @@ func (m *Model) removeWorktree(id string) {
 func (m *Model) applyEvent(e model.Event) {
 	m.st.Apply(e)
 	id := e.Activity.ID
-	if id == "" {
+	if id == "" || e.Restored { // history: nothing new to follow
 		return
 	}
 	if m.following && len(m.stack) == 0 && e.Activity.Worktree == m.overview && m.filter.keep(e.Activity) {
@@ -461,6 +471,11 @@ func (m *Model) renderHints() string {
 	if len(m.stack) > 0 {
 		switch m.stack[len(m.stack)-1].kind {
 		case screenDiff:
+			if m.live {
+				top := m.stack[len(m.stack)-1]
+				k.Newer.SetEnabled(m.newerOf(top) != "")
+				return hints(m.width, k.Back, k.NextFile, k.PrevFile, k.Reviewed, k.Newer, k.Compare, k.MoreContext, k.LessContext, k.Down, k.Help)
+			}
 			return hints(m.width, k.Back, k.NextFile, k.PrevFile, k.Reviewed, k.MoreContext, k.LessContext, k.Down, k.Step, k.Help)
 		case screenCommit:
 			return hints(m.width, k.Back, k.Timeline, k.NextFile, k.PrevFile, k.MoreContext, k.LessContext, k.Down, k.Step, k.Help)
@@ -497,6 +512,10 @@ func (m *Model) renderHelp(w, h int) []string {
 		{"r", "mark this file version reviewed (newer stay unread)"},
 		{"t", "from a commit, back to its worktree timeline"},
 	}
+	if m.live {
+		rows = append(rows, [2]string{"v", "jump to the newest version of the file"},
+			[2]string{"c", "compare with the reviewed (or prior) version / git sides"})
+	}
 	if len(m.script) > 0 {
 		rows = append(rows, [2]string{".", "inject the next scripted event (demo)"})
 	}
@@ -507,7 +526,8 @@ func (m *Model) renderHelp(w, h int) []string {
 	}
 	out = append(out, styleDim.Render("  labels: [N to review] [unseen commit] [dirty at start] [active] [idle] [linked] [N new]"))
 	if m.live {
-		out = append(out, styleDim.Render("  live: [N staged] [N modified] [N untracked] [N conflicted] [detached] [no commits] [error: …] [stale]"))
+		out = append(out, styleDim.Render("  live: [N staged] [N modified] [N untracked] [N conflicted] [detached] [no commits] [error: …] [stale]"),
+			styleDim.Render("  history: [switch] [amend] [rewrite] [reset] · frozen = from stored content · live = from git now"))
 	}
 	if len(out) > h {
 		out = out[:h]
