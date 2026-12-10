@@ -93,3 +93,6 @@ its sandbox (`-s read-only` / `workspace-write`).
 - **Go in the Codex sandbox**: `GOTOOLCHAIN=local GOENV=off GOCACHE=$(mktemp -d) GOFLAGS=-mod=mod /snap/go/current/bin/go …`.
 - Interactive Codex shows an update dialog on start when a new version exists; starting a crew pane
   can run the updater. Codex CLI went 0.172.0 → 0.175.0 this way; recheck the exec JSONL format.
+- **`herdr-crew spawn --task` also uses the report-only contract.** For build tasks spawn the agent
+  without `--task` (or let it report), then send the build brief with a plain `herdr-crew ask <name> "…"`
+  (no `--report`).
