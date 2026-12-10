@@ -3,6 +3,8 @@ package gitsrc
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,5 +59,50 @@ func TestHeartbeatAfterSuspendPollsInstead(t *testing.T) {
 	co.lastWake = t0
 	if c.beat(context.Background(), co, t0.Add(heartbeatEvery)) || j.beats != 1 {
 		t.Fatalf("regular beat: heartbeats %d, want 1 and no poll", j.beats)
+	}
+}
+
+// A worktree added while running is checked like the initial ones: one
+// that contains the data dir is refused (a notice), never monitored.
+func TestNewWorktreeRefusedByAllow(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "one\n"})
+	repos, err := Discover(context.Background(), []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	feat := filepath.Join(filepath.Dir(dir), "feat")
+	msgs := make(chan any, 1024)
+	c := NewWith(repos, 20*time.Millisecond, func(ctx context.Context, m any) { sendTo(ctx, msgs, m) },
+		Options{Allow: func(path string) error {
+			if path == feat {
+				return errors.New("data dir inside")
+			}
+			return nil
+		}})
+	if _, err := c.Initial(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.Start(ctx)
+	t.Cleanup(func() { cancel(); c.Close() })
+	gitT(t, dir, "worktree", "add", "-q", "-b", "feat", feat)
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case m := <-msgs:
+			switch m := m.(type) {
+			case model.Notice:
+				if strings.Contains(m.Text, "data dir inside") {
+					return
+				}
+			case model.Update:
+				if m.Worktree.Path == feat {
+					t.Fatalf("refused worktree monitored: %+v", m.Worktree)
+				}
+			}
+		case <-deadline:
+			t.Fatal("no refusal notice")
+		}
 	}
 }

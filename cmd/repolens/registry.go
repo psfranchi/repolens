@@ -108,12 +108,32 @@ func dataDirOutside(dbPath string, checkouts map[string][]string) error {
 	dir := resolve(filepath.Dir(dbPath))
 	for _, paths := range checkouts {
 		for _, p := range paths {
-			if within(resolve(p), dir) {
+			if within(resolve(p), dir) || sameOrBelow(dir, p) {
 				return fmt.Errorf("data dir %s is inside monitored checkout %s; pass --db or set REPOLENS_DATA_DIR to keep history outside repositories", filepath.Dir(dbPath), p)
 			}
 		}
 	}
 	return nil
+}
+
+// sameOrBelow reports whether dir is root or below it by file identity
+// (device and inode), walking up from dir: path strings miss it on
+// case-insensitive filesystems.
+func sameOrBelow(dir, root string) bool {
+	rfi, err := os.Stat(root)
+	if err != nil {
+		return false
+	}
+	for d := dir; ; {
+		if fi, err := os.Stat(d); err == nil && os.SameFile(fi, rfi) {
+			return true
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return false
+		}
+		d = parent
+	}
 }
 
 // resolve follows symlinks in the longest existing prefix of path.

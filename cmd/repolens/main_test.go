@@ -309,3 +309,17 @@ func TestRestoredStateRetiresByPath(t *testing.T) {
 		t.Fatalf("retired %q, want only p@/gone", j.retired)
 	}
 }
+
+func TestSameOrBelowByIdentity(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "sub", "data")
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !sameOrBelow(filepath.Join(data, "not-yet"), root) || !sameOrBelow(root, root) {
+		t.Error("data dir inside the checkout not detected")
+	}
+	if sameOrBelow(t.TempDir(), root) {
+		t.Error("unrelated dir reported inside")
+	}
+}

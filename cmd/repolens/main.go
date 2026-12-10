@@ -301,7 +301,10 @@ func runLive(r liveRun) error {
 	}
 	defer j.Close(context.Background())
 	c := gitsrc.NewWith(r.Repos, r.Interval, func(ctx context.Context, msg any) { out.send(ctx, msg) },
-		gitsrc.Options{Journal: j, Snapshots: r.Config, Watch: watchOptions(r.Config.Watch), TempDir: r.DataDir})
+		gitsrc.Options{Journal: j, Snapshots: r.Config, Watch: watchOptions(r.Config.Watch), TempDir: r.DataDir,
+			Allow: func(path string) error {
+				return dataDirOutside(filepath.Join(r.DataDir, "x"), map[string][]string{"": {path}})
+			}})
 	var dirs []string
 	for _, repo := range r.Repos {
 		dirs = append(dirs, repo.CommonDir)

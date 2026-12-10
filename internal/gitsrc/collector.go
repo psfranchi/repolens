@@ -60,6 +60,10 @@ type Options struct {
 	Snapshots snapshot.Config
 	// Watch turns on filesystem-event wakeups; zero polls every interval.
 	Watch WatchOptions
+	// Allow vets a checkout found while running (a worktree added later);
+	// an error refuses it with a notice. Nil allows all. The command
+	// refuses a checkout that contains the data directory.
+	Allow func(path string) error
 	// TempDir holds the short-lived files of frozen diffs (stored snapshot
 	// bytes); main sets the data directory. Empty means os.TempDir.
 	TempDir string
@@ -287,6 +291,7 @@ func (c *Collector) projectLoop(ctx context.Context, r Repo, initial []*checkout
 		done chan struct{}
 	}
 	loops := map[string]running{} // by WorktreeID of the path
+	refused := map[string]bool{}  // checkouts Allow refused, by WorktreeID
 	start := func(co *checkout, polled bool) {
 		lctx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -315,8 +320,21 @@ func (c *Collector) projectLoop(ctx context.Context, r Repo, initial []*checkout
 		seen := map[string]bool{}
 		for _, w := range wts {
 			seen[w.ID] = true
-			if _, ok := loops[w.ID]; !ok {
-				start(c.add(ctx, r, w), false)
+			if _, ok := loops[w.ID]; ok || refused[w.ID] {
+				continue
+			}
+			if c.opt.Allow != nil {
+				if err := c.opt.Allow(w.Path); err != nil {
+					refused[w.ID] = true
+					c.notify(ctx, fmt.Sprintf("not monitoring %s: %v", w.Path, err))
+					continue
+				}
+			}
+			start(c.add(ctx, r, w), false)
+		}
+		for key := range refused {
+			if !seen[key] {
+				delete(refused, key) // checked again if it comes back
 			}
 		}
 		for key, l := range loops {
