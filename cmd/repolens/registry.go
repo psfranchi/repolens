@@ -210,6 +210,7 @@ func (c cli) add(db string, args []string) int {
 		}
 		fmt.Fprintf(c.stdout, "added %s (%s)\n", r.Name, top)
 	}
+	c.writeRoots(ctx, s, nil)
 	return 0
 }
 
@@ -253,11 +254,16 @@ func (c cli) remove(db string, args []string) int {
 		return c.fail(err)
 	}
 	if purge {
-		return c.applyPurge(ctx, s, store.PurgeScope{RepoID: r.ID, Registry: true}, yes)
+		code := c.applyPurge(ctx, s, store.PurgeScope{RepoID: r.ID, Registry: true}, yes)
+		if yes && code == 0 {
+			c.writeRoots(ctx, s, nil)
+		}
+		return code
 	}
 	if err := s.Unregister(ctx, r.ID); err != nil {
 		return c.fail(err)
 	}
+	c.writeRoots(ctx, s, nil)
 	fmt.Fprintf(c.stdout, "removed %s (%s); history kept (repolens purge to delete it)\n", r.Name, r.Toplevel)
 	return 0
 }
@@ -392,7 +398,11 @@ func (c cli) purge(db string, args []string) int {
 		}
 		scope.RepoID = r.ID
 	}
-	return c.applyPurge(ctx, s, scope, yes)
+	code = c.applyPurge(ctx, s, scope, yes)
+	if yes && registry && code == 0 {
+		c.writeRoots(ctx, s, nil)
+	}
+	return code
 }
 
 // purgeLock takes the monitor lock for a purge: no monitor may write while

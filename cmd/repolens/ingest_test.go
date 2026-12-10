@@ -1,0 +1,291 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/psfranchi/repolens/internal/agent"
+	"github.com/psfranchi/repolens/internal/store"
+)
+
+const promptMarker = "PROMPT-MARKER-7f3a"
+
+func claudePayload(cwd, event string) string {
+	b, _ := json.Marshal(map[string]any{
+		"session_id": "s1", "cwd": cwd, "hook_event_name": event, "prompt_id": "p1",
+		"prompt": promptMarker, "transcript_path": "~/.claude/t.jsonl",
+	})
+	return string(b)
+}
+
+func (h *harness) dataDir() string { return filepath.Dir(h.defaultDB()) }
+
+func (h *harness) spooled() []agent.Record {
+	h.t.Helper()
+	var out []agent.Record
+	if _, err := agent.SpoolIn(h.dataDir()).Drain(time.Now(), func(r []agent.Record) error { out = append(out, r...); return nil }); err != nil {
+		h.t.Fatal(err)
+	}
+	return out
+}
+
+func (h *harness) ingestLog() string {
+	b, _ := os.ReadFile(filepath.Join(h.dataDir(), ingestLogName))
+	return string(b)
+}
+
+func (h *harness) writeRoots(roots agent.Roots) {
+	h.t.Helper()
+	if err := agent.WriteRoots(filepath.Join(h.dataDir(), agent.RootsFile), roots); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestIngestClaudeWithoutRootsKeepsMetadataOnly(t *testing.T) {
+	h := newHarness(t)
+	h.stdin = claudePayload("/work/repo", "UserPromptSubmit")
+	if code := h.run("ingest", "--client", "claude"); code != 0 || h.stdout.Len()+h.stderr.Len() != 0 {
+		t.Fatalf("exit %d, out %q err %q", code, h.stdout.String(), h.stderr.String())
+	}
+	recs := h.spooled()
+	if len(recs) != 1 || recs[0].Client != "claude" || recs[0].Event.Kind != agent.KindPrompt || recs[0].Event.SessionID != "s1" {
+		t.Fatalf("spooled %+v", recs)
+	}
+	if recs[0].Event.Prompt != "" {
+		t.Error("prompt text kept without roots.json")
+	}
+	if recs[0].RecvNS == 0 || time.Since(recs[0].Event.RecvAt) > time.Minute {
+		t.Errorf("recv %d", recs[0].RecvNS)
+	}
+	if exists(h.defaultDB()) || exists(store.LockPath(h.defaultDB())) {
+		t.Error("ingest created the database or its lock")
+	}
+}
+
+func TestIngestRoots(t *testing.T) {
+	h := newHarness(t)
+	h.writeRoots(agent.Roots{{Path: "/work/text", AgentText: true}, {Path: "/work/plain"}})
+	for _, cwd := range []string{"/work/text/sub", "/work/plain", "/elsewhere", "/work/textual"} {
+		h.stdin = claudePayload(cwd, "UserPromptSubmit")
+		if code := h.run("ingest", "--client", "claude"); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+	}
+	recs := h.spooled()
+	if len(recs) != 2 {
+		t.Fatalf("spooled %d records, want 2 (inside roots only)", len(recs))
+	}
+	if recs[0].Event.Cwd != "/work/text/sub" || recs[0].Event.Prompt != promptMarker {
+		t.Errorf("opted-in root: %+v", recs[0].Event)
+	}
+	if recs[1].Event.Cwd != "/work/plain" || recs[1].Event.Prompt != "" {
+		t.Errorf("root without agent text: %+v", recs[1].Event)
+	}
+}
+
+func TestIngestMalformedAndOversized(t *testing.T) {
+	h := newHarness(t)
+	h.stdin = "{not json " + promptMarker
+	h.run("ingest", "--client", "codex")
+	h.stdin = `{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"` + strings.Repeat("x", maxHookPayload) + `"}`
+	if code := h.run("ingest", "--client", "claude"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	recs := h.spooled()
+	if len(recs) != 2 || recs[0].Event.Kind != agent.KindUnknown || recs[0].Event.Provider != agent.Codex || recs[1].Event.Kind != agent.KindUnknown {
+		t.Fatalf("spooled %+v, want two unknown events", recs)
+	}
+	log := h.ingestLog()
+	if !strings.Contains(log, "unreadable payload") || !strings.Contains(log, "payload over") {
+		t.Errorf("log %q", log)
+	}
+	if strings.Contains(log, promptMarker) || strings.Contains(log, "xxxx") {
+		t.Error("payload content in ingest.log")
+	}
+	if fi, err := os.Stat(filepath.Join(h.dataDir(), ingestLogName)); err != nil || (fi.Mode().Perm() != 0o600) {
+		t.Errorf("ingest.log: %v %v", fi, err)
+	}
+}
+
+func TestIngestNeverFails(t *testing.T) {
+	h := newHarness(t)
+	for _, args := range [][]string{
+		{"ingest"},
+		{"ingest", "--client"},
+		{"ingest", "--client=claude", "--bogus", "x", "-tee=false"},
+		{"ingest", "--client", "nobody"},
+		{"--db", filepath.Join(h.dataDir(), "other.db"), "ingest", "--client", "claude"},
+	} {
+		h.stdin = claudePayload("/w", "Stop")
+		if code := h.run(args...); code != 0 || h.stderr.Len() != 0 {
+			t.Errorf("%v: exit %d, stderr %q", args, code, h.stderr.String())
+		}
+	}
+	if log := h.ingestLog(); !strings.Contains(log, `unknown --client "nobody"`) || !strings.Contains(log, `ignored arguments`) {
+		t.Errorf("log %q", log)
+	}
+	h.env = map[string]string{} // no data dir at all
+	if code := h.run("ingest", "--client", "claude"); code != 0 {
+		t.Errorf("no HOME: exit %d", code)
+	}
+}
+
+func TestParseIngestArgs(t *testing.T) {
+	a := parseIngestArgs([]string{"--client=codex-exec", "-db", "/d.db", "--tee", "--cwd", "/w", "stray", "--x=1"})
+	if a.client != "codex-exec" || a.db != "/d.db" || !a.tee || a.cwd != "/w" || !slices.Equal(a.unknown, []string{"stray", "--x=1"}) {
+		t.Errorf("%+v", a)
+	}
+	if a := parseIngestArgs([]string{"--tee=false", "--client"}); a.tee || a.client != "" {
+		t.Errorf("%+v", a)
+	}
+}
+
+func TestIngestLogRotates(t *testing.T) {
+	h := newHarness(t)
+	os.MkdirAll(h.dataDir(), 0o700)
+	file := filepath.Join(h.dataDir(), ingestLogName)
+	os.WriteFile(file, []byte(strings.Repeat("old\n", maxIngestLog/4+1)), 0o600)
+	h.run("ingest", "--client", "nobody")
+	if b, _ := os.ReadFile(file); strings.Contains(string(b), "old") || !strings.Contains(string(b), "nobody") {
+		t.Errorf("log not rotated: %d bytes", len(b))
+	}
+	if fi, err := os.Stat(file + ".1"); err != nil || fi.Size() <= maxIngestLog {
+		t.Errorf("rotated log: %v %v", fi, err)
+	}
+}
+
+// fakeStream records the lines it was given.
+type fakeStream struct {
+	cwd   string
+	text  bool
+	lines []string
+}
+
+func (f *fakeStream) Line(l []byte, recv time.Time) []agent.Event {
+	f.lines = append(f.lines, string(l))
+	return []agent.Event{{Provider: agent.Codex, SessionID: "t", Kind: agent.KindTool, Cwd: f.cwd, RecvAt: recv}}
+}
+
+func (f *fakeStream) End(recv time.Time) []agent.Event {
+	return []agent.Event{{Provider: agent.Codex, SessionID: "t", Kind: agent.KindStop, RecvAt: recv}}
+}
+
+func TestIngestCodexExecTee(t *testing.T) {
+	stream := "{\"type\":\"thread.started\"}\n\n" + strings.Repeat("y", 100<<10) + "\n{\"type\":\"turn.started\"}"
+	h := newHarness(t)
+	h.stdin = stream
+	if code := h.run("ingest", "--client", "codex-exec", "--tee", "--cwd", "/w"); code != 0 || h.stdout.String() != stream {
+		t.Fatalf("exit %d, tee passed %d of %d bytes", code, h.stdout.Len(), len(stream))
+	}
+	if len(h.spooled()) != 0 || !strings.Contains(h.ingestLog(), "not parsed by this build") {
+		t.Errorf("no parser: spool or log wrong: %q", h.ingestLog())
+	}
+
+	var fake *fakeStream
+	newExecStream = func(cwd string, opt agent.Options) agent.StreamParser {
+		fake = &fakeStream{cwd: cwd, text: opt.Text}
+		return fake
+	}
+	t.Cleanup(func() { newExecStream = nil })
+	h.writeRoots(agent.Roots{{Path: "/w", AgentText: true}})
+	if code := h.run("ingest", "--client", "codex-exec", "--tee", "--cwd", "/w/sub"); code != 0 || h.stdout.String() != stream {
+		t.Fatalf("exit %d, tee %d bytes", code, h.stdout.Len())
+	}
+	if len(fake.lines) != 3 || len(fake.lines[1]) != 100<<10+1 || !fake.text || fake.cwd != "/w/sub" {
+		t.Fatalf("parser got %d lines, text %v cwd %q", len(fake.lines), fake.text, fake.cwd)
+	}
+	recs := h.spooled()
+	if len(recs) != 4 || recs[0].Client != "codex-exec" || recs[3].Event.Kind != agent.KindStop {
+		t.Errorf("spooled %d records", len(recs))
+	}
+	h.writeRoots(agent.Roots{{Path: "/other"}})
+	fake = nil
+	h.run("ingest", "--client", "codex-exec", "--cwd", "/w")
+	if fake != nil || len(h.spooled()) != 0 {
+		t.Error("stream outside the roots was parsed")
+	}
+}
+
+func TestAddRemoveWriteRoots(t *testing.T) {
+	h := newHarness(t)
+	repo := gitRepo(t, filepath.Join(t.TempDir(), "r"))
+	if code := h.run("add", repo); code != 0 {
+		t.Fatalf("add: %d %s", code, h.stderr.String())
+	}
+	roots, err := agent.LoadRoots(filepath.Join(h.dataDir(), agent.RootsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := resolve(repo)
+	if _, ok := roots.Match(filepath.Join(top, "sub")); !ok {
+		t.Fatalf("roots %+v do not cover %s", roots, top)
+	}
+	if code := h.run("remove", repo); code != 0 {
+		t.Fatalf("remove: %d %s", code, h.stderr.String())
+	}
+	if roots, _ := agent.LoadRoots(filepath.Join(h.dataDir(), agent.RootsFile)); len(roots) != 0 {
+		t.Errorf("roots after remove: %+v", roots)
+	}
+}
+
+// TestIngestLatency: a hook must not slow the agent down. 200 runs of the
+// real binary, p95 under 20 ms.
+func TestIngestLatency(t *testing.T) {
+	if testing.Short() || raceEnabled {
+		t.Skip("timing test: not under -short or -race")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "repolens")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Skipf("build: %v\n%s", err, out)
+	}
+	data := filepath.Join(dir, "data")
+	if err := agent.WriteRoots(filepath.Join(data, agent.RootsFile), agent.Roots{{Path: "/work/repo"}}); err != nil {
+		t.Fatal(err)
+	}
+	payload := claudePayload("/work/repo", "PostToolUse")
+	const runs = 200
+	took := make([]time.Duration, 0, runs)
+	for range runs {
+		cmd := exec.Command(bin, "ingest", "--client", "claude")
+		cmd.Env = []string{"REPOLENS_DATA_DIR=" + data, "HOME=" + dir}
+		cmd.Stdin = strings.NewReader(payload)
+		start := time.Now()
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		took = append(took, time.Since(start))
+	}
+	slices.Sort(took)
+	p95 := took[runs*95/100]
+	t.Logf("ingest p50 %v p95 %v max %v", took[runs/2], p95, took[runs-1])
+	if p95 > 20*time.Millisecond {
+		t.Errorf("p95 %v over 20ms", p95)
+	}
+	n := 0
+	agent.SpoolIn(data).Drain(time.Now(), func(r []agent.Record) error { n += len(r); return nil })
+	if n != runs {
+		t.Errorf("spooled %d of %d", n, runs)
+	}
+}
+
+func TestWatchWritesRootsForWatchedPaths(t *testing.T) {
+	h := newHarness(t)
+	repo := gitRepo(t, filepath.Join(t.TempDir(), "w"))
+	if code := h.run(repo); code != 0 {
+		t.Fatalf("watch: %d %s", code, h.stderr.String())
+	}
+	roots, err := agent.LoadRoots(filepath.Join(h.dataDir(), agent.RootsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := roots.Match(resolve(repo)); !ok {
+		t.Errorf("watched (unregistered) checkout missing from roots %+v", roots)
+	}
+}

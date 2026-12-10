@@ -36,7 +36,7 @@ func main() {
 // run is the whole command: it parses args, picks a mode and returns the
 // exit status (0 ok, 1 runtime failure of the UI, 2 usage or setup error).
 func run(args []string, stdout, stderr io.Writer, env func(string) string) int {
-	return cli{stdout: stdout, stderr: stderr, env: env, fixture: runFixture, live: runLive}.run(args)
+	return cli{stdin: os.Stdin, stdout: stdout, stderr: stderr, env: env, fixture: runFixture, live: runLive}.run(args)
 }
 
 // fixtureRun is what a fixture session needs: the scenario, already built.
@@ -58,6 +58,7 @@ type liveRun struct {
 // cli carries run's environment; tests replace fixture and live so no
 // terminal program starts.
 type cli struct {
+	stdin          io.Reader // ingest only
 	stdout, stderr io.Writer
 	env            func(string) string
 	fixture        func(fixtureRun) error
@@ -69,9 +70,18 @@ var subcommands = map[string]func(c cli, db string, args []string) int{
 	"remove": cli.remove,
 	"list":   cli.list,
 	"purge":  cli.purge,
+	"ingest": func(c cli, db string, args []string) int {
+		if db != "" {
+			args = append([]string{"--db", db}, args...)
+		}
+		return c.ingest(args)
+	},
 }
 
 func (c cli) run(args []string) int {
+	if len(args) > 0 && args[0] == "ingest" {
+		return c.ingest(args[1:]) // a hook: no global flag errors, always 0
+	}
 	fs := flag.NewFlagSet("repolens", flag.ContinueOnError)
 	fs.SetOutput(c.stderr)
 	fs.Usage = func() {
@@ -81,6 +91,8 @@ func (c cli) run(args []string) int {
        repolens list                   registered repositories
        repolens purge (--all | --older-than D | --repo X) [--yes]
                                        delete stored history (dry run without --yes)
+       repolens ingest --client claude|codex|codex-exec [--db file] [--cwd dir] [--tee]
+                                       agent hook command: spool one event (always exits 0)
 
 Without paths, watch the registered repositories (or play a demo when none
 are registered); with paths, watch those repositories now without
@@ -259,6 +271,11 @@ func (c cli) watch(dbPath string, paths []string, interval time.Duration, record
 			}
 		}
 	}
+	var watched []string
+	for _, paths := range checkouts {
+		watched = append(watched, paths...)
+	}
+	c.writeRoots(ctx, s, watched)
 	if err := c.live(liveRun{Repos: repos, Interval: interval, Store: s, Config: cfg, DataDir: filepath.Dir(dbPath)}); err != nil {
 		fmt.Fprintln(c.stderr, "repolens:", err)
 		return 1

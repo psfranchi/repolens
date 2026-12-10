@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -63,5 +64,33 @@ func TestEnrollWorktreeGenerations(t *testing.T) {
 	rs, _ := s.Repos(ctx)
 	if rs[0].Worktrees != 1 || !rs[0].LastSeen.Equal(t0) {
 		t.Errorf("repo summary = %+v, want 1 worktree last seen %v", rs[0], t0)
+	}
+}
+
+func TestAgentRoots(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	a, _ := s.UpsertRepo(ctx, "/r/a/.git", "a", "/r/a", true)
+	b, _ := s.UpsertRepo(ctx, "/r/b/.git", "b", "/r/b", false) // watched only
+	s.EnrollWorktree(ctx, a, "/r/a", "a:main")
+	wt, _ := s.EnrollWorktree(ctx, a, "/r/a-feat", "a:feat")
+	gone, _ := s.EnrollWorktree(ctx, a, "/r/a-old", "a:old")
+	s.RetireWorktree(ctx, gone.ID)
+	s.EnrollWorktree(ctx, b, "/r/b", "b:main")
+	roots, err := s.AgentRoots(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, r := range roots {
+		paths = append(paths, r.Path)
+	}
+	if want := "/r/a /r/a-feat"; strings.Join(paths, " ") != want {
+		t.Errorf("roots %v, want %s (registered, live worktrees)", paths, want)
+	}
+	s.RetireWorktree(ctx, wt.ID)
+	s.Unregister(ctx, a)
+	if roots, _ := s.AgentRoots(ctx); len(roots) != 0 {
+		t.Errorf("roots after unregister: %v", roots)
 	}
 }

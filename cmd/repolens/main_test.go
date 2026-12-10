@@ -20,6 +20,7 @@ type harness struct {
 	env      map[string]string
 	fixtures []fixtureRun
 	lives    []liveRun
+	stdin    string // ingest
 	stdout   bytes.Buffer
 	stderr   bytes.Buffer
 }
@@ -34,6 +35,7 @@ func (h *harness) run(args ...string) int {
 	h.stdout.Reset()
 	h.stderr.Reset()
 	c := cli{
+		stdin:  strings.NewReader(h.stdin),
 		stdout: &h.stdout, stderr: &h.stderr, env: func(k string) string { return h.env[k] },
 		fixture: func(r fixtureRun) error { h.fixtures = append(h.fixtures, r); return nil },
 		live:    func(r liveRun) error { h.lives = append(h.lives, r); return nil },

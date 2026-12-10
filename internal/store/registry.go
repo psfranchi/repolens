@@ -145,3 +145,33 @@ func boolInt(b bool) int {
 	}
 	return 0
 }
+
+// AgentRoot is a checkout whose agent events RepoLens keeps.
+type AgentRoot struct {
+	Path      string
+	AgentText bool // prompt/response text opted in for its repository
+}
+
+// AgentRoots lists the main checkout and the live worktrees of every
+// registered repository.
+func (s *Store) AgentRoots(ctx context.Context) ([]AgentRoot, error) {
+	rows, err := s.r.QueryContext(ctx, `
+		SELECT r.toplevel FROM repos r WHERE r.registered = 1
+		UNION
+		SELECT w.path FROM worktrees w JOIN repos r ON r.id = w.repo_id
+		WHERE r.registered = 1 AND w.removed_at IS NULL
+		ORDER BY 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentRoot
+	for rows.Next() {
+		var r AgentRoot
+		if err := rows.Scan(&r.Path); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
