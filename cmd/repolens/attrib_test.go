@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -278,6 +279,43 @@ func TestRootsRefresherAddsEnrolledCheckouts(t *testing.T) {
 	}
 	if !reflect.DeepEqual(paths, []string{"/work/repo", "/work/repo-feature"}) || len(notices) != 0 {
 		t.Fatalf("roots %v, notices %v", paths, notices)
+	}
+}
+
+// A failed roots.json write is retried, by the next enrollment or the
+// periodic retry, and reported once (S9).
+func TestRootsRefresherRetriesFailedWrites(t *testing.T) {
+	dir := t.TempDir()
+	s, err := store.Open(filepath.Join(dir, "repolens.db"), store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rootsFile := filepath.Join(dir, agent.RootsFile)
+	if err := os.MkdirAll(filepath.Join(rootsFile, "blocker"), 0o700); err != nil { // the rename fails
+		t.Fatal(err)
+	}
+	var notices []string
+	r := newRootsRefresher(s, []string{"/work/repo"}, func(n string) { notices = append(notices, n) })
+	r.enrolled("/work/repo-feature")
+	r.enrolled("/work/repo-feature")
+	r.retry()
+	if len(notices) != 1 {
+		t.Fatalf("notices %v, want the failure once", notices)
+	}
+	os.RemoveAll(rootsFile)
+	r.retry()
+	roots, err := agent.LoadRoots(rootsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := roots.Match("/work/repo-feature"); !ok {
+		t.Fatalf("roots %+v miss the checkout whose write failed", roots)
+	}
+	os.Remove(rootsFile)
+	r.retry() // nothing pending: no write
+	if exists(rootsFile) {
+		t.Fatal("retry rewrote roots with nothing pending")
 	}
 }
 

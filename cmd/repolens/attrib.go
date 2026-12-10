@@ -48,6 +48,7 @@ type attributor struct {
 	now     func() time.Time
 	send    func(msg any) // to the UI: model events and notices
 	obs     chan agent.Observation
+	onPoll  func() // nil, or run at every fallback poll (retries)
 
 	debounce, poll time.Duration
 	drops          int64             // spool drops already recorded
@@ -112,6 +113,9 @@ func (a *attributor) run(ctx context.Context) {
 		case <-debounce.C:
 			a.drain(ctx, true)
 		case <-poll.C:
+			if a.onPoll != nil {
+				a.onPoll()
+			}
 			a.drain(ctx, true)
 		}
 	}
@@ -330,17 +334,19 @@ func (j *attribJournal) Retire(ctx context.Context, worktree string) error {
 
 // rootsRefresher rewrites roots.json when a checkout not listed yet is
 // enrolled (a worktree created while monitoring), so ingest keeps its
-// agent events.
+// agent events. A failed write is retried by the next enrollment or retry.
 type rootsRefresher struct {
 	store  *store.Store
 	notice func(string)
 
-	mu    sync.Mutex
-	known map[string]bool
+	mu      sync.Mutex
+	known   map[string]bool // written to roots.json
+	pending map[string]bool // enrolled, not written yet
+	failing bool            // the failure was shown: not again until a write works
 }
 
 func newRootsRefresher(s *store.Store, watched []string, notice func(string)) *rootsRefresher {
-	r := &rootsRefresher{store: s, notice: notice, known: map[string]bool{}}
+	r := &rootsRefresher{store: s, notice: notice, known: map[string]bool{}, pending: map[string]bool{}}
 	for _, p := range watched {
 		r.known[filepath.Clean(p)] = true
 	}
@@ -354,12 +360,37 @@ func (r *rootsRefresher) enrolled(path string) {
 	if r.known[path] {
 		return
 	}
-	r.known[path] = true
-	extra := make([]string, 0, len(r.known))
+	r.pending[path] = true
+	r.flush()
+}
+
+// retry writes the checkouts a failed write left out.
+func (r *rootsRefresher) retry() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.pending) > 0 {
+		r.flush()
+	}
+}
+
+func (r *rootsRefresher) flush() {
+	all := make([]string, 0, len(r.known)+len(r.pending))
 	for p := range r.known {
-		extra = append(extra, p)
+		all = append(all, p)
 	}
-	if err := writeRootsFile(context.Background(), r.store, extra); err != nil {
-		r.notice("agent roots: " + err.Error())
+	for p := range r.pending {
+		all = append(all, p)
 	}
+	if err := writeRootsFile(context.Background(), r.store, all); err != nil {
+		if !r.failing {
+			r.failing = true
+			r.notice("agent roots: " + err.Error())
+		}
+		return
+	}
+	for p := range r.pending {
+		r.known[p] = true
+	}
+	clear(r.pending)
+	r.failing = false
 }

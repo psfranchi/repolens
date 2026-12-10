@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -312,5 +315,69 @@ func TestIngestCodexExecFixture(t *testing.T) {
 		if rec.Client != "codex-exec" || rec.Event.Kind != want[i] || rec.Event.Cwd != "/work/repo" {
 			t.Errorf("record %d = %+v", i, rec)
 		}
+	}
+}
+
+// textStream answers every line with an event carrying response text.
+type textStream struct{}
+
+func (textStream) Line(_ []byte, recv time.Time) []agent.Event {
+	return []agent.Event{{Provider: agent.Codex, SessionID: "t", TurnKey: "1", Kind: agent.KindStop, Response: "said", RecvAt: recv}}
+}
+func (textStream) End(time.Time) []agent.Event { return nil }
+
+// A running exec pipeline follows roots.json: once agent text is turned
+// off (or the repository removed) it stops spooling text (events) (S9).
+func TestIngestCodexExecFollowsRootsChanges(t *testing.T) {
+	original, recheck := newExecStream, rootsRecheck
+	t.Cleanup(func() { newExecStream, rootsRecheck = original, recheck })
+	newExecStream = func(string, agent.Options) agent.StreamParser { return textStream{} }
+	rootsRecheck = 0
+	dir := t.TempDir()
+	rootsFile := filepath.Join(dir, agent.RootsFile)
+	setRoots := func(roots agent.Roots, age time.Duration) {
+		if err := agent.WriteRoots(rootsFile, roots); err != nil {
+			t.Fatal(err)
+		}
+		mt := time.Now().Add(age)
+		os.Chtimes(rootsFile, mt, mt)
+	}
+	setRoots(agent.Roots{{Path: "/w", AgentText: true}}, -time.Hour)
+	in := ingestInput{client: "codex-exec", spool: agent.SpoolIn(dir), log: &ingestLog{}, rootsFile: rootsFile}
+	in.loadRoots()
+	spooled := func() []agent.Record {
+		raw, _ := os.ReadFile(filepath.Join(agent.SpoolIn(dir).Dir, agent.SpoolFile))
+		var recs []agent.Record
+		for _, l := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
+			var r agent.Record
+			if json.Unmarshal(l, &r) == nil {
+				recs = append(recs, r)
+			}
+		}
+		return recs
+	}
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	go func() { in.execStream(pr, io.Discard, false, "/w"); close(done) }()
+	wait := func(n int) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); len(spooled()) < n; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("spool has %d records, want %d", len(spooled()), n)
+			}
+		}
+	}
+	fmt.Fprintln(pw, `{"n":1}`)
+	wait(1)
+	setRoots(agent.Roots{{Path: "/w"}}, 0) // agent-text off
+	fmt.Fprintln(pw, `{"n":2}`)
+	wait(2)
+	setRoots(agent.Roots{{Path: "/other"}}, time.Hour) // repository removed
+	fmt.Fprintln(pw, `{"n":3}`)
+	pw.Close()
+	<-done
+	recs := spooled()
+	if len(recs) != 2 || recs[0].Event.Response != "said" || recs[1].Event.Response != "" {
+		t.Fatalf("spooled %+v, want text only before agent-text off, nothing after removal", recs)
 	}
 }

@@ -328,6 +328,8 @@ func runLive(r liveRun) error {
 	defer j.Close(context.Background())
 	notice := func(t string) { out.send(ctx, model.Notice{Text: t}) }
 	attrib := newAttributor(r.Store, agent.SpoolIn(r.DataDir), func(msg any) { out.send(ctx, msg) })
+	roots := newRootsRefresher(r.Store, r.Watched, notice)
+	attrib.onPoll = roots.retry
 	var agents sync.WaitGroup
 	agents.Add(1)
 	go func() {
@@ -335,7 +337,7 @@ func runLive(r liveRun) error {
 		attrib.run(ctx)
 	}()
 	defer func() { cancel(); agents.Wait() }()
-	journal := newAttribJournal(j, attrib.observe, newRootsRefresher(r.Store, r.Watched, notice).enrolled)
+	journal := newAttribJournal(j, attrib.observe, roots.enrolled)
 	c := gitsrc.NewWith(r.Repos, r.Interval, func(ctx context.Context, msg any) { out.send(ctx, msg) },
 		gitsrc.Options{Journal: journal, Snapshots: r.Config, Watch: watchOptions(r.Config.Watch), TempDir: r.DataDir,
 			Allow: func(path string) error {

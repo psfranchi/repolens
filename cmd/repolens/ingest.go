@@ -98,8 +98,9 @@ func (c cli) ingest(args []string) (code int) {
 	if len(a.unknown) > 0 {
 		log.printf("ignored arguments %q", a.unknown)
 	}
-	in := ingestInput{client: a.client, recv: recv, spool: agent.SpoolIn(dataDir), log: &log}
-	in.roots, in.rootsKnown = c.loadRoots(dataDir, &log)
+	in := ingestInput{client: a.client, recv: recv, spool: agent.SpoolIn(dataDir), log: &log,
+		rootsFile: filepath.Join(dataDir, agent.RootsFile)}
+	in.loadRoots()
 	in.policy = c.ingestPolicy(&log)
 	switch a.client {
 	case "claude", "codex":
@@ -119,17 +120,52 @@ func (c cli) ingest(args []string) (code int) {
 	return 0
 }
 
-// loadRoots reads roots.json; ok false means it is missing or unreadable
-// (events are then kept, as metadata only).
-func (c cli) loadRoots(dataDir string, log *ingestLog) (agent.Roots, bool) {
-	roots, err := agent.LoadRoots(filepath.Join(dataDir, agent.RootsFile))
+// loadRoots reads roots.json; rootsKnown false means it is missing or
+// unreadable (events are then kept, as metadata only).
+func (in *ingestInput) loadRoots() {
+	in.rootsStamp = stampOf(in.rootsFile)
+	roots, err := agent.LoadRoots(in.rootsFile)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			log.printf("roots: %v", err)
+			in.log.printf("roots: %v", err)
 		}
-		return nil, false
+		in.roots, in.rootsKnown = nil, false
+		return
 	}
-	return roots, true
+	in.roots, in.rootsKnown = roots, true
+}
+
+// rootsRecheck is how often a running exec stream looks for roots.json
+// changes (agent-text off, repository removed).
+var rootsRecheck = 500 * time.Millisecond
+
+// reloadRoots rereads roots.json when it changed since it was read,
+// reporting whether it did.
+func (in *ingestInput) reloadRoots() bool {
+	if sameFile(stampOf(in.rootsFile), in.rootsStamp) {
+		return false
+	}
+	in.loadRoots()
+	return true
+}
+
+// stampOf is the file's metadata; nil when it is missing.
+func stampOf(path string) os.FileInfo {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	return fi
+}
+
+// sameFile reports whether two stamps are the same, unchanged file: an
+// atomic rewrite is a new file (inode), an in-place one a new size or
+// modification time.
+func sameFile(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 // ingestPolicy is the snapshot exclusion policy of the user config.
@@ -149,6 +185,8 @@ type ingestInput struct {
 	log        *ingestLog
 	roots      agent.Roots
 	rootsKnown bool
+	rootsFile  string
+	rootsStamp os.FileInfo
 	policy     snapshot.Policy
 }
 
@@ -197,8 +235,32 @@ func (in ingestInput) hook(stdin io.Reader, client string) {
 
 // execStream ingests a Codex exec --json stream line by line, copying it
 // to stdout first when tee is set.
+//
+// The stream can run for long: roots.json is reread when it changes, so
+// events stop (repository removed) and text is dropped (agent-text off)
+// from then on.
 func (in ingestInput) execStream(stdin io.Reader, stdout io.Writer, tee bool, cwd string) {
 	keep, text := in.admit(cwd)
+	checked := time.Now()
+	emit := func(evs []agent.Event) {
+		if now := time.Now(); now.Sub(checked) >= rootsRecheck {
+			checked = now
+			if in.reloadRoots() {
+				var nowText bool
+				keep, nowText = in.admit(cwd)
+				text = text && nowText // turning text on mid-stream does not apply
+			}
+		}
+		if !keep {
+			return
+		}
+		if !text {
+			for i := range evs {
+				evs[i].Prompt, evs[i].Response = "", ""
+			}
+		}
+		in.append(evs)
+	}
 	var parser agent.StreamParser
 	if keep && newExecStream != nil {
 		parser = newExecStream(cwd, agent.Options{Text: text, Policy: in.policy})
@@ -228,7 +290,7 @@ func (in ingestInput) execStream(stdin io.Reader, stdout io.Writer, tee bool, cw
 			if len(line) > maxHookPayload {
 				line = nil // over the cap: parsed as unreadable
 			}
-			in.append(parser.Line(line, time.Now()))
+			emit(parser.Line(line, time.Now()))
 		}
 		line = nil
 		if err != nil {
@@ -239,7 +301,7 @@ func (in ingestInput) execStream(stdin io.Reader, stdout io.Writer, tee bool, cw
 		}
 	}
 	if parser != nil {
-		in.append(parser.End(time.Now()))
+		emit(parser.End(time.Now()))
 	}
 }
 
