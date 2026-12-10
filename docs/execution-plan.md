@@ -61,6 +61,19 @@ If time is tight, ship milestone 3 as a Git-only preview. The full planned relea
 - Detection limits: polling only. Writes inside one interval collapse into one version, and a file rewritten with the same size and mtime is missed. `--untracked-files=all` over large non-ignored directories can hit the 5 s poll timeout. The checkout then shows `[error: timed out] [stale]`.
 - Conclusion: latency is well inside the target. Idle CPU stays under 1 % on small and medium checkouts, but not on a 20k-file checkout (≈ 5.6 % of one core). The plan's `≪ 1 %` target is missed there. Filesystem wakeups (fsnotify), or `core.untrackedCache`/fsmonitor with a slower idle rescan, need a separate plan.
 
+### M3 measurements (2026-12-10, fsnotify wakeups, default `watch.*` config)
+- Same hardware, tools and method as M2 (detached tmux 120×35, `--db` in a temp dir, `repolens <path>` so polls are recorded). Repos: this repo (dogfood), `lat-large` (20,000 files in 200 directories).
+- Edit→visible latency, 10 trials each, sorted (ms):
+  - this repo: 158 169 169 169 170 170 170 171 171 172 — p95 ≈ 0.17 s
+  - lat-large: 169 169 169 170 170 170 171 171 171 172 — p95 ≈ 0.17 s
+  - Expected: the 150 ms debounce plus one status run and a frame (no dependence on the poll phase any more).
+- Idle CPU over 60 s (one core; repolens itself, then its reaped git children):
+  - this repo: repolens 0.32 %, git 0.10 %
+  - lat-large: repolens 0.25 %, git 0.18 % (was 0.31 % + 5.30 % with 1 s polling). Git now runs at the 30 s safety rescan (status, ignored-dir status, config) and the 5 s worktree list.
+  - 20k files: 0.43 % of one core in total, under the ≪ 1 % target. repolens's own share is unchanged from M2 (0.25–0.31 %), so it does not come from git work.
+- Fallback checked by hand: `watch.max_watches: 2` on lat-large shows `[polling: inotify limit]` and still picks up an edit within one `--interval`.
+- Detection limits: directories git ignores are not watched (their files are not shown anyway). Saves within one burst collapse into one version (a burst is polled at most 1 s after its first event). Files written into a new directory before its watch exists are picked up by the poll that follows the burst; anything else missed (event overflow, a ref written outside the git dir and `logs/`, such as `git branch -f` of another branch) shows at the 30 s rescan. The polling fallback is sticky until restart.
+
 ## First evening checklist
 1. Sketch overview, timeline and diff using the example journey. Put realistic filenames and a commit in the mock data.
 2. Bind Enter, Escape, next/previous and follow/pause. Ensure one-handed navigation works even with simultaneous updates.
