@@ -40,6 +40,19 @@ type HeadInfo struct {
 	// the previous HEAD is an ancestor (all commits when it was unborn), 0
 	// otherwise (reset, rebase, unrelated branch).
 	Ahead int
+	// Changed maps each path changed by those commits to the full SHA of the
+	// newest one that changed it; nil when only this commit is new.
+	Changed map[string]string
+}
+
+// committedIn returns the full SHA of the commit that committed path, if
+// any of the new commits changed it.
+func (h *HeadInfo) committedIn(path string) (string, bool) {
+	if h.Changed != nil {
+		sha, ok := h.Changed[path]
+		return sha, ok
+	}
+	return h.OID, contains(h.Files, path)
 }
 
 // tracker is the per-checkout memory between polls: the last snapshot, the
@@ -117,10 +130,11 @@ func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadIn
 		if !ok {
 			continue
 		}
-		if commit != nil && contains(head.Files, f.Path) {
-			v.State, v.CommitSHA = model.Committed, commit.SHA
-		} else {
-			v.State = model.Resolved
+		v.State = model.Resolved
+		if commit != nil {
+			if sha, ok := head.committedIn(f.Path); ok {
+				v.State, v.CommitSHA = model.Committed, short(sha)
+			}
 		}
 		t.latest[f.Path] = v
 		u.Events = append(u.Events, model.Event{Version: &v})

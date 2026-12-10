@@ -165,3 +165,65 @@ func TestLiveRecreatedWorktree(t *testing.T) {
 		t.Fatalf("diff = %+v", d)
 	}
 }
+
+// TestCommitsBetweenPolls: two commits land between polls; the first
+// commits a.txt, the tip only b.txt. Each path is attributed to its commit.
+func TestCommitsBetweenPolls(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "a\n", "b.txt": "b\n"})
+	write(t, dir, "a.txt", "a2\n")
+	write(t, dir, "b.txt", "b2\n")
+	repos, err := Discover(context.Background(), []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(repos, time.Hour, func(context.Context, any) {})
+	st := model.NewState()
+	ups, err := c.Initial(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.ApplyUpdate(ups[0])
+	gitT(t, dir, "commit", "-qm", "first", "a.txt")
+	first := strings.TrimSpace(gitT(t, dir, "rev-parse", "--short=7", "HEAD"))
+	gitT(t, dir, "commit", "-qm", "second", "b.txt")
+	second := strings.TrimSpace(gitT(t, dir, "rev-parse", "--short=7", "HEAD"))
+	co := c.initial[repos[0].Name][0]
+	u := c.poll(context.Background(), co)
+	if u.Worktree.Err != "" {
+		t.Fatal(u.Worktree.Err)
+	}
+	st.ApplyUpdate(u)
+	id := co.tr.ident.ID
+	a, _ := st.LatestVersion(id, "a.txt")
+	b, _ := st.LatestVersion(id, "b.txt")
+	if a.State != model.Committed || a.CommitSHA != first || b.State != model.Committed || b.CommitSHA != second {
+		t.Fatalf("a = %+v\nb = %+v", a, b)
+	}
+	commits := 0
+	for _, act := range st.Timeline(id) {
+		if act.Type == model.ActivityCommit {
+			commits++
+		}
+	}
+	if commits != 1 || !strings.Contains(st.Timeline(id)[0].Summary, "second (+1 earlier commit") {
+		t.Fatalf("%d commit activities: %+v", commits, st.Timeline(id))
+	}
+}
+
+// TestHeadInfoRejectsTruncatedLists: a commit path list over the cap is an
+// error (the scan goes stale), never a partial list.
+func TestHeadInfoRejectsTruncatedLists(t *testing.T) {
+	liveEnv(t)
+	files := map[string]string{}
+	for i := 0; i < 20; i++ {
+		files[strings.Repeat("f", 40)+string(rune('a'+i))] = "x\n"
+	}
+	dir := committedRepo(t, files)
+	oid := strings.TrimSpace(gitT(t, dir, "rev-parse", "HEAD"))
+	defer func(n int) { maxListBytes = n }(maxListBytes)
+	maxListBytes = 100
+	if h, err := headInfo(context.Background(), dir, nil, oid, Snapshot{Unborn: true}); err == nil {
+		t.Fatalf("truncated list accepted: %+v", h)
+	}
+}
