@@ -437,7 +437,8 @@ def codex_trust_args(cwd: Path, env: dict) -> list:
     ``git-common-dir``), and ``AGENTIC_CODEX_TRUST`` is not ``off``. Never persists trust: it
     overrides ``projects`` via ``-c`` (an inline table, because Codex splits ``-c`` keys on every
     dot, so a quoted path key with a dot would break) and adds ``--dangerously-bypass-hook-trust``.
-    Sandbox and approvals are untouched.
+    Sandbox and approvals are untouched here; interactive crew panes add ``CODEX_NO_APPROVAL`` under
+    the same guard (``codex exec`` does not accept ``-a``: it never prompts anyway).
     """
     if env.get("AGENTIC_CODEX_TRUST", "").strip().lower() == "off":
         return []
@@ -451,6 +452,10 @@ def codex_trust_args(cwd: Path, env: dict) -> list:
             seen.append(str(r))
     table = ",".join(f'{json.dumps(p)}={{trust_level="trusted"}}' for p in seen)
     return ["-c", f"projects={{{table}}}", "--dangerously-bypass-hook-trust"]
+
+
+# Interactive Codex never waits on an approval prompt: blocked commands fail back to the model.
+CODEX_NO_APPROVAL = ["-a", "never"]
 
 
 def agent_args(kind: str, role: str, readonly: bool, extra: list, trust: "list | None" = None) -> list:
@@ -644,6 +649,8 @@ def cmd_spawn(ctx: Ctx, a: argparse.Namespace, extra: list) -> int:
     pane = acquire_pane(ctx, cwd, a.role)
     ctx.h.call("pane", "rename", pane, name)
     trust = codex_trust_args(cwd, ctx.env) if a.kind == "codex" else []
+    if trust:  # same guard as trust: inside this repo / its worktrees, AGENTIC_CODEX_TRUST != off
+        trust = [*trust, *CODEX_NO_APPROVAL]
     start_agent(ctx, name, a.kind, pane, agent_args(a.kind, a.role, readonly, extra, trust))
     if a.kind == "codex":
         prompt_agent(ctx, name, role_brief(a.role), BRIEF_TIMEOUT_MS)

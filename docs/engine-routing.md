@@ -89,7 +89,8 @@ its sandbox (`-s read-only` / `workspace-write`).
   writable file, so Codex (correctly) refuses to write code.
 - **Codex in a linked worktree cannot commit**: the worktree's git metadata lives in the main
   repo's `.git/worktrees/`, outside Codex's `workspace-write` sandbox. Brief Codex to stop after
-  green tests; the orchestrator/Claude builder commits. Never approve the sandbox escalation for it.
+  green tests; the orchestrator/Claude builder commits. Crew panes run with `-a never`, so the
+  commit attempt fails back to Codex instead of prompting for a sandbox escalation (no Esc needed).
 - **Go in the Codex sandbox**: `GOTOOLCHAIN=local GOENV=off GOCACHE=$(mktemp -d) GOFLAGS=-mod=mod /snap/go/current/bin/go …`.
 - Interactive Codex shows an update dialog on start when a new version exists; starting a crew pane
   can run the updater. Codex CLI went 0.172.0 → 0.175.0 this way; recheck the exec JSONL format.
@@ -100,10 +101,12 @@ its sandbox (`-s read-only` / `workspace-write`).
 ### Spawned Codex is auto-trusted (project-local change, user decision 2026-12-10)
 
 Codex agents we spawn on purpose (`scripts/agent-run --kind codex`, `scripts/herdr-crew spawn --kind codex`,
-and `--kind auto` when it picks Codex) start trusted: no folder-trust prompt, project hooks run.
+and `--kind auto` when it picks Codex) start trusted: no folder-trust prompt, project hooks run, and
+they never ask for approval (`-a never`; blocked commands fail back to the agent).
 `codex_trust_args` in `scripts/herdr_crew.py` adds per-invocation flags only, never persisted trust:
 `-c 'projects={"<abs path>"={trust_level="trusted"}, …}'` (an inline table; Codex splits `-c` keys on
-every dot, so a quoted dotted path key fails) and `--dangerously-bypass-hook-trust`. Only when the
+every dot, so a quoted dotted path key fails) and `--dangerously-bypass-hook-trust`; interactive crew
+panes also get `-a never` (`codex exec` does not accept `-a` and already never prompts). Only when the
 agent's cwd is inside this repo or one of its linked worktrees (same `git rev-parse --git-common-dir`);
-sandbox and approvals are unchanged (never `--dangerously-bypass-approvals-and-sandbox`). `--dry-run`
+the sandbox is unchanged (never `--dangerously-bypass-approvals-and-sandbox`). `--dry-run`
 shows the flags. Opt out with `AGENTIC_CODEX_TRUST=off`. Re-apply after an adopt-base upgrade.
