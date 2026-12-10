@@ -347,7 +347,7 @@ func (j *Journal) Record(ctx context.Context, b gitsrc.Batch) error {
 	}
 	res, err := j.s.EnforceBudget(ctx, j.opt.BudgetBytes)
 	if err != nil {
-		return fmt.Errorf("snapshot budget: %w", err)
+		return fmt.Errorf("%w: snapshot budget: %w", gitsrc.ErrRecorded, err)
 	}
 	if res.LatestEvicted && j.opt.Notify != nil {
 		j.opt.Notify("snapshot budget reached: some latest versions lost their stored content (raise snapshots.budget_bytes)")

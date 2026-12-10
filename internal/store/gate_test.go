@@ -96,6 +96,7 @@ type gate struct {
 	st    *model.State
 	id    string
 	notes []string
+	wrap  func(gitsrc.Journal) gitsrc.Journal // optional: wraps the journal the collector uses
 }
 
 func newGate(t *testing.T, dir string) *gate {
@@ -119,11 +120,15 @@ func (g *gate) start() []model.Update {
 	if err != nil {
 		g.t.Fatal(err)
 	}
+	var jr gitsrc.Journal = g.j
+	if g.wrap != nil {
+		jr = g.wrap(g.j)
+	}
 	g.c = gitsrc.NewWith(repos, time.Second, func(_ context.Context, m any) {
 		if n, ok := m.(model.Notice); ok {
 			g.notes = append(g.notes, n.Text)
 		}
-	}, gitsrc.Options{Journal: g.j, Clock: g.clk.now, Snapshots: g.cfg, TempDir: filepath.Dir(g.db)})
+	}, gitsrc.Options{Journal: jr, Clock: g.clk.now, Snapshots: g.cfg, TempDir: filepath.Dir(g.db)})
 	g.st = model.NewState()
 	loaded, err := g.s.LoadState(ctx, LoadOptions{Window: 14 * 24 * time.Hour, MaxActivities: 1000})
 	if err != nil {

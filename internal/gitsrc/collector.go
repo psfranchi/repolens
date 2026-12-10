@@ -88,6 +88,7 @@ type checkout struct {
 	lastPoll  time.Time // start of the last poll, for suspend detection
 	lastBeat  time.Time // last heartbeat recorded
 	writeFail bool      // the last write failed (one notice per failure streak)
+	pending   []Batch   // polls not yet written, oldest first (see persist)
 	watchMode string    // shown when the checkout polls although watching is on
 }
 
@@ -430,8 +431,15 @@ func (c *Collector) poll(ctx context.Context, co *checkout) model.Update {
 // writeTimeout bounds one history write.
 const writeTimeout = 10 * time.Second
 
+// maxPending bounds the polls kept for a retry while writes fail; past it
+// the oldest are dropped (and history has a hole the notice reports).
+const maxPending = 512
+
 // persist writes the tracker's record of the last poll, and a heartbeat
-// when one is due.
+// when one is due. The tracker has already moved on, so a batch that fails
+// to write is kept (immutable, in order) and written before the next
+// poll's: a transient failure delays history instead of losing it. An
+// error after the batch committed (ErrRecorded) is reported, not retried.
 func (c *Collector) persist(ctx context.Context, co *checkout, u *model.Update, now time.Time) {
 	if !co.record {
 		return
@@ -441,14 +449,27 @@ func (c *Collector) persist(ctx context.Context, co *checkout, u *model.Update, 
 	rec := co.tr.rec
 	co.tr.rec = pollRecord{}
 	if !rec.empty() {
-		err := c.journal.Record(wctx, c.batch(co, rec, now))
-		switch {
-		case err != nil && !co.writeFail && ctx.Err() == nil:
-			co.writeFail = true
-			c.notify(ctx, "history not saved: "+err.Error())
-		case err == nil:
-			co.writeFail = false
-			co.lastBeat = now // a write proves the stretch as well as a heartbeat
+		co.pending = append(co.pending, c.batch(co, rec, now))
+		if n := len(co.pending) - maxPending; n > 0 {
+			co.pending = co.pending[n:]
+			c.notify(ctx, fmt.Sprintf("history not saved: %d polls dropped", n))
+		}
+	}
+	for len(co.pending) > 0 {
+		err := c.journal.Record(wctx, co.pending[0])
+		if err != nil && !errors.Is(err, ErrRecorded) {
+			if !co.writeFail && ctx.Err() == nil {
+				co.writeFail = true
+				c.notify(ctx, "history not saved: "+err.Error())
+			}
+			break
+		}
+		co.pending[0] = Batch{}
+		co.pending = co.pending[1:]
+		co.writeFail = false
+		co.lastBeat = now // a write proves the stretch as well as a heartbeat
+		if err != nil {
+			c.notify(ctx, "history saved, but: "+strings.TrimPrefix(err.Error(), ErrRecorded.Error()+": "))
 		}
 	}
 	c.heartbeat(wctx, co, now)

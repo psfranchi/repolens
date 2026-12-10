@@ -35,6 +35,11 @@ type Journal interface {
 	Blob(ctx context.Context, hash string) ([]byte, error)
 }
 
+// ErrRecorded wraps an error Record returns after its batch committed
+// (follow-up work such as the snapshot budget failed): the batch must not
+// be written again.
+var ErrRecorded = errors.New("history saved")
+
 // Resume is a checkout's persisted state at enrollment.
 type Resume struct {
 	ID    string // model worktree ID of this generation
