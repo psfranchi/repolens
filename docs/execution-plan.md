@@ -47,6 +47,20 @@ If time is tight, ship milestone 3 as a Git-only preview. The full planned relea
 - Validate diff orientation, rename/delete handling, existing dirty files, rapidly rewritten files, binary handling, concurrent ingestion and restart recovery. Reserve expensive diff generation for selected details. Measure refresh delay and idle CPU on a real repo before choosing watcher complexity.
 - Proposed release targets: ordinary changes visible within two seconds on the developer’s representative checkout; no selection jumps while reading; a stable frozen diff after restart within retention; graceful rendering at 80 columns. Record tested hardware, repo size and detection limits.
 
+### M2 measurements (2026-12-10, polling at `--interval 1s`)
+- Hardware: Intel Core i7-9700K (8 cores, 3.6 GHz), 30 GiB RAM, Linux 7.0.0, git 2.53.0, go 1.27.4. Each repolens ran in a detached tmux session (120×35).
+- Repos: this repo (168 tracked files, dogfood), `lat-small` (throwaway, 1 file), `lat-large` (throwaway, 20,000 files in 200 directories).
+- Edit→visible latency: a new file is written, then `tmux capture-pane` is polled every 10 ms until its name appears on the timeline; random 1.000–1.999 s pause between trials so writes do not lock to the poll phase. 10 trials each, sorted (ms):
+  - lat-small: 237 333 334 387 428 632 646 797 936 989 — max/p95 ≈ 1.0 s
+  - lat-large: 74 143 170 210 292 416 578 593 662 906 — max/p95 ≈ 0.9 s
+  - Target (≤ 2 s p95) met on both. Expected bound: one interval plus one status run plus a frame.
+- Idle CPU over 60 s (no edits; `/proc/<pid>/stat` utime+stime for repolens, cutime+cstime for its reaped git children; `ps -o %cpu` lifetime average was 0.2 % for all three):
+  - this repo: repolens 0.25 %, git 0.20 % (one core)
+  - lat-small: repolens 0.28 %, git 0.13 %
+  - lat-large: repolens 0.31 %, git 5.30 %. The cost is `git status --untracked-files=all` itself: about 50 ms CPU per poll for 20k files.
+- Detection limits: polling only. Writes inside one interval collapse into one version, and a file rewritten with the same size and mtime is missed. `--untracked-files=all` over large non-ignored directories can hit the 5 s poll timeout. The checkout then shows `[error: timed out] [stale]`.
+- Conclusion: latency is well inside the target. Idle CPU stays under 1 % on small and medium checkouts, but not on a 20k-file checkout (≈ 5.6 % of one core). The plan's `≪ 1 %` target is missed there. Filesystem wakeups (fsnotify), or `core.untrackedCache`/fsmonitor with a slower idle rescan, need a separate plan.
+
 ## First evening checklist
 1. Sketch overview, timeline and diff using the example journey. Put realistic filenames and a commit in the mock data.
 2. Bind Enter, Escape, next/previous and follow/pause. Ensure one-handed navigation works even with simultaneous updates.
