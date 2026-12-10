@@ -84,12 +84,15 @@ func (s *Store) interaction(ctx context.Context, id int64) (model.Interaction, b
 		if agentID != "" && agentType != "" && !slices.Contains(it.Subagents, agentType) {
 			it.Subagents = append(it.Subagents, agentType)
 		}
+		if agentID != "" {
+			addRun(&it, agentID, agentType, ekind, time.Unix(0, at))
+		}
 		if ekind != "tool" {
 			continue
 		}
 		tc.At = time.Unix(0, at)
 		if agentID != "" {
-			tc.Agent = agentType
+			tc.Agent, tc.AgentID = agentType, agentID
 		}
 		if exit.Valid {
 			n := int(exit.Int64)
@@ -118,6 +121,26 @@ func (s *Store) interaction(ctx context.Context, id int64) (model.Interaction, b
 		}
 	}
 	return it, true, nil
+}
+
+// addRun records an event of subagent id in the turn's runs.
+func addRun(it *model.Interaction, id, typ, kind string, at time.Time) {
+	i := slices.IndexFunc(it.Runs, func(r model.SubagentRun) bool { return r.ID == id })
+	if i < 0 {
+		it.Runs = append(it.Runs, model.SubagentRun{ID: id, Type: typ, Start: at, End: at})
+		i = len(it.Runs) - 1
+	}
+	r := &it.Runs[i]
+	if r.Type == "" {
+		r.Type = typ
+	}
+	if at.Before(r.Start) {
+		r.Start = at
+	}
+	if at.After(r.End) {
+		r.End = at
+	}
+	r.Stopped = r.Stopped || kind == string(agent.KindSubagentStop)
 }
 
 func (s *Store) eventPaths(ctx context.Context, eventID int64) ([]model.ReportedFile, error) {

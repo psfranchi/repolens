@@ -38,6 +38,26 @@ type Interaction struct {
 	Response   string
 	Tools      []ToolCall
 	Reported   []ReportedFile // files the agent reported changing, deduplicated by worktree and path
+	// Runs are the subagents the turn ran, in first-seen order.
+	Runs []SubagentRun
+}
+
+// SubagentRun is one subagent inside a turn: its id and type, its first
+// and last event, and whether it reported stopping.
+type SubagentRun struct {
+	ID, Type   string
+	Start, End time.Time
+	Stopped    bool
+}
+
+// Run returns the turn's subagent run with the given id.
+func (it Interaction) Run(id string) (SubagentRun, bool) {
+	for _, r := range it.Runs {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return SubagentRun{}, false
 }
 
 // ToolCall is one tool the agent ran in a turn. Summary is short and
@@ -49,6 +69,7 @@ type ToolCall struct {
 	Status   string // completed, failed, interrupted or empty
 	ExitCode *int
 	Agent    string // subagent type when a subagent ran it
+	AgentID  string // subagent id when a subagent ran it (Interaction.Runs)
 	Paths    []ReportedFile
 }
 

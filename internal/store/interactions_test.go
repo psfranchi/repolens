@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -143,5 +144,51 @@ func TestInteractionReportedOnlyCompletedTools(t *testing.T) {
 	}
 	if f := evs[0].Activity.Files; len(f) != 1 || f[0] != "ok.txt" {
 		t.Errorf("agent activity files %v, want only ok.txt", f)
+	}
+}
+
+// D4: an interaction lists each subagent's run (id, type, first and last
+// event, stopped or not) and tags its tool calls with the subagent's id.
+func TestInteractionSubagentRuns(t *testing.T) {
+	a := newAgentDB(t)
+	ev := func(kind agent.Kind, s float64, agentID, agentType string) agent.Record {
+		e := agent.Event{Provider: agent.Claude, SessionID: "s", TurnKey: "p1", Kind: kind, Cwd: "/work/repo",
+			RecvAt: t0.Add(time.Duration(s * float64(time.Second))), AgentID: agentID, AgentType: agentType}
+		if kind == agent.KindTool {
+			e.Tool, e.Status, e.ToolUseID = "Bash", agent.StatusCompleted, agentID+"-"+strconv.FormatFloat(s, 'f', 1, 64)
+		}
+		return agent.NewRecord("claude", e)
+	}
+	a.ingest([]agent.Record{
+		ev(agent.KindPrompt, 0, "", ""),
+		ev(agent.KindTool, 1, "", ""),
+		ev(agent.KindSubagentStart, 2, "a1", "builder"),
+		ev(agent.KindTool, 3, "a1", "builder"),
+		ev(agent.KindSubagentStart, 3.5, "a2", "builder"),
+		ev(agent.KindTool, 4, "a2", "builder"),
+		ev(agent.KindTool, 5, "a1", "builder"),
+		ev(agent.KindSubagentStop, 6, "a1", "builder"),
+	})
+	evs, err := a.s.AgentTurns(a.ctx, []TurnRef{{Provider: "claude", SessionID: "s", TurnKey: "p1"}})
+	if err != nil || len(evs) != 1 || evs[0].Interaction == nil {
+		t.Fatalf("turns %+v %v", evs, err)
+	}
+	it := evs[0].Interaction
+	var ids []string
+	for _, tc := range it.Tools {
+		ids = append(ids, tc.AgentID)
+	}
+	if strings.Join(ids, ",") != ",a1,a2,a1" {
+		t.Errorf("tool agent ids %q", ids)
+	}
+	if len(it.Runs) != 2 {
+		t.Fatalf("runs %+v", it.Runs)
+	}
+	r1, r2 := it.Runs[0], it.Runs[1]
+	if r1.ID != "a1" || r1.Type != "builder" || !r1.Stopped || !r1.Start.Equal(t0.Add(2*time.Second)) || !r1.End.Equal(t0.Add(6*time.Second)) {
+		t.Errorf("run a1 %+v", r1)
+	}
+	if r2.ID != "a2" || r2.Stopped || !r2.End.Equal(t0.Add(4*time.Second)) {
+		t.Errorf("run a2 %+v", r2)
 	}
 }
