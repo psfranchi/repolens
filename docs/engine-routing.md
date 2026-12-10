@@ -82,3 +82,14 @@ its sandbox (`-s read-only` / `workspace-write`).
   blockers, not extras.
 - **Dogfood:** RepoLens development itself (Claude + Codex agents in this repo) is the first real
   monitored workload. From milestone 2 on, run RepoLens against this repo.
+
+## 7. Codex crew lessons (2026-12-10)
+
+- **Never use `herdr-crew ask --report` for build tasks**: its contract makes the report the only
+  writable file, so Codex (correctly) refuses to write code.
+- **Codex in a linked worktree cannot commit**: the worktree's git metadata lives in the main
+  repo's `.git/worktrees/`, outside Codex's `workspace-write` sandbox. Brief Codex to stop after
+  green tests; the orchestrator/Claude builder commits. Never approve the sandbox escalation for it.
+- **Go in the Codex sandbox**: `GOTOOLCHAIN=local GOENV=off GOCACHE=$(mktemp -d) GOFLAGS=-mod=mod /snap/go/current/bin/go …`.
+- Interactive Codex shows an update dialog on start when a new version exists; starting a crew pane
+  can run the updater. Codex CLI went 0.172.0 → 0.175.0 this way; recheck the exec JSONL format.
