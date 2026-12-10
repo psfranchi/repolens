@@ -121,28 +121,27 @@ func turnSummary(it model.Interaction, room int) string {
 	return build("", short)
 }
 
-// agentLines expands an agent turn row: the stored prompt, the files the
-// turn reported in this worktree, and its tools.
-func (m *Model) agentLines(a model.Activity, it model.Interaction, indent string, w int) []string {
-	var lines []string
-	room := max(w-len(indent)-9, 8)
+// agentChildren expands an agent turn row: the stored prompt, the files the
+// turn reported in this worktree, and its tools, each text within room cells.
+func (m *Model) agentChildren(a model.Activity, it model.Interaction, room int) []child {
+	var kids []child
 	if it.Prompt != "" {
-		lines = append(lines, indent+"prompt   "+ansi.Truncate(strings.Join(strings.Fields(it.Prompt), " "), room, "…"))
+		kids = append(kids, child{"prompt", ansi.Truncate(strings.Join(strings.Fields(it.Prompt), " "), room, "…")})
 	}
 	for _, f := range it.Reported {
 		if f.Worktree == a.Worktree {
-			lines = append(lines, indent+"reported "+shortenPath(f.Path, room-7)+" "+styleDim.Render(f.Op))
+			kids = append(kids, child{"reported", shortenPath(f.Path, room-ansi.StringWidth(f.Op)-1) + " " + styleDim.Render(f.Op)})
 		}
 	}
 	const maxTools = 5
 	for i, tc := range it.Tools {
 		if i == maxTools {
-			lines = append(lines, indent+styleDim.Render(fmt.Sprintf("tool     … %d more (enter: details)", len(it.Tools)-maxTools)))
+			kids = append(kids, child{"tool", styleDim.Render(fmt.Sprintf("… %d more (enter: details)", len(it.Tools)-maxTools))})
 			break
 		}
-		lines = append(lines, indent+"tool     "+ansi.Truncate(toolText(tc), room, "…"))
+		kids = append(kids, child{"tool", ansi.Truncate(toolText(tc), room, "…")})
 	}
-	return lines
+	return kids
 }
 
 // toolText is "Bash rm old.go · exit 0" or "Write cart/total.go".

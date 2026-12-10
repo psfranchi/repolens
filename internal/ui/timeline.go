@@ -241,33 +241,65 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 	if !m.expanded[a.ID] {
 		return lines
 	}
-	indent := "      "
+	textRoom := childRoom(w)
 	if its := m.st.ActivityInteractions(a); a.Type == model.ActivityAgent && len(its) > 0 {
-		return append(lines, m.agentLines(a, its[0], indent, w)...)
+		return append(lines, childLines(m.agentChildren(a, its[0], textRoom), w)...)
 	}
+	var kids []child
 	for _, f := range a.Files {
 		mark := ""
 		if m.st.Reported(a, f) {
 			mark = " " + styleGood.Render("reported")
 		}
-		lines = append(lines, indent+"file  "+shortenPath(f, w-len(indent)-6-ansi.StringWidth(mark))+mark)
+		kids = append(kids, child{"file", shortenPath(f, textRoom-ansi.StringWidth(mark)) + mark})
 	}
 	if len(a.Saves) > 1 {
 		var ts []string
 		for _, t := range a.Saves {
 			ts = append(ts, t.Format("15:04:05"))
 		}
-		lines = append(lines, indent+"saves "+strings.Join(ts, " "))
+		kids = append(kids, child{"saves", strings.Join(ts, " ")})
 	}
 	for _, id := range a.VersionIDs {
 		v := m.st.Versions[id]
-		lines = append(lines, indent+"version "+v.Label()+" of "+path.Base(v.Path))
+		kids = append(kids, child{"version", v.Label() + " of " + path.Base(v.Path)})
 	}
 	if a.Type == model.ActivityCommit {
 		c := m.st.Commits[a.CommitSHA]
-		lines = append(lines, indent+"author "+c.Author+" · parents "+strings.Join(c.Parents, " "))
+		kids = append(kids, child{"author", c.Author + " · parents " + strings.Join(c.Parents, " ")})
 	}
-	return lines
+	return append(lines, childLines(kids, w)...)
+}
+
+// child is one line nested under an expanded timeline row: what it is
+// ("file", "tool", ...) and its text.
+type child struct{ kind, text string }
+
+const (
+	childLead  = "      " // up to the parent row's time column
+	childGuide = 4        // "├── "
+	childKind  = 9        // "reported "
+)
+
+// childRoom is the width left for a child's text in a w-cell pane.
+func childRoom(w int) int {
+	return max(w-len(childLead)-childGuide-childKind, 8)
+}
+
+// childLines nests children under their row: a tree guide starting at the
+// parent's time column ("├── ", "└── " for the last), the kind as a dim
+// label, then the text, cut with "…" at the right edge (never wrapped).
+func childLines(kids []child, w int) []string {
+	out := make([]string, len(kids))
+	for i, c := range kids {
+		guide := "├── "
+		if i == len(kids)-1 {
+			guide = "└── "
+		}
+		kind := fmt.Sprintf("%-*s", childKind, c.kind)
+		out[i] = ansi.Truncate(childLead+styleDim.Render(guide+kind)+c.text, w, "…")
+	}
+	return out
 }
 
 // activityWhat describes an activity within room cells.

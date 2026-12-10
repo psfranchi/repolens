@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/psfranchi/repolens/internal/model"
 	"github.com/psfranchi/repolens/internal/scenario"
 )
@@ -170,6 +172,38 @@ func TestMovingAwayPausesAndFollowResumes(t *testing.T) {
 		press(m, top)
 		mustContain(t, m, "FOLLOWING")
 		cursorOn(t, m, m.visible()[0].ID)
+	}
+}
+
+// Expanded children nest under their row: a tree guide from the time
+// column, the kind as a text label, one line each, cut at the right edge.
+func TestExpandedChildrenNestUnderRow(t *testing.T) {
+	for _, w := range []int{80, 60, 40} {
+		m := newAgents(t, w, 30)
+		press(m, "j", "enter", "j", "space") // the claude turn
+		var kids []string
+		for _, l := range screenLines(m) {
+			if strings.HasPrefix(l, "      ├── ") || strings.HasPrefix(l, "      └── ") {
+				kids = append(kids, l)
+			}
+			if n := ansi.StringWidth(l); n > w {
+				t.Errorf("w=%d: line %d cells wide: %q", w, n, l)
+			}
+		}
+		if len(kids) != 8 {
+			t.Fatalf("w=%d: %d nested lines, want 8:\n%s", w, len(kids), screenText(m))
+		}
+		if !strings.HasPrefix(kids[7], "      └── tool     Bash") {
+			t.Errorf("w=%d: last child %q, want └── tool", w, kids[7])
+		}
+		for i, kind := range []string{"prompt", "reported", "reported", "tool"} {
+			if !strings.HasPrefix(kids[i][len("      ├── "):], kind+" ") {
+				t.Errorf("w=%d: child %d = %q, want kind %q", w, i, kids[i], kind)
+			}
+		}
+		if !strings.HasSuffix(strings.TrimRight(kids[0], " "), "…") {
+			t.Errorf("w=%d: long prompt not cut with …: %q", w, kids[0])
+		}
 	}
 }
 
