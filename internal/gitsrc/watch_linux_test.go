@@ -355,3 +355,17 @@ func TestWatchOverflowReinstallsReplacedDir(t *testing.T) {
 	write(t, sub, "new.txt", "n\n")
 	w.waitFor("edit in the replaced dir", w.hasStatus("sub/new.txt"))
 }
+
+// A new directory whose name starts with ".." is inside the checkout and
+// watched like any other.
+func TestWatchNewDotDotNamedDir(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "a\n"})
+	w := startWatched(t, dir, WatchOptions{Rescan: time.Hour}, 0)
+	mkdir(t, filepath.Join(dir, "..cache", "x"))
+	write(t, filepath.Join(dir, "..cache", "x"), "f1", "1\n")
+	w.waitFor("first file", w.hasStatus("..cache/x/f1"))
+	w.drain(300 * time.Millisecond)
+	write(t, filepath.Join(dir, "..cache", "x"), "f2", "2\n")
+	w.waitFor("second file", w.hasStatus("..cache/x/f2"))
+}

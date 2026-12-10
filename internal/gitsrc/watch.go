@@ -527,7 +527,7 @@ func (c *Collector) update(ctx context.Context, co *checkout, s *watchSet) {
 			continue // a nested repository
 		}
 		rel, err := filepath.Rel(co.path, d)
-		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
 		dirs, rels = append(dirs, d), append(rels, rel)
