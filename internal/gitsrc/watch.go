@@ -500,7 +500,7 @@ func (c *Collector) replan(ctx context.Context, co *checkout, s *watchSet) {
 			gitDirs = append(gitDirs, d)
 		}
 	}
-	plan, ok, err := PlanWatches(co.path, ignored, s.free()+len(s.all())-len(gitDirs))
+	plan, ok, err := PlanWatchesContext(ctx, co.path, ignored, s.free()+len(s.all())-len(gitDirs))
 	if err != nil {
 		return
 	}
@@ -522,6 +522,9 @@ func (c *Collector) replan(ctx context.Context, co *checkout, s *watchSet) {
 	}
 	s.drop(stale)
 	for _, d := range append(plan.Dirs, gitDirs...) {
+		if ctx.Err() != nil {
+			return // closing: the next replan finishes the work
+		}
 		if err := s.add(d); limitError(err) {
 			s.fallback(modeLimit)
 			return
@@ -590,7 +593,7 @@ func (c *Collector) update(ctx context.Context, co *checkout, s *watchSet) {
 		if skip {
 			continue
 		}
-		plan, ok, err := PlanWatches(d, sub, s.free()+len(s.under(d)))
+		plan, ok, err := PlanWatchesContext(ctx, d, sub, s.free()+len(s.under(d)))
 		if err != nil {
 			continue
 		}
@@ -599,6 +602,9 @@ func (c *Collector) update(ctx context.Context, co *checkout, s *watchSet) {
 			return
 		}
 		for _, p := range plan.Dirs {
+			if ctx.Err() != nil {
+				return
+			}
 			if err := s.add(p); limitError(err) {
 				s.fallback(modeLimit)
 				return

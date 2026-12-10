@@ -2,6 +2,7 @@ package gitsrc
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -71,6 +72,11 @@ type WatchPlan struct {
 // PlanWatches walks root in lexical order. It returns ok=false when another
 // eligible directory would exceed the budget, or when the walk fails.
 func PlanWatches(root string, ignored []string, budget int) (WatchPlan, bool, error) {
+	return PlanWatchesContext(context.Background(), root, ignored, budget)
+}
+
+// PlanWatchesContext is PlanWatches that stops when ctx ends.
+func PlanWatchesContext(ctx context.Context, root string, ignored []string, budget int) (WatchPlan, bool, error) {
 	var plan WatchPlan
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -85,6 +91,9 @@ func PlanWatches(root string, ignored []string, budget int) (WatchPlan, bool, er
 	exceeded := false
 	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !entry.IsDir() {

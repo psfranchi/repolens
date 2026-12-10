@@ -1,6 +1,7 @@
 package gitsrc
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -99,5 +100,20 @@ func TestPlanWatches(t *testing.T) {
 				t.Fatalf("PlanWatches = %+v, %t, %v; want %+v, %t", got, ok, err, want, tc.ok)
 			}
 		})
+	}
+}
+
+// Planning stops when its context ends (Close during a large rebuild).
+func TestPlanWatchesCancelled(t *testing.T) {
+	root := t.TempDir()
+	for i := range 50 {
+		if err := os.MkdirAll(filepath.Join(root, "d", string(rune('a'+i%26)), "x"+string(rune('a'+i/26))), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, ok, err := PlanWatchesContext(ctx, root, nil, 1000); err == nil || ok {
+		t.Fatalf("cancelled plan: ok %v err %v", ok, err)
 	}
 }
