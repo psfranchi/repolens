@@ -1,0 +1,25 @@
+{
+  "permissions": {"z": ["read"], "a": true},
+  "hooks": {
+    "PostToolUse": [
+      {
+        "note": {"z": null, "n": 1E+02, "a": 9007199254740993},
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "meta": [1.000, {"z": false, "a": -0}],
+            "command": "echo '<existing>&'",
+            "timeout": 5,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "CustomEmpty": [],
+    "Custom": [
+      {"hooks": [], "tag": "keep"}
+    ]
+  },
+  "env": {"Z": "one", "A": "two"},
+  "attribution": false
+}
