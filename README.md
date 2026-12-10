@@ -35,6 +35,10 @@ agent workspaces and cloned repositories, and git can run programs named there:
   signature checks in `git log` (`log.showSignature=false`), external diff tools
   (`--no-ext-diff`, `GIT_EXTERNAL_DIFF` unset) and textconv (`--no-textconv`); `GIT_ASKPASS` and
   `SSH_ASKPASS` are unset;
+- never inherited: repository and config overrides in RepoLens's own environment (`GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE`, object and common directories, `GIT_NAMESPACE`,
+  `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`/`_KEY_*`/`_VALUE_*`), as when it is
+  started from a git hook or an agent's shell;
 - per checkout: before every scan and every diff RepoLens lists the config git would apply at
   that moment (`git config --list --show-scope`; listing runs nothing) and blanks every
   `filter.<name>.clean/smudge/process` and `diff.<name>.command/textconv` the checkout's own
