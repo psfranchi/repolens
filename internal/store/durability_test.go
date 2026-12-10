@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/psfranchi/repolens/internal/gitsrc"
+	"github.com/psfranchi/repolens/internal/model"
 )
 
 // flakyJournal fails the next fail Record calls (rolled back, nothing
@@ -81,5 +83,35 @@ func TestGatePostCommitErrorNotRetried(t *testing.T) {
 	g.poll() // idle
 	if fj.records != calls {
 		t.Fatalf("idle poll after a committed write called Record %d more times", fj.records-calls)
+	}
+}
+
+// A restored path shows its real latest version: a resolved v2 outside the
+// window must not leave the reviewed v1 (loaded through its pointer) as
+// the latest, pending again.
+func TestGateRestoreLoadsLatestVersionOfPath(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "one\n"})
+	g := newGate(t, dir)
+	g.cfg.BackfillCommits = 0
+	g.start()
+	writeFile(t, dir, "a.txt", "two\n")
+	g.poll()
+	v1 := g.latest("a.txt")
+	if err := g.s.SetReviewed(context.Background(), v1.ID); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "a.txt", "three\n")
+	g.poll()
+	gitIn(t, dir, "checkout", "--", "a.txt")
+	g.poll()
+	g.stop()
+	g.clk.advance(15 * 24 * time.Hour)
+	g.start()
+	v, ok := g.st.LatestVersion(g.id, "a.txt")
+	if ok && (v.Seq != 2 || v.State != model.Resolved) {
+		t.Fatalf("latest a.txt after restart = v%d %v, want v2 resolved", v.Seq, v.State)
+	}
+	if r := g.st.ToReview(g.id); len(r) != 0 {
+		t.Fatalf("to review = %+v", r)
 	}
 }

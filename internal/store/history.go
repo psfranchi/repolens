@@ -258,6 +258,18 @@ func (s *Store) loadWorktree(ctx context.Context, w loadWT, cutoff int64, max in
 			}
 		}
 	}
+	// Every restored path shows its real latest version (and so its
+	// terminal state): an older one loaded through a review pointer or an
+	// activity must not stand in for it, pending again.
+	paths := map[string]bool{}
+	for _, v := range versions {
+		paths[v.Path] = true
+	}
+	for p := range paths {
+		if err := addVersions(`WHERE f.worktree_id = ? AND f.path = ? ORDER BY f.seq DESC LIMIT 1`, w.id, p); err != nil {
+			return model.Update{}, nil, err
+		}
+	}
 	// Unseen commits, in the order they were observed.
 	urows, err := s.r.QueryContext(ctx, `SELECT wc.oid FROM worktree_commits wc LEFT JOIN observations o ON o.id = wc.observation_id
 		WHERE wc.worktree_id = ? AND wc.seen = 0 ORDER BY coalesce(o."end", 0), coalesce(o.id, 0)`, w.id)
