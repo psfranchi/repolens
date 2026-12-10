@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/psfranchi/repolens/internal/agent"
 	"github.com/psfranchi/repolens/internal/model"
 )
 
@@ -101,5 +102,46 @@ func TestAgentTurns(t *testing.T) {
 	h, err := a.s.AgentHealth(a.ctx)
 	if err != nil || len(h) != 1 || h[0].Client != "claude" || h[0].Unknown != 4 {
 		t.Errorf("health %+v %v", h, err)
+	}
+}
+
+// A failed or unfinished file tool is listed with its paths, but its files
+// are not reported changes of the turn (C1).
+func TestInteractionReportedOnlyCompletedTools(t *testing.T) {
+	a := newAgentDB(t)
+	ev := func(kind agent.Kind, s float64, mods ...func(*agent.Event)) agent.Record {
+		e := agent.Event{Provider: agent.Claude, SessionID: "s", TurnKey: "p1", Kind: kind, Cwd: "/work/repo",
+			RecvAt: t0.Add(time.Duration(s * float64(time.Second)))}
+		for _, m := range mods {
+			m(&e)
+		}
+		return agent.NewRecord("claude", e)
+	}
+	write := func(path string, status agent.Status) func(*agent.Event) {
+		return func(e *agent.Event) {
+			e.Tool, e.Status, e.ToolUseID = "Write", status, path
+			e.Paths = []agent.PathChange{{Path: "/work/repo/" + path, Op: agent.OpUpdate}}
+		}
+	}
+	a.ingest([]agent.Record{
+		ev(agent.KindPrompt, 0),
+		ev(agent.KindTool, 1, write("ok.txt", agent.StatusCompleted)),
+		ev(agent.KindTool, 2, write("failed.txt", agent.StatusFailed)),
+		ev(agent.KindTool, 3, write("cut.txt", agent.StatusInterrupted)),
+		ev(agent.KindStop, 4),
+	})
+	evs, err := a.s.AgentTurns(a.ctx, []TurnRef{{Provider: "claude", SessionID: "s", TurnKey: "p1"}})
+	if err != nil || len(evs) != 1 || evs[0].Interaction == nil {
+		t.Fatalf("turns %+v %v", evs, err)
+	}
+	it := evs[0].Interaction
+	if len(it.Tools) != 3 || len(it.Tools[1].Paths) != 1 {
+		t.Errorf("tools %+v: every call is listed with its paths", it.Tools)
+	}
+	if len(it.Reported) != 1 || it.Reported[0].Path != "ok.txt" {
+		t.Errorf("reported %+v, want only ok.txt", it.Reported)
+	}
+	if f := evs[0].Activity.Files; len(f) != 1 || f[0] != "ok.txt" {
+		t.Errorf("agent activity files %v, want only ok.txt", f)
 	}
 }

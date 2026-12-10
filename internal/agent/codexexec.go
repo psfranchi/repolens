@@ -166,8 +166,10 @@ func (s *codexExecStream) End(recv time.Time) []Event {
 	slices.Sort(ids)
 	events := make([]Event, 0, len(ids)+1)
 	for _, id := range ids {
+		// Unfinished: it keeps the time it started and never counts as
+		// a reported change.
 		ev := s.pending[id]
-		ev.RecvAt = recv
+		ev.Status = StatusInterrupted
 		events = append(events, ev)
 	}
 	return append(events, s.finish(s.event("", recv), KindInterrupt, StatusInterrupted))

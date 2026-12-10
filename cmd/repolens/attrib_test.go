@@ -84,6 +84,7 @@ func (f *fakeAgentStore) AgentHealth(context.Context) (model.AgentHealth, error)
 func claudeRecord(kind agent.Kind, at time.Time, paths ...string) agent.Record {
 	e := agent.Event{Provider: agent.Claude, SessionID: "s1", TurnKey: "p1", Kind: kind, Cwd: "/work/repo", RecvAt: at}
 	for _, p := range paths {
+		e.Tool, e.Status = "Write", agent.StatusCompleted
 		e.Paths = append(e.Paths, agent.PathChange{Path: p, Op: agent.OpUpdate})
 	}
 	return agent.NewRecord("claude", e)

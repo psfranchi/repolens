@@ -20,7 +20,8 @@ import (
 //
 // A change observation is
 //   - reported: one session reported changing every one of its files
-//     (Write/Edit/apply_patch…) within Slack of the observation;
+//     (Write/Edit/apply_patch… calls that completed) within Slack of the
+//     observation;
 //   - observed during a turn: it overlaps the window of at least one turn
 //     of a session working in that checkout (shell changes never count as
 //     reported: the agent only ran a command);
@@ -235,6 +236,9 @@ func (t *Tracker) add(r Record) {
 	case KindTool:
 		if gitCommit.MatchString(e.Summary) {
 			w.gitCommit = true
+		}
+		if e.Status != StatusCompleted {
+			break // a failed or unfinished call proves no change
 		}
 		for _, p := range e.Paths {
 			for _, path := range []string{p.Path, p.From} {

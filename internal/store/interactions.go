@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/psfranchi/repolens/internal/agent"
 	"github.com/psfranchi/repolens/internal/model"
 )
 
@@ -107,6 +108,9 @@ func (s *Store) interaction(ctx context.Context, id int64) (model.Interaction, b
 			return it, false, err
 		}
 		it.Tools[i].Paths = paths
+		if it.Tools[i].Status != string(agent.StatusCompleted) {
+			continue // a failed or unfinished call reported no change
+		}
 		for _, p := range paths {
 			if !slices.ContainsFunc(it.Reported, func(r model.ReportedFile) bool { return r.Worktree == p.Worktree && r.Path == p.Path }) {
 				it.Reported = append(it.Reported, p)

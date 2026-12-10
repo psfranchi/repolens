@@ -21,7 +21,7 @@ func ev(client string, p Provider, session, turn string, k Kind, sec float64, mo
 
 func wrote(paths ...string) func(*Event) {
 	return func(e *Event) {
-		e.Tool = "Write"
+		e.Tool, e.Status = "Write", StatusCompleted
 		for _, p := range paths {
 			e.Paths = append(e.Paths, PathChange{Path: p, Op: OpUpdate})
 		}
@@ -80,6 +80,21 @@ func TestTrackerAttribution(t *testing.T) {
 			},
 			obs: []obs{{saveObs("o1", 5.5, "a.txt", "b.txt"), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude",
 				Turns: []TurnRef{turnA}, Reported: []string{"a.txt"}}}},
+		},
+		{
+			name: "failed or unfinished write is never reported",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p1", KindTool, 5, wrote("/work/repo/a.txt"), func(e *Event) { e.Status = StatusFailed }),
+				ev("claude", Claude, A, "p1", KindTool, 5, wrote("/work/repo/b.txt"), func(e *Event) { e.Status = StatusInterrupted }),
+				ev("claude", Claude, A, "p1", KindTool, 5, wrote("/work/repo/c.txt"), func(e *Event) { e.Status = "" }),
+				ev("claude", Claude, A, "p1", KindStop, 8),
+			},
+			obs: []obs{
+				{saveObs("o1", 5.4, "a.txt"), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}},
+				{saveObs("o2", 5.4, "b.txt"), Verdict{ID: "o2", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}},
+				{saveObs("o3", 5.4, "c.txt"), Verdict{ID: "o3", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}},
+			},
 		},
 		{
 			name: "manual edit after the stop grace stays observed",
@@ -240,7 +255,7 @@ func TestTrackerCodexExecOwnsLifecycle(t *testing.T) {
 		ev("codex", Codex, "thr", "turn-abc", KindPrompt, 0),
 		ev("codex-exec", Codex, "thr", "1", KindPrompt, 0.1),
 		ev("codex", Codex, "thr", "turn-abc", KindTool, 3, func(e *Event) {
-			e.Tool, e.Paths = "apply_patch", []PathChange{{Path: "/work/repo/a.txt", Op: OpAdd}}
+			e.Tool, e.Status, e.Paths = "apply_patch", StatusCompleted, []PathChange{{Path: "/work/repo/a.txt", Op: OpAdd}}
 		}),
 		ev("codex", Codex, "thr", "turn-abc", KindStop, 4),
 		ev("codex-exec", Codex, "thr", "1", KindStop, 20),

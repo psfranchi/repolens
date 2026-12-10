@@ -49,8 +49,9 @@ func TestCodexExecFixtures(t *testing.T) {
 			stop,
 		}},
 		{"interrupted", "01a2615b-5244-7a12-a1d4-5707b5a990dc", []Event{
+			// Unfinished at EOF: interrupted, at its own start time (C1).
 			{Kind: KindTool, Name: "item.started", Tool: "Bash", ToolUseID: "item_1",
-				Summary: "/usr/bin/zsh -c 'sleep 60'", Status: StatusUnknown, RecvAt: eof},
+				Summary: "/usr/bin/zsh -c 'sleep 60'", Status: StatusInterrupted},
 			{Kind: KindInterrupt, Status: StatusInterrupted, RecvAt: eof},
 		}},
 	} {
