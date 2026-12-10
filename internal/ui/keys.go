@@ -1,0 +1,51 @@
+package ui
+
+import "charm.land/bubbles/v2/key"
+
+type keyMap struct {
+	Up, Down, Focus, Open, Back, Expand  key.Binding
+	FilterAll, FilterFiles, FilterCommit key.Binding
+	FilterAgent, Follow, NextFile        key.Binding
+	PrevFile, MoreContext, LessContext   key.Binding
+	Reviewed, Timeline, Step, Help, Quit key.Binding
+}
+
+func newKeyMap() keyMap {
+	b := func(keys []string, help, desc string) key.Binding {
+		return key.NewBinding(key.WithKeys(keys...), key.WithHelp(help, desc))
+	}
+	return keyMap{
+		Up:           b([]string{"up", "k"}, "↑/k", "up"),
+		Down:         b([]string{"down", "j"}, "↓/j", "down"),
+		Focus:        b([]string{"tab"}, "tab", "switch pane"),
+		Open:         b([]string{"enter"}, "enter", "open"),
+		Back:         b([]string{"esc"}, "esc", "back"),
+		Expand:       b([]string{"space"}, "space", "expand"),
+		FilterAll:    b([]string{"1"}, "1", "all in worktree"),
+		FilterFiles:  b([]string{"2"}, "2", "files"),
+		FilterCommit: b([]string{"3"}, "3", "commits"),
+		FilterAgent:  b([]string{"4"}, "4", "agent"),
+		Follow:       b([]string{"f"}, "f", "follow/pause"),
+		NextFile:     b([]string{"n"}, "n", "next file"),
+		PrevFile:     b([]string{"p"}, "p", "prev file"),
+		MoreContext:  b([]string{"+", "="}, "+", "more context"),
+		LessContext:  b([]string{"-"}, "-", "less context"),
+		Reviewed:     b([]string{"r"}, "r", "mark reviewed"),
+		Timeline:     b([]string{"t"}, "t", "worktree timeline"),
+		Step:         b([]string{"."}, ".", "next scripted event"),
+		Help:         b([]string{"?"}, "?", "help"),
+		Quit:         b([]string{"q", "ctrl+c"}, "q", "quit"),
+	}
+}
+
+// hints renders "key desc" pairs for the status bar.
+func hints(bs ...key.Binding) string {
+	out := ""
+	for i, b := range bs {
+		if i > 0 {
+			out += "  "
+		}
+		out += b.Help().Key + " " + b.Help().Desc
+	}
+	return out
+}

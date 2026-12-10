@@ -1,0 +1,98 @@
+package ui
+
+import (
+	"strings"
+
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// Styles only add emphasis. Every colored element also carries a text label
+// ("[unseen commit]", "+", "-", "NEW", "PAUSED") so meaning survives without
+// color.
+var (
+	styleTitle    = lipgloss.NewStyle().Bold(true)
+	styleDim      = lipgloss.NewStyle().Faint(true)
+	styleSelected = lipgloss.NewStyle().Reverse(true)
+	styleAdd      = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	styleDel      = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	styleHunk     = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	styleWarn     = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true)
+	styleInfo     = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	styleGood     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	styleNew      = lipgloss.NewStyle().Foreground(lipgloss.Color("5")).Bold(true)
+)
+
+// label renders a bracketed text label with a color.
+func label(style lipgloss.Style, text string) string {
+	return style.Render("[" + text + "]")
+}
+
+// fit truncates s (ANSI-aware) to width w with an ellipsis and pads it with
+// spaces to exactly w cells.
+func fit(s string, w int) string {
+	if w <= 0 {
+		return ""
+	}
+	s = ansi.Truncate(s, w, "…")
+	if pad := w - ansi.StringWidth(s); pad > 0 {
+		s += strings.Repeat(" ", pad)
+	}
+	return s
+}
+
+// selectRow renders a row as plain reverse-video text so nested styles do not
+// break the highlight.
+func selectRow(s string, w int) string {
+	return styleSelected.Render(fit(ansi.Strip(s), w))
+}
+
+// spread places left and right on one line of width w, right-aligned.
+func spread(left, right string, w int) string {
+	gap := w - ansi.StringWidth(left) - ansi.StringWidth(right)
+	if gap < 1 {
+		return fit(left+" "+right, w)
+	}
+	return left + strings.Repeat(" ", gap) + right
+}
+
+// shortenPath keeps the end of a path, replacing leading directories with
+// "…/" until it fits w cells.
+func shortenPath(p string, w int) string {
+	if ansi.StringWidth(p) <= w {
+		return p
+	}
+	parts := strings.Split(p, "/")
+	for i := 1; i < len(parts); i++ {
+		s := "…/" + strings.Join(parts[i:], "/")
+		if ansi.StringWidth(s) <= w {
+			return s
+		}
+	}
+	return ansi.TruncateLeft(p, ansi.StringWidth(p)-w+1, "…")
+}
+
+// wrapPath wraps a path over lines of width w, breaking after "/" where
+// possible and inside a segment only when it alone is too long.
+func wrapPath(p string, w int) []string {
+	if w <= 0 {
+		return nil
+	}
+	var lines []string
+	cur := ""
+	parts := strings.SplitAfter(p, "/")
+	for _, part := range parts {
+		if cur != "" && ansi.StringWidth(cur+part) > w {
+			lines = append(lines, cur)
+			cur = ""
+		}
+		cur += part
+	}
+	var out []string
+	for _, l := range append(lines, cur) {
+		out = append(out, strings.Split(ansi.Hardwrap(l, w, true), "\n")...)
+	}
+	return out
+}
+
+func expandTabs(s string) string { return strings.ReplaceAll(s, "\t", "    ") }

@@ -1,0 +1,341 @@
+// Package model holds RepoLens domain types. It is pure: no IO, no Git, no
+// storage. The UI consumes a State fed either by fixture scenarios or, in
+// later milestones, by live collectors.
+package model
+
+import (
+	"fmt"
+	"sort"
+	"time"
+)
+
+// Source says who produced an activity, when known.
+type Source string
+
+// Known activity sources.
+const (
+	SourceManual  Source = "manual"
+	SourceCodex   Source = "codex"
+	SourceClaude  Source = "claude"
+	SourceUnknown Source = "unknown"
+)
+
+// ActivityType classifies a timeline entry.
+type ActivityType string
+
+// Activity types shown on the timeline.
+const (
+	ActivitySave   ActivityType = "save"
+	ActivityStage  ActivityType = "stage"
+	ActivityCommit ActivityType = "commit"
+	ActivityAgent  ActivityType = "agent"
+)
+
+// Project is a monitored repository with one or more worktrees.
+type Project struct {
+	Name      string
+	Worktrees []Worktree
+}
+
+// Worktree is one checkout of a project.
+type Worktree struct {
+	ID            string // stable key, e.g. "api:feat/rate-limit"
+	Project       string
+	Branch        string
+	Path          string
+	Linked        bool     // linked (non-main) git worktree
+	Head          string   // short SHA of HEAD
+	DirtyAtStart  []string // paths already dirty when monitoring started
+	UnseenCommits []string // short SHAs the user has not opened yet
+}
+
+// Activity is one timeline entry. A burst of rapid saves is a single
+// Activity whose Saves holds the individual save times.
+type Activity struct {
+	ID         string
+	Worktree   string
+	Type       ActivityType
+	Source     Source
+	Start, End time.Time
+	Files      []string
+	Saves      []time.Time // individual events grouped into this entry
+	VersionIDs []string    // file versions this activity produced
+	CommitSHA  string      // set for commit activities
+	Summary    string
+}
+
+// Hunk is one block of a unified diff.
+type Hunk struct {
+	Header string
+	Lines  []DiffLine
+}
+
+// DiffLine is one line of a hunk. Kind is ' ', '+' or '-'.
+type DiffLine struct {
+	Kind byte
+	Text string
+}
+
+// Changed reports whether the line is an addition or deletion.
+func (l DiffLine) Changed() bool { return l.Kind == '+' || l.Kind == '-' }
+
+// Diff is a file's change: hunks, or a reason why no preview is available.
+type Diff struct {
+	Hunks       []Hunk
+	Unavailable string // non-empty for binary or oversized files
+	Size        int64  // file size in bytes, reported with Unavailable
+}
+
+// CommitState says whether a file version has been committed.
+type CommitState int
+
+// Commit states of a file version.
+const (
+	Uncommitted CommitState = iota
+	Staged
+	PartiallyStaged
+	Committed
+)
+
+// FileVersion is one observed state of a file in a worktree.
+type FileVersion struct {
+	ID         string
+	Worktree   string
+	Path       string
+	Seq        int // 1-based per (worktree, path)
+	ObservedAt time.Time
+	From, To   string // comparison labels for the first version of a path
+	State      CommitState
+	CommitSHA  string
+	Diff       Diff
+}
+
+// Label is the short version name, e.g. "v2".
+func (v FileVersion) Label() string { return fmt.Sprintf("v%d", v.Seq) }
+
+// FilePatch is one file's change inside a commit.
+type FilePatch struct {
+	Path string
+	Diff Diff
+}
+
+// Commit is a Git commit with its per-file patch.
+type Commit struct {
+	SHA      string
+	Worktree string
+	Subject  string
+	Author   string
+	Time     time.Time
+	Parents  []string
+	Files    []FilePatch
+}
+
+// IsMerge reports whether the commit has more than one parent.
+func (c Commit) IsMerge() bool { return len(c.Parents) > 1 }
+
+// Event is one scripted change applied to a State, At an offset from start.
+type Event struct {
+	At       time.Duration
+	Activity Activity
+	Version  *FileVersion
+	Commit   *Commit // when set, becomes the worktree HEAD and is unseen
+}
+
+type reviewKey struct{ worktree, path string }
+
+// State is everything the UI renders.
+type State struct {
+	Projects   []Project
+	Activities []Activity
+	Versions   map[string]FileVersion
+	Commits    map[string]Commit
+	reviewed   map[reviewKey]string // review pointer: (worktree, path) → version ID
+}
+
+// NewState returns an empty State ready for use.
+func NewState() *State {
+	return &State{
+		Versions: map[string]FileVersion{},
+		Commits:  map[string]Commit{},
+		reviewed: map[reviewKey]string{},
+	}
+}
+
+// Worktree returns the worktree with the given ID.
+func (s *State) Worktree(id string) (*Worktree, bool) {
+	for pi := range s.Projects {
+		for wi := range s.Projects[pi].Worktrees {
+			if s.Projects[pi].Worktrees[wi].ID == id {
+				return &s.Projects[pi].Worktrees[wi], true
+			}
+		}
+	}
+	return nil, false
+}
+
+// WorktreeIDs returns worktree IDs in stable project order.
+func (s *State) WorktreeIDs() []string {
+	var ids []string
+	for _, p := range s.Projects {
+		for _, w := range p.Worktrees {
+			ids = append(ids, w.ID)
+		}
+	}
+	return ids
+}
+
+// Timeline returns a worktree's activities, newest first.
+func (s *State) Timeline(worktree string) []Activity {
+	var out []Activity
+	for _, a := range s.Activities {
+		if a.Worktree == worktree {
+			out = append(out, a)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].End.After(out[j].End) })
+	return out
+}
+
+// Activity returns the activity with the given ID.
+func (s *State) Activity(id string) (Activity, bool) {
+	for _, a := range s.Activities {
+		if a.ID == id {
+			return a, true
+		}
+	}
+	return Activity{}, false
+}
+
+// LastActivity returns the newest activity of a worktree.
+func (s *State) LastActivity(worktree string) (Activity, bool) {
+	tl := s.Timeline(worktree)
+	if len(tl) == 0 {
+		return Activity{}, false
+	}
+	return tl[0], true
+}
+
+// LatestVersion returns the newest version of a path in a worktree.
+func (s *State) LatestVersion(worktree, path string) (FileVersion, bool) {
+	var best FileVersion
+	found := false
+	for _, v := range s.Versions {
+		if v.Worktree == worktree && v.Path == path && (!found || v.Seq > best.Seq) {
+			best, found = v, true
+		}
+	}
+	return best, found
+}
+
+// PriorVersion returns the version observed just before v, if any.
+func (s *State) PriorVersion(v FileVersion) (FileVersion, bool) {
+	for _, o := range s.Versions {
+		if o.Worktree == v.Worktree && o.Path == v.Path && o.Seq == v.Seq-1 {
+			return o, true
+		}
+	}
+	return FileVersion{}, false
+}
+
+// ToReview returns the latest version of every path whose latest version has
+// not been reviewed, ordered by path.
+func (s *State) ToReview(worktree string) []FileVersion {
+	latest := map[string]FileVersion{}
+	for _, v := range s.Versions {
+		if v.Worktree != worktree {
+			continue
+		}
+		if cur, ok := latest[v.Path]; !ok || v.Seq > cur.Seq {
+			latest[v.Path] = v
+		}
+	}
+	var out []FileVersion
+	for _, v := range latest {
+		if s.reviewed[reviewKey{worktree, v.Path}] != v.ID {
+			out = append(out, v)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+// UnreadCount is the number of files in a worktree awaiting review.
+func (s *State) UnreadCount(worktree string) int { return len(s.ToReview(worktree)) }
+
+// MarkReviewed moves the review pointer of the version's path to exactly that
+// version. Newer versions of the same path stay unread.
+func (s *State) MarkReviewed(versionID string) bool {
+	v, ok := s.Versions[versionID]
+	if !ok {
+		return false
+	}
+	s.reviewed[reviewKey{v.Worktree, v.Path}] = v.ID
+	return true
+}
+
+// ReviewedVersion returns the version ID the review pointer of a path is on.
+func (s *State) ReviewedVersion(worktree, path string) (string, bool) {
+	id, ok := s.reviewed[reviewKey{worktree, path}]
+	return id, ok
+}
+
+// IsReviewed reports whether v is the reviewed version of its path or older
+// than it.
+func (s *State) IsReviewed(v FileVersion) bool {
+	id, ok := s.reviewed[reviewKey{v.Worktree, v.Path}]
+	if !ok {
+		return false
+	}
+	return id == v.ID || s.Versions[id].Seq > v.Seq
+}
+
+// Comparison returns the "from" and "to" labels naming both sides of the
+// version's diff, e.g. "Reviewed v1" and "observed 14:20:45".
+func (s *State) Comparison(v FileVersion) (from, to string) {
+	to = v.To
+	if to == "" {
+		to = "observed " + v.ObservedAt.Format("15:04:05")
+	}
+	prior, ok := s.PriorVersion(v)
+	if !ok {
+		return v.From, to
+	}
+	if id, _ := s.ReviewedVersion(v.Worktree, v.Path); id == prior.ID {
+		return "Reviewed " + prior.Label(), to
+	}
+	return fmt.Sprintf("%s (observed %s)", prior.Label(), prior.ObservedAt.Format("15:04:05")), to
+}
+
+// MarkCommitSeen removes sha from its worktree's unseen commits.
+func (s *State) MarkCommitSeen(sha string) {
+	c, ok := s.Commits[sha]
+	if !ok {
+		return
+	}
+	w, ok := s.Worktree(c.Worktree)
+	if !ok {
+		return
+	}
+	kept := w.UnseenCommits[:0]
+	for _, u := range w.UnseenCommits {
+		if u != sha {
+			kept = append(kept, u)
+		}
+	}
+	w.UnseenCommits = kept
+}
+
+// Apply adds an event's activity, version and commit to the state.
+func (s *State) Apply(e Event) {
+	if e.Version != nil {
+		s.Versions[e.Version.ID] = *e.Version
+	}
+	if e.Commit != nil {
+		s.Commits[e.Commit.SHA] = *e.Commit
+		if w, ok := s.Worktree(e.Commit.Worktree); ok {
+			w.Head = e.Commit.SHA
+			w.UnseenCommits = append(w.UnseenCommits, e.Commit.SHA)
+		}
+	}
+	s.Activities = append(s.Activities, e.Activity)
+}

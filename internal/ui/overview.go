@@ -1,0 +1,240 @@
+package ui
+
+import (
+	"fmt"
+	"path"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/psfranchi/repolens/internal/model"
+)
+
+// activeWindow is how recent the last activity must be for "[active]".
+const activeWindow = 15 * time.Minute
+
+// listKey handles keys on the overview/timeline screen.
+func (m *Model) listKey(msg tea.KeyPressMsg) {
+	k := m.keys
+	switch {
+	case key.Matches(msg, k.Help):
+		m.stack = append(m.stack, screen{kind: screenHelp})
+	case key.Matches(msg, k.Focus):
+		m.focus = 1 - m.focus
+	case key.Matches(msg, k.Follow):
+		switch {
+		case !m.following:
+			m.following = true
+			m.catchUp()
+		case len(m.unacked) > 0:
+			m.catchUp()
+		default:
+			m.following = false
+		}
+	case key.Matches(msg, k.FilterAll):
+		m.filter = filterAll
+	case key.Matches(msg, k.FilterFiles):
+		m.toggleFilter(filterFiles)
+	case key.Matches(msg, k.FilterCommit):
+		m.toggleFilter(filterCommits)
+	case key.Matches(msg, k.FilterAgent):
+		m.toggleFilter(filterAgent)
+	case m.focus == paneOverview:
+		m.overviewKey(msg)
+	default:
+		m.timelineKey(msg)
+	}
+}
+
+func (m *Model) overviewKey(msg tea.KeyPressMsg) {
+	ids := m.st.WorktreeIDs()
+	i := indexOf(ids, m.overview)
+	switch {
+	case key.Matches(msg, m.keys.Up) && i > 0:
+		m.overview = ids[i-1]
+	case key.Matches(msg, m.keys.Down) && i < len(ids)-1:
+		m.overview = ids[i+1]
+	case key.Matches(msg, m.keys.Open):
+		m.focus = paneTimeline
+	}
+}
+
+// overviewRow is one rendered worktree row (two lines) or project heading.
+type overviewRow struct {
+	worktree string // empty for a project heading
+	lines    []string
+}
+
+func (m *Model) overviewRows(w int) []overviewRow {
+	var rows []overviewRow
+	for _, p := range m.st.Projects {
+		rows = append(rows, overviewRow{lines: []string{styleTitle.Render(p.Name)}})
+		for _, wt := range p.Worktrees {
+			rows = append(rows, overviewRow{worktree: wt.ID, lines: m.worktreeLines(wt, w)})
+		}
+	}
+	return rows
+}
+
+func (m *Model) worktreeLines(wt model.Worktree, w int) []string {
+	marker := "  "
+	if wt.ID == m.overview {
+		marker = "▸ "
+	}
+	review := styleGood.Render("clean")
+	if n := m.st.UnreadCount(wt.ID); n > 0 {
+		review = styleWarn.Render(fmt.Sprintf("%d to review", n))
+	}
+	last, hasLast := m.st.LastActivity(wt.ID)
+	when := ""
+	if hasLast {
+		when = m.elapsed(last.End)
+	}
+	line1 := spread(marker+wt.Branch+"  "+review, when, w)
+
+	var labels []string
+	if n := m.unackedIn(wt.ID); n > 0 {
+		labels = append(labels, label(styleNew, fmt.Sprintf("%d new", n)))
+	}
+	if len(wt.UnseenCommits) > 0 {
+		labels = append(labels, label(styleWarn, "unseen commit"))
+	}
+	if len(wt.DirtyAtStart) > 0 {
+		labels = append(labels, label(styleInfo, "dirty at start"))
+	}
+	if hasLast && m.now.Sub(last.End) < activeWindow {
+		labels = append(labels, label(styleGood, "active"))
+	}
+	if hasLast && m.now.Sub(last.End) >= 24*time.Hour {
+		labels = append(labels, label(styleDim, "idle"))
+	}
+	if wt.Linked {
+		labels = append(labels, label(styleDim, "linked"))
+	}
+	brief := ""
+	if hasLast {
+		brief = styleDim.Render(m.activityBrief(last))
+	}
+	lines := append([]string{line1}, wrapLabels(labels, brief, w)...)
+	if wt.ID == m.overview && m.focus == paneOverview {
+		for i := range lines {
+			lines[i] = selectRow(lines[i], w)
+		}
+	}
+	return lines
+}
+
+// wrapLabels lays labels out on indented lines without ever cutting one, then
+// appends the brief (which may be truncated) where there is room.
+func wrapLabels(labels []string, brief string, w int) []string {
+	const indent = "    "
+	const minBrief = 12
+	var lines []string
+	cur := indent
+	for _, l := range labels {
+		if cur != indent && ansi.StringWidth(cur)+1+ansi.StringWidth(l) > w {
+			lines = append(lines, cur)
+			cur = indent
+		}
+		if cur != indent {
+			cur += " "
+		}
+		cur += l
+	}
+	if brief != "" {
+		switch {
+		case cur == indent:
+			cur += brief
+		case w-ansi.StringWidth(cur)-1 < minBrief:
+			lines = append(lines, cur)
+			cur = indent + brief
+		default:
+			cur += " " + brief
+		}
+	}
+	return append(lines, cur)
+}
+
+// activityBrief is a one-phrase summary of the last meaningful activity.
+func (m *Model) activityBrief(a model.Activity) string {
+	switch a.Type {
+	case model.ActivityCommit:
+		return "commit " + a.CommitSHA + " " + a.Summary
+	case model.ActivityAgent:
+		return string(a.Source) + ": " + a.Summary
+	}
+	files := make([]string, len(a.Files))
+	for i, f := range a.Files {
+		files[i] = path.Base(f)
+	}
+	verb := string(a.Type)
+	if n := len(a.Saves); n > 1 {
+		verb = fmt.Sprintf("%d saves", n)
+	}
+	return verb + " " + strings.Join(files, ", ")
+}
+
+func (m *Model) unackedIn(worktree string) int {
+	n := 0
+	for id := range m.unacked {
+		if a, ok := m.st.Activity(id); ok && a.Worktree == worktree {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Model) syncOverview(w, h int) {
+	ids := m.st.WorktreeIDs()
+	if indexOf(ids, m.overview) < 0 && len(ids) > 0 {
+		m.overview = ids[0]
+	}
+	start, end, heading, line := 0, 0, 0, 0
+	for _, r := range m.overviewRows(w) {
+		if r.worktree == "" {
+			heading = line
+		}
+		if r.worktree == m.overview {
+			start, end = line, line+len(r.lines)
+			if end-heading <= h { // keep the project heading in view
+				start = heading
+			}
+		}
+		line += len(r.lines)
+	}
+	if start < m.ovOffset {
+		m.ovOffset = start
+	}
+	if end > m.ovOffset+h {
+		m.ovOffset = end - h
+	}
+	m.ovOffset = max(0, min(m.ovOffset, line-h))
+}
+
+func (m *Model) renderOverview(w, h int) []string {
+	title := "○ PROJECTS"
+	if m.focus == paneOverview {
+		title = "● PROJECTS"
+	}
+	var all []string
+	for _, r := range m.overviewRows(w) {
+		all = append(all, r.lines...)
+	}
+	out := []string{styleTitle.Render(title)}
+	for i := m.ovOffset; i < len(all) && len(out) < h; i++ {
+		out = append(out, all[i])
+	}
+	return out
+}
+
+func indexOf(list []string, s string) int {
+	for i, x := range list {
+		if x == s {
+			return i
+		}
+	}
+	return -1
+}

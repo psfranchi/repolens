@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""agent-run: run one role agent headless on Claude or Codex. Logic lives in agent_run.py; see AGENTS.md Dispatch."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from agent_run import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

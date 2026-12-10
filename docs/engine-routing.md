@@ -1,0 +1,73 @@
+# Engine routing: Claude vs Codex
+
+RepoLens runs with **Claude as the primary engine** and **Codex as a deliberate second engine**.
+We have more Claude capacity than Codex, so Codex gets the tasks where it adds something Claude
+can't (a real Codex run, an independent second opinion, a tight spec with tests as the oracle),
+not the bulk work.
+
+Target split: roughly **80% Claude / 20% Codex** of delegated work. Check with `ai-quota status`.
+
+## 1. Defaults (no quota pressure)
+
+| Work | Engine | Role / model | Why |
+|------|--------|--------------|-----|
+| Orchestration, plan mode, planning | Claude | orchestrator / `planner` (inherit = Opus) | Holds the product context; most tokens, most capacity |
+| Codebase search / mapping | Claude | `explorer` (Sonnet) | Cheap, frequent; don't spend scarce Codex on grep work |
+| UI build (Bubble Tea screens, navigation, layout) | Claude | `builder` (inherit) | Iterative, taste-heavy, many small turns |
+| Store / reconciliation / review pointers (M3) | Claude | `builder` | Core design; keep in the engine that holds the plan |
+| Claude Code hooks adapter (M5) | Claude | `builder` | Claude knows its own hook events; test with real runs |
+| Security review | Claude | `security` (inherit) | Normal prose, sensitive-path / retention rules |
+| Verification (run `go test`, gates) | Claude | `verifier` (Sonnet) | Mechanical; needs workspace writes for test caches |
+| **Codex exec JSONL samples + format check (M4)** | **Codex** | `codex exec --json` in a scratch repo | Only Codex can produce the real event stream for the installed version |
+| **Codex adapter build (M4)** | **Codex** (ask first) | `builder --kind codex` in a worktree | Dogfoods the adapter on the engine it parses |
+| **Second-opinion review** on high-risk diffs | **Codex** | `reviewer --kind codex` (read-only) | Independent model catches different bugs: git porcelain parsing, diff orientation, rename/delete, restart recovery, concurrent ingest |
+| **Spec-tight leaf tasks** with tests as oracle | **Codex** (ask first) | `builder --kind codex` in a worktree | e.g. `status --porcelain=v2 -z` parser + table tests, `worktree list --porcelain` parser, JSONL replay fixture |
+
+"Ask first" = build/write work on Codex needs the user's yes each time (quota-dispatch rule).
+Read-only Codex work (reviews, samples in a scratch dir) can go without asking; say so in one line.
+
+## 2. Quota pressure (automatic)
+
+`.agents/config.json` sets `dispatch.advisor` to `ai-quota advise --json`. ai-quota marks an engine
+`low` at **75%** used (`warn_pct`) of its tightest window.
+
+| Situation | What happens |
+|-----------|--------------|
+| Claude ok, Codex ok | Table above |
+| **Codex low** | Keep *everything* on Claude, including second-opinion reviews (drop them or use Claude `reviewer`). Exception: M4 JSONL samples, which wait for the Codex reset |
+| **Claude low**, Codex ok | Read-only roles (`explorer`, `reviewer`, `planner`, `security`) go to Codex automatically (`--kind auto`, quota-dispatch skill). `builder` stays on Claude and asks before moving |
+| Both low | Pause delegation; do small fixes inline; tell the user the reset times (`ai-quota status`) |
+
+## 3. How to dispatch
+
+```bash
+# headless, outside herdr
+scripts/agent-run reviewer --kind codex --task "Task: review the diff of internal/gitsrc ..."
+scripts/agent-run explorer --kind auto  --task "Task: ..."   # advisor decides (read-only roles only)
+
+# visible panes in herdr
+scripts/herdr-crew spawn reviewer --kind codex --task "..."
+scripts/herdr-crew spawn builder --kind codex --worktree m2-porcelain-parser   # after user yes
+
+# Claude subagents (default path): Agent tool, subagent_type: <role>
+```
+
+Briefs to the other engine are self-contained (goal, repo path, files, constraints, what to report)
+and always include: *Do not read `~/.claude/.credentials.json`, `~/.codex/auth.json` or any other
+credential, token or key file.* Delegated work leaves this engine's hooks: Codex is limited only by
+its sandbox (`-s read-only` / `workspace-write`).
+
+## 4. Per-milestone plan
+
+| Milestone | Claude | Codex |
+|-----------|--------|-------|
+| 1 UI prototype | All of it (scenario fixtures, screens, keys) | Week-1 task from the plan: capture a real `codex exec --json` sample (read-only, scratch repo) |
+| 2 Live Git | Collector loop, stale/error states, UI wiring | Porcelain v2 + worktree parsers with table tests (ask); second-opinion review of the collector |
+| 3 History & review | Store, snapshots, review pointers, HEAD movement | Second-opinion review of reconciliation + restart recovery |
+| 4 First agent (Codex) | Timeline/interaction UI, plan, review | Adapter + replay fixture (ask), real exec runs for the gate |
+| 5 Claude & pilot | Hooks adapter, setup/removal docs, health indicator | Final independent review of both adapters before tagging |
+
+## 5. Tuning
+
+- Per-role Claude models live in `.agents/agents/<role>.md` (`model_claude`); then `python3 scripts/agentic_sync.py`.
+- Move a row between engines here when experience says so; record why in one line under the table.

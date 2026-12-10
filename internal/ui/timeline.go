@@ -1,0 +1,274 @@
+package ui
+
+import (
+	"fmt"
+	"path"
+	"strings"
+
+	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/psfranchi/repolens/internal/model"
+)
+
+type filter int
+
+const (
+	filterAll filter = iota
+	filterFiles
+	filterCommits
+	filterAgent
+)
+
+func (f filter) String() string {
+	return [...]string{"all", "files", "commits", "agent"}[f]
+}
+
+func (f filter) keep(a model.Activity) bool {
+	switch f {
+	case filterFiles:
+		return a.Type == model.ActivitySave || a.Type == model.ActivityStage
+	case filterCommits:
+		return a.Type == model.ActivityCommit
+	case filterAgent:
+		return a.Type == model.ActivityAgent || (a.Source != model.SourceManual && a.Source != model.SourceUnknown)
+	}
+	return true
+}
+
+// toggleFilter switches to f, or back to all when f is already active.
+func (m *Model) toggleFilter(f filter) {
+	if m.filter == f {
+		m.filter = filterAll
+		return
+	}
+	m.filter = f
+}
+
+// visible returns the selected worktree's filtered timeline, newest first.
+func (m *Model) visible() []model.Activity {
+	var out []model.Activity
+	for _, a := range m.st.Timeline(m.overview) {
+		if m.filter.keep(a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func activityIndex(list []model.Activity, id string) int {
+	for i, a := range list {
+		if a.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m *Model) timelineKey(msg tea.KeyPressMsg) {
+	list := m.visible()
+	p := m.pos(m.overview)
+	i := activityIndex(list, p.cursor)
+	switch {
+	case key.Matches(msg, m.keys.Up) && i > 0:
+		p.cursor = list[i-1].ID
+	case key.Matches(msg, m.keys.Down) && i >= 0 && i < len(list)-1:
+		p.cursor = list[i+1].ID
+	case key.Matches(msg, m.keys.Back):
+		m.focus = paneOverview
+	case key.Matches(msg, m.keys.Expand) && i >= 0:
+		m.expanded[p.cursor] = !m.expanded[p.cursor]
+	case key.Matches(msg, m.keys.Open) && i >= 0:
+		m.open(list[i])
+	}
+}
+
+// open pushes the detail screen for an activity: a commit, or the diffs of
+// the files it changed.
+func (m *Model) open(a model.Activity) {
+	delete(m.unacked, a.ID)
+	if a.Type == model.ActivityCommit {
+		m.st.MarkCommitSeen(a.CommitSHA)
+		m.stack = append(m.stack, screen{kind: screenCommit, worktree: a.Worktree, sha: a.CommitSHA, context: defaultContext})
+		return
+	}
+	if len(a.VersionIDs) == 0 {
+		return
+	}
+	files, idx := m.reviewQueue(a.Worktree, a.VersionIDs[0])
+	m.stack = append(m.stack, screen{kind: screenDiff, worktree: a.Worktree, files: files, idx: idx, context: defaultContext})
+}
+
+// reviewQueue lists the worktree's files awaiting review (latest versions),
+// with the opened version standing in for its path so n/p walk the rest.
+func (m *Model) reviewQueue(worktree, opened string) ([]string, int) {
+	ov := m.st.Versions[opened]
+	var files []string
+	idx := -1
+	for _, v := range m.st.ToReview(worktree) {
+		if v.Path == ov.Path {
+			idx = len(files)
+			files = append(files, opened)
+			continue
+		}
+		files = append(files, v.ID)
+	}
+	if idx < 0 { // already reviewed: show it first
+		files = append([]string{opened}, files...)
+		idx = 0
+	}
+	return files, idx
+}
+
+// timelineItem is one rendered activity (one line, more when expanded).
+type timelineItem struct {
+	id    string
+	lines []string
+}
+
+func (m *Model) timelineItems(w int) []timelineItem {
+	p := m.pos(m.overview)
+	var items []timelineItem
+	for _, a := range m.visible() {
+		items = append(items, timelineItem{id: a.ID, lines: m.activityLines(a, a.ID == p.cursor, w)})
+	}
+	return items
+}
+
+func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
+	marker := "  "
+	if selected {
+		marker = "▸ "
+	}
+	tag := "    "
+	if m.unacked[a.ID] {
+		tag = styleNew.Render("NEW ")
+	}
+	kind := string(a.Type)
+	if n := len(a.Saves); n > 1 {
+		kind = fmt.Sprintf("save×%d", n)
+	}
+	head := fmt.Sprintf("%s%s%s  %-7s ", marker, tag, m.clock(a.End), kind)
+	src := styleDim.Render("(" + string(a.Source) + ")")
+	room := w - ansi.StringWidth(head) - len(string(a.Source)) - 3
+	line := spread(head+ansi.Truncate(m.activityWhat(a, room), max(room, 1), "…"), src, w)
+	if selected && m.focus == paneTimeline {
+		line = selectRow(line, w)
+	}
+	lines := []string{line}
+	if !m.expanded[a.ID] {
+		return lines
+	}
+	indent := "      "
+	for _, f := range a.Files {
+		lines = append(lines, indent+"file  "+shortenPath(f, w-len(indent)-6))
+	}
+	if len(a.Saves) > 1 {
+		var ts []string
+		for _, t := range a.Saves {
+			ts = append(ts, t.Format("15:04:05"))
+		}
+		lines = append(lines, indent+"saves "+strings.Join(ts, " "))
+	}
+	for _, id := range a.VersionIDs {
+		v := m.st.Versions[id]
+		lines = append(lines, indent+"version "+v.Label()+" of "+path.Base(v.Path))
+	}
+	if a.Type == model.ActivityCommit {
+		c := m.st.Commits[a.CommitSHA]
+		lines = append(lines, indent+"author "+c.Author+" · parents "+strings.Join(c.Parents, " "))
+	}
+	return lines
+}
+
+// activityWhat describes an activity within room cells.
+func (m *Model) activityWhat(a model.Activity, room int) string {
+	switch a.Type {
+	case model.ActivityCommit:
+		return a.CommitSHA + " " + a.Summary
+	case model.ActivityAgent:
+		return a.Summary
+	}
+	what := strings.Join(a.Files, ", ")
+	if len(a.Files) == 1 {
+		what = shortenPath(a.Files[0], max(room-4, 8))
+	}
+	for _, id := range a.VersionIDs {
+		what += " " + m.st.Versions[id].Label()
+	}
+	return what
+}
+
+func (m *Model) syncTimeline(w, h int) {
+	p := m.pos(m.overview)
+	items := m.timelineItems(w)
+	if len(items) == 0 {
+		return
+	}
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = it.id
+	}
+	cur := indexOf(ids, p.cursor)
+	if cur < 0 {
+		cur = 0
+		p.cursor = ids[0]
+		items = m.timelineItems(w)
+	}
+	top := indexOf(ids, p.top)
+	if top < 0 || top > cur {
+		top = cur
+	}
+	for top < cur && linesBetween(items, top, cur) > h {
+		top++
+	}
+	p.top = ids[top]
+}
+
+func linesBetween(items []timelineItem, from, to int) int {
+	n := 0
+	for i := from; i <= to; i++ {
+		n += len(items[i].lines)
+	}
+	return n
+}
+
+func (m *Model) renderTimeline(w, h int) []string {
+	title := "○ TIMELINE"
+	if m.focus == paneTimeline {
+		title = "● TIMELINE"
+	}
+	wt, _ := m.st.Worktree(m.overview)
+	if wt == nil {
+		return []string{styleTitle.Render(title)}
+	}
+	out := []string{styleTitle.Render(title) + " " + wt.Project + " / " + wt.Branch}
+
+	items := m.timelineItems(w)
+	p := m.pos(m.overview)
+	top := 0
+	for i, it := range items {
+		if it.id == p.top {
+			top = i
+		}
+	}
+	var body []string
+	shown := 0
+	for i := top; i < len(items) && len(body)+len(items[i].lines) <= h-2; i++ {
+		body = append(body, items[i].lines...)
+		shown++
+	}
+	info := fmt.Sprintf("HEAD %s · %s · filter: %s", wt.Head, wt.Path, m.filter)
+	if top > 0 {
+		info += fmt.Sprintf(" · ↑%d more", top)
+	}
+	if below := len(items) - top - shown; below > 0 {
+		info += fmt.Sprintf(" · ↓%d more", below)
+	}
+	out = append(out, styleDim.Render(info))
+	if len(items) == 0 {
+		out = append(out, "  no activity matches filter: "+m.filter.String())
+	}
+	return append(out, body...)
+}

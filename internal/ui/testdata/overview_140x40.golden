@@ -1,0 +1,40 @@
+RepoLens  Thu 14:20:00  scenario: journey                                                                                             ? help
+● PROJECTS                                               │ ○ TIMELINE api / main                                                            
+api                                                      │ HEAD 4e5f6a7 · ~/src/api · filter: all                                           
+▸ main  clean                                     2h ago │ ▸     12:05:00  commit  4e5f6a7 Merge branch 'fix/timeout'               (manual)
+    commit 4e5f6a7 Merge branch 'fix/timeout'            │                                                                                  
+  feat/rate-limit  3 to review                    9m ago │                                                                                  
+    [active] [linked] claude: Edit bucket_test.go: add … │                                                                                  
+web                                                      │                                                                                  
+  main  4 to review                              22m ago │                                                                                  
+    [dirty at start] save api-client.ts                  │                                                                                  
+docs                                                     │                                                                                  
+  main  clean                                     3d ago │                                                                                  
+    [idle] commit 1a2b3c4 docs: update install guide     │                                                                                  
+infra                                                    │                                                                                  
+  main  clean                                     1h ago │                                                                                  
+    [unseen commit] commit 5d6e7f8 ci: pin terraform to… │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+                                                         │                                                                                  
+FOLLOWING live · filter: all · script 0/2                                                                                                   
+enter open  tab switch pane  ↓/j down  f pause  . next scripted event  ? help  q quit                                                       

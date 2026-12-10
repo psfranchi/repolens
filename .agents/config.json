@@ -1,0 +1,11 @@
+{
+  "attribution": "off",
+  "commit_guard": "on",
+  "dispatch": {
+    "advisor": [
+      "ai-quota",
+      "advise",
+      "--json"
+    ]
+  }
+}

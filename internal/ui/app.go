@@ -1,0 +1,412 @@
+// Package ui is the RepoLens Bubble Tea interface. It renders a model.State
+// and never touches Git, the filesystem or storage: data comes from fixture
+// scenarios now and from collectors later.
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/psfranchi/repolens/internal/model"
+)
+
+// wideWidth is the width from which the overview and timeline sit side by side.
+const wideWidth = 100
+
+type pane int
+
+const (
+	paneOverview pane = iota
+	paneTimeline
+)
+
+type screenKind int
+
+const (
+	screenDiff screenKind = iota
+	screenCommit
+	screenHelp
+)
+
+// screen is a full-width detail pushed over the list. Popping it reveals the
+// list exactly as it was.
+type screen struct {
+	kind     screenKind
+	worktree string
+	files    []string // diff: version IDs
+	sha      string   // commit
+	idx      int      // current file
+	scroll   int
+	context  int
+	note     string
+}
+
+// listPos is a timeline position anchored on activity IDs, so inserting new
+// activities never moves the cursor or the scroll.
+type listPos struct{ cursor, top string }
+
+// Config wires a scenario (or, later, live data) into the UI.
+type Config struct {
+	State  *model.State
+	Script []model.Event // ascending At offsets from Now
+	Now    time.Time     // fixed clock; elapsed times are relative to it
+	Speed  float64       // script playback speed; 0 = manual step only
+	Name   string        // scenario name shown in the header
+}
+
+// Model is the root Bubble Tea model.
+type Model struct {
+	st     *model.State
+	script []model.Event
+	next   int
+	start  time.Time
+	now    time.Time
+	speed  float64
+	name   string
+	keys   keyMap
+
+	width, height int
+	stack         []screen
+	focus         pane
+	overview      string // selected worktree ID
+	ovOffset      int
+	timelines     map[string]*listPos
+	filter        filter
+	expanded      map[string]bool
+	following     bool
+	unacked       map[string]bool // activity IDs not yet seen by the reader
+}
+
+// New builds the root model.
+func New(cfg Config) *Model {
+	m := &Model{
+		st: cfg.State, script: cfg.Script, start: cfg.Now, now: cfg.Now, speed: cfg.Speed,
+		name: cfg.Name, keys: newKeyMap(), width: 80, height: 24,
+		timelines: map[string]*listPos{}, expanded: map[string]bool{}, unacked: map[string]bool{},
+		following: true,
+	}
+	if ids := m.st.WorktreeIDs(); len(ids) > 0 {
+		m.overview = ids[0]
+	}
+	m.sync()
+	return m
+}
+
+type scriptTickMsg struct{ idx int }
+
+// Init starts scripted playback when Speed > 0.
+func (m *Model) Init() tea.Cmd { return m.scheduleFrom(-1) }
+
+// scheduleFrom schedules the tick for m.next, timed from script event prev
+// (-1 = start).
+func (m *Model) scheduleFrom(prev int) tea.Cmd {
+	if m.speed <= 0 || m.next >= len(m.script) {
+		return nil
+	}
+	var base time.Duration
+	if prev >= 0 {
+		base = m.script[prev].At
+	}
+	d := time.Duration(float64(m.script[m.next].At-base) / m.speed)
+	if d < 0 {
+		d = 0
+	}
+	idx := m.next
+	return tea.Tick(d, func(time.Time) tea.Msg { return scriptTickMsg{idx} })
+}
+
+// Update handles keys, resizes and scripted events.
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+	case scriptTickMsg:
+		// Exactly one tick is outstanding; a stale one (the event was
+		// stepped manually) just reschedules the chain.
+		if msg.idx == m.next {
+			m.applyNext()
+		}
+		cmd = m.scheduleFrom(msg.idx)
+	case tea.KeyPressMsg:
+		cmd = m.handleKey(msg)
+	}
+	m.sync()
+	return m, cmd
+}
+
+func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
+	switch {
+	case key.Matches(msg, m.keys.Quit):
+		return tea.Quit
+	case key.Matches(msg, m.keys.Step):
+		m.applyNext()
+		return nil
+	}
+	if len(m.stack) == 0 {
+		m.listKey(msg)
+		return nil
+	}
+	top := &m.stack[len(m.stack)-1]
+	switch {
+	case key.Matches(msg, m.keys.Back):
+		m.stack = m.stack[:len(m.stack)-1]
+	case key.Matches(msg, m.keys.Help):
+		if top.kind == screenHelp {
+			m.stack = m.stack[:len(m.stack)-1]
+		} else {
+			m.stack = append(m.stack, screen{kind: screenHelp})
+		}
+	case top.kind == screenDiff:
+		m.diffKey(top, msg)
+	case top.kind == screenCommit:
+		m.commitKey(top, msg)
+	}
+	return nil
+}
+
+// applyNext applies the next scripted event. While the reader is on a detail
+// screen, paused, or looking at another worktree, the event only bumps the
+// "new" counter and never moves a cursor.
+func (m *Model) applyNext() {
+	if m.next >= len(m.script) {
+		return
+	}
+	e := m.script[m.next]
+	m.next++
+	if t := m.start.Add(e.At); t.After(m.now) {
+		m.now = t
+	}
+	m.st.Apply(e)
+	id := e.Activity.ID
+	if m.following && len(m.stack) == 0 && e.Activity.Worktree == m.overview {
+		m.pos(m.overview).cursor = id
+		return
+	}
+	m.unacked[id] = true
+}
+
+// catchUp jumps to the newest unseen activity and clears the counter.
+func (m *Model) catchUp() {
+	var newest model.Activity
+	found := false
+	for id := range m.unacked {
+		if a, ok := m.st.Activity(id); ok && (!found || a.End.After(newest.End)) {
+			newest, found = a, true
+		}
+	}
+	m.unacked = map[string]bool{}
+	if !found {
+		return
+	}
+	m.overview = newest.Worktree
+	m.filter = filterAll
+	m.focus = paneTimeline
+	m.pos(newest.Worktree).cursor = newest.ID
+}
+
+func (m *Model) pos(worktree string) *listPos {
+	p, ok := m.timelines[worktree]
+	if !ok {
+		p = &listPos{}
+		m.timelines[worktree] = p
+	}
+	return p
+}
+
+func (m *Model) wide() bool { return m.width >= wideWidth }
+
+// bodyHeight is the height left for content below the header and above the
+// two status lines.
+func (m *Model) bodyHeight() int {
+	if h := m.height - 3; h > 1 {
+		return h
+	}
+	return 1
+}
+
+// paneWidths returns the overview and timeline widths. In a narrow terminal
+// only the focused pane is shown, at full width.
+func (m *Model) paneWidths() (left, right int) {
+	if !m.wide() {
+		return m.width, m.width
+	}
+	left = m.width * 2 / 5
+	left = max(40, min(left, 56))
+	return left, m.width - left - 3
+}
+
+// sync clamps cursors and scroll offsets after any change.
+func (m *Model) sync() {
+	left, right := m.paneWidths()
+	m.syncOverview(left, m.bodyHeight()-1)
+	m.syncTimeline(right, m.bodyHeight()-2)
+}
+
+// View renders the whole screen.
+func (m *Model) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	return v
+}
+
+func (m *Model) render() string {
+	var body []string
+	h := m.bodyHeight()
+	if len(m.stack) > 0 {
+		top := m.stack[len(m.stack)-1]
+		switch top.kind {
+		case screenDiff:
+			body = m.renderDiff(top, m.width, h)
+		case screenCommit:
+			body = m.renderCommit(top, m.width, h)
+		case screenHelp:
+			body = m.renderHelp(m.width, h)
+		}
+	} else {
+		body = m.renderList(h)
+	}
+	lines := []string{m.renderHeader()}
+	for i := 0; i < h; i++ {
+		l := ""
+		if i < len(body) {
+			l = body[i]
+		}
+		lines = append(lines, fit(l, m.width))
+	}
+	lines = append(lines, fit(m.renderStatus(), m.width), fit(styleDim.Render(m.renderHints()), m.width))
+	return strings.Join(lines, "\n")
+}
+
+func (m *Model) renderList(h int) []string {
+	left, right := m.paneWidths()
+	ov := m.renderOverview(left, h)
+	tl := m.renderTimeline(right, h)
+	if !m.wide() {
+		if m.focus == paneTimeline {
+			return tl
+		}
+		return ov
+	}
+	out := make([]string, h)
+	for i := range out {
+		l, r := "", ""
+		if i < len(ov) {
+			l = ov[i]
+		}
+		if i < len(tl) {
+			r = tl[i]
+		}
+		out[i] = fit(l, left) + " " + styleDim.Render("│") + " " + fit(r, right)
+	}
+	return out
+}
+
+func (m *Model) renderHeader() string {
+	left := styleTitle.Render("RepoLens") + "  " + m.now.Format("Mon 15:04:05")
+	if m.name != "" {
+		left += styleDim.Render("  scenario: " + m.name)
+	}
+	return spread(left, "? help", m.width)
+}
+
+func (m *Model) renderStatus() string {
+	var parts []string
+	switch {
+	case len(m.stack) > 0:
+		parts = append(parts, styleWarn.Render("READING")+" (new events held)")
+	case m.following:
+		parts = append(parts, styleGood.Render("FOLLOWING")+" live")
+	default:
+		parts = append(parts, styleWarn.Render("PAUSED"))
+	}
+	if n := len(m.unacked); n > 0 {
+		parts = append(parts, styleNew.Render(fmt.Sprintf("%d new", n)))
+	}
+	if len(m.stack) == 0 {
+		parts = append(parts, "filter: "+m.filter.String())
+	}
+	parts = append(parts, fmt.Sprintf("script %d/%d", m.next, len(m.script)))
+	return strings.Join(parts, " · ")
+}
+
+func (m *Model) renderHints() string {
+	k := m.keys
+	if len(m.stack) > 0 {
+		switch m.stack[len(m.stack)-1].kind {
+		case screenDiff:
+			return hints(k.Back, k.NextFile, k.PrevFile, k.Reviewed, k.MoreContext, k.LessContext, k.Down, k.Step, k.Help)
+		case screenCommit:
+			return hints(k.Back, k.Timeline, k.NextFile, k.PrevFile, k.MoreContext, k.LessContext, k.Down, k.Step, k.Help)
+		default:
+			return hints(k.Back, k.Quit)
+		}
+	}
+	follow := k.Follow
+	switch {
+	case !m.following:
+		follow.SetHelp("f", "follow")
+	case len(m.unacked) > 0:
+		follow.SetHelp("f", "catch up")
+	default:
+		follow.SetHelp("f", "pause")
+	}
+	if m.focus == paneOverview {
+		return hints(k.Open, k.Focus, k.Down, follow, k.Step, k.Help, k.Quit)
+	}
+	return hints(k.Open, k.Back, k.Expand, k.FilterAll, k.FilterFiles, k.FilterCommit, k.FilterAgent, follow, k.Step, k.Help, k.Quit)
+}
+
+func (m *Model) renderHelp(w, h int) []string {
+	rows := [][2]string{
+		{"↑↓ jk", "move, or scroll a detail screen"},
+		{"tab", "switch between projects and timeline"},
+		{"enter", "open worktree / change / commit"},
+		{"esc", "back, restoring selection and scroll"},
+		{"space", "expand a grouped change"},
+		{"1 2 3 4", "timeline filter: all / files / commits / agent"},
+		{"f", "follow live / pause / catch up on new events"},
+		{"n p", "next / previous file"},
+		{"+ -", "more / less diff context"},
+		{"r", "mark this file version reviewed (newer stay unread)"},
+		{"t", "from a commit, back to its worktree timeline"},
+		{".", "inject the next scripted event (demo)"},
+		{"?", "close help"},
+		{"q", "quit"},
+	}
+	out := []string{styleTitle.Render("HELP")}
+	for _, r := range rows {
+		out = append(out, fmt.Sprintf("  %-8s %s", r[0], r[1]))
+	}
+	out = append(out, styleDim.Render("  labels: [N to review] [unseen commit] [dirty at start] [active] [idle] [linked] [N new]"))
+	if len(out) > h {
+		out = out[:h]
+	}
+	return out
+}
+
+// elapsed formats how long ago t was, e.g. "12m ago".
+func (m *Model) elapsed(t time.Time) string {
+	d := m.now.Sub(t)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds ago", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+}
+
+// clock formats an event time: HH:MM:SS today, otherwise the date.
+func (m *Model) clock(t time.Time) string {
+	if y1, m1, d1 := t.Date(); y1 == m.now.Year() && m1 == m.now.Month() && d1 == m.now.Day() {
+		return t.Format("15:04:05")
+	}
+	return t.Format("Jan 02  ")
+}

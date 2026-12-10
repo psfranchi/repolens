@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "python3 .agents/hooks/block-dangerous-git.py --client cursor",
+        "failClosed": true
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "python3 .agents/hooks/scan-secrets-pretool.py --client cursor",
+        "matcher": "Write|StrReplace",
+        "failClosed": true
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "python3 .agents/hooks/scan-secrets-prompt.py --client cursor",
+        "failClosed": true
+      }
+    ]
+  }
+}

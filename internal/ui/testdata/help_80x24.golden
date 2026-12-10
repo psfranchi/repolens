@@ -1,0 +1,24 @@
+RepoLens  Thu 14:20:00  scenario: journey                                 ? help
+HELP                                                                            
+  ↑↓ jk    move, or scroll a detail screen                                      
+  tab      switch between projects and timeline                                 
+  enter    open worktree / change / commit                                      
+  esc      back, restoring selection and scroll                                 
+  space    expand a grouped change                                              
+  1 2 3 4  timeline filter: all / files / commits / agent                       
+  f        follow live / pause / catch up on new events                         
+  n p      next / previous file                                                 
+  + -      more / less diff context                                             
+  r        mark this file version reviewed (newer stay unread)                  
+  t        from a commit, back to its worktree timeline                         
+  .        inject the next scripted event (demo)                                
+  ?        close help                                                           
+  q        quit                                                                 
+  labels: [N to review] [unseen commit] [dirty at start] [active] [idle] [linke…
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+READING (new events held) · script 0/2                                          
+esc back  q quit                                                                
