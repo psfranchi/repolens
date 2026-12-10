@@ -554,7 +554,7 @@ func (c *Collector) heartbeat(ctx context.Context, co *checkout, now time.Time) 
 // batch turns a poll record into a journal batch. Content identities of
 // excluded paths are not persisted.
 func (c *Collector) batch(co *checkout, rec pollRecord, now time.Time) Batch {
-	b := Batch{Worktree: co.tr.ident.ID, At: now, Gone: rec.gone, Versions: rec.versions,
+	b := Batch{Worktree: co.tr.ident.ID, At: now, Since: rec.since, Gone: rec.gone, Versions: rec.versions,
 		Observations: rec.obs, Commits: rec.commits}
 	if rec.head {
 		s := co.tr.snap

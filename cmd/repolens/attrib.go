@@ -295,13 +295,25 @@ func (j *attribJournal) Record(ctx context.Context, b gitsrc.Batch) error {
 	if path == "" {
 		return err
 	}
+	gone := map[string]bool{} // version ID → its working file is deleted
+	for _, v := range b.Versions {
+		if v.Y == 'D' || (v.X == 'D' && v.Y == '.' && !v.Untracked) {
+			gone[v.Version.ID] = true
+		}
+	}
 	for _, o := range b.Observations {
 		kind, ok := obsKinds[o.Kind]
 		if !ok {
 			continue
 		}
 		a := o.Activity
-		j.observe(ctx, agent.Observation{ID: a.ID, Checkout: path, Files: a.Files, Kind: kind, Start: a.Start, End: a.End})
+		ob := agent.Observation{ID: a.ID, Checkout: path, Files: a.Files, Kind: kind, Start: a.Start, End: a.End, Since: b.Since}
+		for i, id := range a.VersionIDs {
+			if gone[id] && i < len(a.Files) {
+				ob.Deleted = append(ob.Deleted, a.Files[i])
+			}
+		}
+		j.observe(ctx, ob)
 	}
 	return err
 }

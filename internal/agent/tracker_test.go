@@ -28,8 +28,10 @@ func wrote(paths ...string) func(*Event) {
 	}
 }
 
-func shell(cmd string) func(*Event) { return func(e *Event) { e.Tool, e.Summary = "Bash", cmd } }
-func cwd(dir string) func(*Event)   { return func(e *Event) { e.Cwd = dir } }
+func shell(cmd string) func(*Event) {
+	return func(e *Event) { e.Tool, e.Summary, e.Status = "Bash", cmd, StatusCompleted }
+}
+func cwd(dir string) func(*Event) { return func(e *Event) { e.Cwd = dir } }
 func background(ids ...string) func(*Event) {
 	return func(e *Event) { e.Background = ids }
 }
@@ -40,6 +42,27 @@ func saveObs(id string, sec float64, files ...string) Observation {
 }
 
 func claudeTurn(session, turn string) TurnRef { return TurnRef{Claude, session, turn} }
+
+// scanned sets the previous scan of the checkout.
+func scanned(o Observation, since float64) Observation { o.Since = at(since); return o }
+
+// gone marks files git saw deleted.
+func gone(o Observation, files ...string) Observation { o.Deleted = files; return o }
+
+func deleted(paths ...string) func(*Event) {
+	return func(e *Event) {
+		e.Tool, e.Status = "apply_patch", StatusCompleted
+		for _, p := range paths {
+			e.Paths = append(e.Paths, PathChange{Path: p, Op: OpDelete})
+		}
+	}
+}
+
+func tool(name string) func(*Event) {
+	return func(e *Event) { e.Tool, e.Status = name, StatusCompleted }
+}
+
+func took(ms int64) func(*Event) { return func(e *Event) { e.Duration = ms } }
 
 func TestTrackerAttribution(t *testing.T) {
 	A, B := "sess-a", "sess-b"
@@ -95,6 +118,80 @@ func TestTrackerAttribution(t *testing.T) {
 				{saveObs("o2", 5.4, "b.txt"), Verdict{ID: "o2", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}},
 				{saveObs("o3", 5.4, "c.txt"), Verdict{ID: "o3", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}},
 			},
+		},
+		{
+			name: "a shell command after the write makes it ambiguous",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p1", KindTool, 5, wrote("/work/repo/a.txt")),
+				ev("claude", Claude, A, "p1", KindTool, 5.3, shell("sed -i s/x/y/ a.txt"), took(100)),
+				ev("claude", Claude, A, "p1", KindStop, 8),
+			},
+			obs: []obs{{scanned(saveObs("o1", 5.4, "a.txt"), 4.9), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}}},
+		},
+		{
+			name: "a shell command after the scan or before the write does not",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p1", KindTool, 4.5, shell("go generate"), took(200)),
+				ev("claude", Claude, A, "p1", KindTool, 5, wrote("/work/repo/a.txt")),
+				ev("claude", Claude, A, "p1", KindTool, 5.2, tool("Read")),
+				ev("claude", Claude, A, "p1", KindTool, 7, shell("go test ./..."), took(1000)),
+				ev("claude", Claude, A, "p1", KindStop, 8),
+			},
+			obs: []obs{{scanned(saveObs("o1", 5.4, "a.txt"), 4.9), Verdict{ID: "o1", Attribution: AttrReported, Source: "claude",
+				Turns: []TurnRef{turnA}, Reported: []string{"a.txt"}}}},
+		},
+		{
+			name: "an unfinished command or a failed file call may still write",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p1", KindTool, 3, shell("sleep 1; echo x > a.txt"), func(e *Event) { e.Status = StatusInterrupted }),
+				ev("claude", Claude, A, "p1", KindTool, 5, wrote("/work/repo/a.txt", "/work/repo/b.txt")),
+				ev("claude", Claude, B, "q1", KindTool, 5.2, wrote("/work/repo/b.txt"), func(e *Event) { e.Status = StatusFailed }),
+				ev("claude", Claude, A, "p1", KindStop, 8),
+			},
+			obs: []obs{
+				{saveObs("o1", 5.4, "a.txt"), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA, claudeTurn(B, "q1")}}},
+				{saveObs("o2", 5.4, "b.txt"), Verdict{ID: "o2", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA, claudeTurn(B, "q1")}}},
+			},
+		},
+		{
+			name: "operations must match: an update is not a deletion",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p1", KindTool, 5, wrote("/work/repo/a.txt")),
+				ev("claude", Claude, A, "p1", KindTool, 5, deleted("/work/repo/b.txt")),
+				ev("claude", Claude, A, "p1", KindStop, 8),
+			},
+			obs: []obs{
+				{gone(saveObs("o1", 5.4, "a.txt"), "a.txt"), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}},
+				{saveObs("o2", 5.4, "b.txt"), Verdict{ID: "o2", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}},
+				{gone(saveObs("o3", 5.4, "b.txt"), "b.txt"), Verdict{ID: "o3", Attribution: AttrReported, Source: "claude",
+					Turns: []TurnRef{turnA}, Reported: []string{"b.txt"}}},
+			},
+		},
+		{
+			name: "evidence from before the previous scan does not count",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, A, "p1", KindTool, 5, wrote("/work/repo/a.txt")),
+				ev("claude", Claude, A, "p1", KindStop, 8),
+			},
+			obs: []obs{{scanned(saveObs("o1", 6.5, "a.txt"), 5.5), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turnA}}}},
+		},
+		{
+			name: "two sessions reporting one file: during both turns",
+			recs: []Record{
+				ev("claude", Claude, A, "p1", KindPrompt, 0),
+				ev("claude", Claude, B, "q1", KindPrompt, 0, cwd("/work/elsewhere")),
+				ev("claude", Claude, A, "p1", KindTool, 5, wrote("/work/repo/a.txt")),
+				ev("claude", Claude, B, "q1", KindTool, 5.1, wrote("/work/repo/a.txt")),
+				ev("claude", Claude, A, "p1", KindStop, 8),
+				ev("claude", Claude, B, "q1", KindStop, 8),
+			},
+			obs: []obs{{saveObs("o1", 5.4, "a.txt"), Verdict{ID: "o1", Attribution: AttrDuringTurn, Source: "claude",
+				Turns: []TurnRef{turnA, claudeTurn(B, "q1")}}}},
 		},
 		{
 			name: "manual edit after the stop grace stays observed",

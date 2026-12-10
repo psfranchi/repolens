@@ -121,6 +121,9 @@ func (s *codexExecStream) item(ev Event, item execItem) []Event {
 	delete(s.pending, item.ID)
 	s.done[item.ID] = true
 	tool.Status = StatusCompleted
+	if d := tool.RecvAt.Sub(started.RecvAt); d > 0 {
+		tool.Duration = d.Milliseconds()
+	}
 	if item.Status == StatusFailed || (tool.ExitCode != nil && *tool.ExitCode != 0) {
 		tool.Status = StatusFailed
 	}

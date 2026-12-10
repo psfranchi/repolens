@@ -186,3 +186,17 @@ func TestCodexExecFailureAndPrivacy(t *testing.T) {
 		})
 	}
 }
+
+// A finished item's duration runs from its start line, so the tracker
+// knows when the command really started.
+func TestCodexExecItemDuration(t *testing.T) {
+	p := NewCodexExecStream("/repo", Options{})
+	recv := time.Unix(100, 0)
+	p.Line([]byte(`{"type":"thread.started","thread_id":"t"}`), recv)
+	p.Line([]byte(`{"type":"turn.started"}`), recv)
+	p.Line([]byte(`{"type":"item.started","item":{"id":"cmd","type":"command_execution"}}`), recv)
+	got := p.Line([]byte(`{"type":"item.completed","item":{"id":"cmd","type":"command_execution","exit_code":0}}`), recv.Add(1500*time.Millisecond))
+	if len(got) != 1 || got[0].Duration != 1500 || !got[0].Start().Equal(recv) {
+		t.Fatalf("got %+v, want a 1500 ms call started at %v", got, recv)
+	}
+}

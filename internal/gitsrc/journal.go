@@ -78,8 +78,11 @@ type PathState struct {
 
 // Batch is everything one poll observed, written in one transaction.
 type Batch struct {
-	Worktree     string
-	At           time.Time
+	Worktree string
+	At       time.Time
+	// Since is the previous poll of the worktree (zero: none): the
+	// batch's observations changed after it.
+	Since        time.Time
 	Head         *HeadState
 	Paths        []PathState // dirty paths whose fingerprint changed
 	Gone         []string    // paths no longer dirty

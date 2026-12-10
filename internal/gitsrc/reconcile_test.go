@@ -309,3 +309,17 @@ func TestReconcileCarriesComparisonInputs(t *testing.T) {
 		t.Fatalf("after reset = %+v", v)
 	}
 }
+
+// Each poll records when the previous one ran: what it observed changed
+// after that (the agent tracker bounds its evidence to the interval).
+func TestReconcileRecordsPreviousPoll(t *testing.T) {
+	tr := newTestTracker()
+	run(t, tr, poll{})
+	if !tr.rec.since.IsZero() {
+		t.Fatalf("first poll since %v, want zero", tr.rec.since)
+	}
+	run(t, tr, poll{}, poll{files: []model.FileStatus{modified("a")}})
+	if want := rt0; !tr.rec.since.Equal(want) {
+		t.Fatalf("since %v, want %v", tr.rec.since, want)
+	}
+}

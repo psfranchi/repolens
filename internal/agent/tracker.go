@@ -20,8 +20,11 @@ import (
 //
 // A change observation is
 //   - reported: one session reported changing every one of its files
-//     (Write/Edit/apply_patch… calls that completed) within Slack of the
-//     observation;
+//     (Write/Edit/apply_patch… calls that completed, with the operation
+//     git saw: deleted or not) since the checkout's previous scan, and
+//     nothing else may have written them in between: no other session
+//     reported them, and no shell command, unknown tool or failed file
+//     call of any session there ran after the report and before the scan;
 //   - observed during a turn: it overlaps the window of at least one turn
 //     of a session working in that checkout (shell changes never count as
 //     reported: the agent only ran a command);
@@ -76,6 +79,11 @@ type Observation struct {
 	Files      []string
 	Kind       ObsKind
 	Start, End time.Time
+	// Since is the previous scan of the checkout (zero: unknown): the
+	// change happened after it.
+	Since time.Time
+	// Deleted lists the Files git saw removed from the working tree.
+	Deleted []string
 }
 
 // Verdict is an attribution better than observed.
@@ -86,8 +94,9 @@ type Verdict struct {
 	// to different providers.
 	Source string
 	Turns  []TurnRef // ordered by turn start
-	// Reported lists the observation's files some session reported
-	// changing (all of them when Attribution is AttrReported).
+	// Reported lists the observation's files one session reported
+	// changing with nothing else writing them since (all of them when
+	// Attribution is AttrReported).
 	Reported []string
 }
 
@@ -113,10 +122,23 @@ type window struct {
 	gitCommit  bool            // ran `git commit`
 }
 
+// mark is a file a completed tool call reported changing.
 type mark struct {
 	ref      TurnRef
-	path     string // absolute, cleaned
+	path     string    // absolute, cleaned
+	deleted  bool      // the call removed it (a deletion, a rename's old path)
+	from, to time.Time // the call: estimated start, receipt
+}
+
+// writer is a call that may have changed files without reporting them: a
+// shell command, an unknown tool, or a failed or unfinished file call
+// (paths: the files it named). Unfinished ones run until their turn ends.
+type writer struct {
+	ref      TurnRef
+	paths    []string // nil: any file
 	from, to time.Time
+	exact    bool // from is measured (duration known), not the receipt
+	open     bool // unfinished: to is the end of its turn
 }
 
 type tracked struct {
@@ -131,6 +153,7 @@ type Tracker struct {
 	sessions map[sessionKey]*session
 	windows  map[TurnRef]*window
 	marks    []mark
+	writers  []writer
 	recent   []*tracked
 }
 
@@ -237,16 +260,7 @@ func (t *Tracker) add(r Record) {
 		if gitCommit.MatchString(e.Summary) {
 			w.gitCommit = true
 		}
-		if e.Status != StatusCompleted {
-			break // a failed or unfinished call proves no change
-		}
-		for _, p := range e.Paths {
-			for _, path := range []string{p.Path, p.From} {
-				if path != "" {
-					t.marks = append(t.marks, mark{ref: ref, path: filepath.Clean(path), from: e.Start().Add(-Slack), to: at.Add(Slack)})
-				}
-			}
-		}
+		t.call(ref, e)
 	case KindStop, KindStopFailure, KindInterrupt:
 		w.stopped = true
 		for _, id := range e.Background {
@@ -263,6 +277,45 @@ func (t *Tracker) add(r Record) {
 			w.end = maxTime(w.end, at.Add(Slack))
 		}
 	}
+}
+
+// readOnlyTools never change files themselves (a subagent's own calls
+// arrive as their own events).
+var readOnlyTools = map[string]bool{
+	"Read": true, "Glob": true, "Grep": true, "LS": true, "WebFetch": true, "WebSearch": true,
+	"TodoWrite": true, "Task": true, "Agent": true, "NotebookRead": true, "BashOutput": true,
+	"ExitPlanMode": true, "ToolSearch": true, "AskUserQuestion": true, "update_plan": true,
+	"view_image": true, "web_search": true,
+}
+
+// call records what a tool call says about files: reported changes of a
+// completed file call, or a possible unreported write.
+func (t *Tracker) call(ref TurnRef, e Event) {
+	var paths []string
+	for _, p := range e.Paths {
+		if p.Path != "" {
+			paths = append(paths, filepath.Clean(p.Path))
+			if e.Status == StatusCompleted {
+				t.marks = append(t.marks, mark{ref: ref, path: filepath.Clean(p.Path), deleted: p.Op == OpDelete, from: e.Start(), to: e.RecvAt})
+			}
+		}
+		if p.From != "" {
+			paths = append(paths, filepath.Clean(p.From))
+			if e.Status == StatusCompleted {
+				t.marks = append(t.marks, mark{ref: ref, path: filepath.Clean(p.From), deleted: true, from: e.Start(), to: e.RecvAt})
+			}
+		}
+	}
+	switch {
+	case len(paths) > 0 && e.Status == StatusCompleted:
+		return
+	case len(paths) == 0 && readOnlyTools[e.Tool]:
+		return
+	}
+	// A failed or unfinished file call proves no change but may have made
+	// part of one; anything else may have written any file.
+	t.writers = append(t.writers, writer{ref: ref, paths: paths, from: e.Start(), to: e.RecvAt, exact: e.Duration > 0,
+		open: e.Status == StatusInterrupted || e.Status == StatusUnknown || e.Status == ""})
 }
 
 // gitCommit matches a shell command that runs `git … commit`.
@@ -331,6 +384,9 @@ func (t *Tracker) expire(now time.Time) {
 		}
 	}
 	t.marks = slices.DeleteFunc(t.marks, func(m mark) bool { return m.to.Before(old) })
+	t.writers = slices.DeleteFunc(t.writers, func(w writer) bool {
+		return t.windows[w.ref] == nil || t.writerEnd(w).Before(old)
+	})
 }
 
 func (t *Tracker) evaluate(o Observation) Verdict {
@@ -350,10 +406,24 @@ func (t *Tracker) evaluate(o Observation) Verdict {
 		}
 		return v
 	case ObsChange:
-		if r, ok := t.reported(o, &v); ok {
+		r, ok, involved := t.reported(o, &v)
+		if ok {
 			v.Attribution, v.Source, v.Turns = AttrReported, string(r[0].Provider), r
 			return v
 		}
+		// Ambiguous evidence (competing reports, later writes) links the
+		// turns involved without claiming the change.
+		refs := refsOf(overlapping)
+		for _, r := range involved {
+			if !slices.Contains(refs, r) {
+				refs = append(refs, r)
+			}
+		}
+		if len(refs) > 0 {
+			t.sortRefs(refs)
+			v.Attribution, v.Source, v.Turns = AttrDuringTurn, sourceOfRefs(refs), refs
+		}
+		return v
 	}
 	if len(overlapping) > 0 {
 		v.Attribution = AttrDuringTurn
@@ -362,62 +432,113 @@ func (t *Tracker) evaluate(o Observation) Verdict {
 	return v
 }
 
-// reported finds a session that reported every file of o; it fills
-// v.Reported with every file any session reported.
-func (t *Tracker) reported(o Observation, v *Verdict) ([]TurnRef, bool) {
+// reported finds the one session that reported every file of o with
+// unambiguous evidence. v.Reported lists the files with such evidence;
+// involved names the turns of ambiguous evidence.
+func (t *Tracker) reported(o Observation, v *Verdict) (refs []TurnRef, ok bool, involved []TurnRef) {
 	if len(o.Files) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
-	bySession := map[sessionKey]map[string][]TurnRef{} // session → file → turns
-	seen := map[string]bool{}
+	lower := o.Since
+	if lower.IsZero() {
+		lower = o.Start.Add(-Slack)
+	}
+	upper := o.End.Add(Slack)
+	addRef := func(list *[]TurnRef, r TurnRef) {
+		if !slices.Contains(*list, r) {
+			*list = append(*list, r)
+		}
+	}
+	var only *sessionKey // the session every clean file came from
+	clean := 0
 	for _, f := range o.Files {
 		abs := filepath.Join(o.Checkout, filepath.FromSlash(f))
+		// The calls that reported f since the previous scan, by session.
+		latest := map[sessionKey]mark{}
 		for _, m := range t.marks {
-			if m.path != abs || m.to.Before(o.Start) || m.from.After(o.End) {
+			if m.path != abs || m.to.Before(lower) || m.from.After(upper) {
 				continue
 			}
 			sk := sessionKey{m.ref.Provider, m.ref.SessionID}
-			if bySession[sk] == nil {
-				bySession[sk] = map[string][]TurnRef{}
+			if cur, seen := latest[sk]; !seen || !m.to.Before(cur.to) {
+				latest[sk] = m
 			}
-			if !slices.Contains(bySession[sk][f], m.ref) {
-				bySession[sk][f] = append(bySession[sk][f], m.ref)
-			}
-			seen[f] = true
 		}
-	}
-	for _, f := range o.Files {
-		if seen[f] {
-			v.Reported = append(v.Reported, f)
-		}
-	}
-	keys := make([]sessionKey, 0, len(bySession))
-	for sk := range bySession {
-		keys = append(keys, sk)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].provider != keys[j].provider {
-			return keys[i].provider < keys[j].provider
-		}
-		return keys[i].id < keys[j].id
-	})
-	for _, sk := range keys {
-		files := bySession[sk]
-		if len(files) != len(o.Files) {
+		if len(latest) == 0 {
 			continue
 		}
-		var refs []TurnRef
-		for _, f := range o.Files {
-			for _, r := range files[f] {
-				if !slices.Contains(refs, r) {
-					refs = append(refs, r)
-				}
+		var m mark
+		for _, lm := range latest {
+			m = lm
+			addRef(&involved, lm.ref)
+		}
+		ambiguous := len(latest) > 1 || m.deleted != slices.Contains(o.Deleted, f)
+		for _, w := range t.writers {
+			if t.wrote(w, abs, o.Checkout, m.from, lower, o.End) {
+				ambiguous = true
+				addRef(&involved, w.ref)
 			}
 		}
-		t.sortRefs(refs)
-		return refs, true
+		if ambiguous {
+			continue
+		}
+		sk := sessionKey{m.ref.Provider, m.ref.SessionID}
+		v.Reported = append(v.Reported, f)
+		addRef(&refs, m.ref)
+		if only == nil {
+			only = &sk
+		} else if *only != sk {
+			only = &sessionKey{} // two sessions: none reported everything
+		}
+		clean++
 	}
-	return nil, false
+	if clean != len(o.Files) || only == nil || only.id == "" {
+		return nil, false, involved
+	}
+	// Link every turn of the session that reported a file of o.
+	for _, f := range o.Files {
+		abs := filepath.Join(o.Checkout, filepath.FromSlash(f))
+		for _, m := range t.marks {
+			if m.path == abs && m.ref.Provider == only.provider && m.ref.SessionID == only.id &&
+				!m.to.Before(lower) && !m.from.After(upper) {
+				addRef(&refs, m.ref)
+			}
+		}
+	}
+	t.sortRefs(refs)
+	return refs, true, nil
+}
+
+// wrote reports whether writer w may have changed path (in checkout) after
+// a report made at after, before the scan at end: it ran past after and
+// past the previous scan, and started by end.
+func (t *Tracker) wrote(w writer, path, checkout string, after, since, end time.Time) bool {
+	if w.paths != nil && !slices.Contains(w.paths, path) {
+		return false
+	}
+	if win := t.windows[w.ref]; win == nil || (w.paths == nil && !t.relevant(win, checkout)) {
+		return false
+	}
+	to := t.writerEnd(w)
+	if to.Before(after) || to.Before(since) {
+		return false
+	}
+	if !w.exact {
+		end = end.Add(Slack) // started up to its receipt: allow for the hook's delay
+	}
+	return !w.from.After(end)
+}
+
+// writerEnd is when w stopped running: its receipt, or for an unfinished
+// call the end of its turn (far ahead while the turn is open).
+func (t *Tracker) writerEnd(w writer) time.Time {
+	if !w.open {
+		return w.to
+	}
+	if win := t.windows[w.ref]; win != nil && !win.end.IsZero() {
+		return maxTime(w.to, win.end)
+	}
+	return w.to.Add(100 * 365 * 24 * time.Hour)
 }
 
 // overlapping lists the windows of sessions working in o's checkout that
@@ -478,6 +599,16 @@ func sourceOf(ws []*window) string {
 	p := ws[0].ref.Provider
 	for _, w := range ws[1:] {
 		if w.ref.Provider != p {
+			return "unknown"
+		}
+	}
+	return string(p)
+}
+
+func sourceOfRefs(refs []TurnRef) string {
+	p := refs[0].Provider
+	for _, r := range refs[1:] {
+		if r.Provider != p {
 			return "unknown"
 		}
 	}

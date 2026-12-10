@@ -49,6 +49,7 @@ type tracker struct {
 	lastSeen     time.Time
 	dirtyAtStart []string
 
+	polled  time.Time              // when the last successful poll ran
 	curFP   map[string]Fingerprint // fingerprints of the poll being reconciled
 	pending []model.Activity       // gaps to report with the next update
 	rec     pollRecord             // what the last reconcile observed, to persist
@@ -60,8 +61,9 @@ type pollRecord struct {
 	versions []VersionRecord
 	obs      []Observation
 	commits  []CommitRecord
-	paths    []string // dirty paths with a new fingerprint
-	gone     []string // paths that left the status
+	paths    []string  // dirty paths with a new fingerprint
+	gone     []string  // paths that left the status
+	since    time.Time // the previous poll (zero: none): changes happened after it
 }
 
 func (r pollRecord) empty() bool {
@@ -136,7 +138,8 @@ func (p PathState) fingerprint() Fingerprint {
 // cur (see fingerprint), head is set when HEAD moved to a commit.
 func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadInfo, now time.Time) (u model.Update) {
 	u = model.Update{Worktree: t.header(cur, now)}
-	t.rec, t.curFP = pollRecord{}, fp
+	t.rec, t.curFP = pollRecord{since: t.polled}, fp
+	t.polled = now
 	defer t.flushPending(&u) // u is the named result: queued gaps go out with it
 	if !t.started {
 		t.started = true

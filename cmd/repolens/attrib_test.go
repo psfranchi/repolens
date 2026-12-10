@@ -207,8 +207,15 @@ func TestAttribJournalHandsOverRecordedObservations(t *testing.T) {
 		t.Fatalf("enroll: %+v %v %v", r, err, enrolled)
 	}
 	at := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
-	b := gitsrc.Batch{Worktree: "wt#g2", Observations: []gitsrc.Observation{
-		{Kind: gitsrc.KindSave, Activity: model.Activity{ID: "wt#g2#1", Files: []string{"a.txt"}, Start: at, End: at}},
+	prev := at.Add(-time.Second)
+	b := gitsrc.Batch{Worktree: "wt#g2", Since: prev, Versions: []gitsrc.VersionRecord{
+		{Version: model.FileVersion{ID: "v1", Path: "a.txt"}, X: '.', Y: 'M'},
+		{Version: model.FileVersion{ID: "v2", Path: "b.txt"}, X: '.', Y: 'D'},
+		{Version: model.FileVersion{ID: "v3", Path: "c.txt"}, X: 'D', Y: '.'},
+		{Version: model.FileVersion{ID: "v4", Path: "d.txt"}, X: 'D', Y: '.', Untracked: true},
+	}, Observations: []gitsrc.Observation{
+		{Kind: gitsrc.KindSave, Activity: model.Activity{ID: "wt#g2#1", Files: []string{"a.txt", "b.txt", "c.txt", "d.txt"},
+			VersionIDs: []string{"v1", "v2", "v3", "v4"}, Start: at, End: at}},
 		{Kind: gitsrc.KindHead, Activity: model.Activity{ID: "wt#g2#2"}},
 		{Kind: gitsrc.KindCommit, Activity: model.Activity{ID: "wt#g2#3", Start: at, End: at}},
 	}}
@@ -216,8 +223,9 @@ func TestAttribJournalHandsOverRecordedObservations(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []agent.Observation{
-		{ID: "wt#g2#1", Checkout: "/work/repo", Files: []string{"a.txt"}, Kind: agent.ObsChange, Start: at, End: at},
-		{ID: "wt#g2#3", Checkout: "/work/repo", Kind: agent.ObsCommit, Start: at, End: at},
+		{ID: "wt#g2#1", Checkout: "/work/repo", Files: []string{"a.txt", "b.txt", "c.txt", "d.txt"}, Kind: agent.ObsChange,
+			Start: at, End: at, Since: prev, Deleted: []string{"b.txt", "c.txt"}},
+		{ID: "wt#g2#3", Checkout: "/work/repo", Kind: agent.ObsCommit, Start: at, End: at, Since: prev},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("observed %+v", got)
