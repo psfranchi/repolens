@@ -251,7 +251,7 @@ func (m *Model) loadCurrent() tea.Cmd {
 	switch top.kind {
 	case screenDiff:
 		v := m.st.Versions[top.files[top.idx]]
-		req := model.DiffRequest{Worktree: v.Worktree, Path: v.Path, VersionSeq: v.Seq}
+		req := model.DiffRequest{Worktree: v.Worktree, Path: v.Path, VersionSeq: v.Seq, VersionID: v.ID}
 		if v.StagedDiff.Lazy {
 			r := req
 			r.Side, r.OrigPath = model.SideStaged, v.OrigPath

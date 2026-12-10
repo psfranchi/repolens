@@ -490,15 +490,31 @@ func (co *checkout) fingerprints(s Snapshot) map[string]Fingerprint {
 
 // Reasons a live preview cannot be shown.
 const (
-	supersededReason    = "superseded by a newer version; snapshots arrive in M3"
-	endedReason         = "no longer changed (committed or discarded); snapshots arrive in M3"
+	endedReason         = "no longer changed (committed or discarded)"
 	changedWhileLoading = "changed while loading; reopen"
 )
 
-// LoadDiff loads one lazy diff. Only the latest, still dirty version of a
-// path can be shown, and only while git's output still matches its
-// fingerprint: the working tree or index may have moved on since the poll.
+// LoadDiff loads one lazy diff. A version whose content history stored is
+// diffed from those bytes (frozen: it never changes). Otherwise only the
+// latest, still dirty version of a path can be shown live, and only while
+// git's output still matches its fingerprint: the working tree or index
+// may have moved on since the poll.
 func (c *Collector) LoadDiff(ctx context.Context, req model.DiffRequest) model.Diff {
+	ctx, cancel := context.WithTimeout(ctx, diffTimeout)
+	defer cancel()
+	var sv *StoredVersion
+	if req.Side != model.SideCommit && req.VersionID != "" {
+		v, ok, err := c.journal.Snapshot(ctx, req.VersionID)
+		if err == nil && ok {
+			sv = &v
+			if d, ok := c.frozen(ctx, req, v); ok {
+				return d
+			}
+		}
+	}
+	if req.Side == model.SidePrior {
+		return model.Diff{Unavailable: c.notStored(sv)}
+	}
 	c.mu.Lock()
 	lc, ok := c.live[req.Worktree]
 	rec := c.vers[verKey{req.Worktree, req.Path}]
@@ -509,13 +525,30 @@ func (c *Collector) LoadDiff(ctx context.Context, req model.DiffRequest) model.D
 	if req.Side != model.SideCommit {
 		switch {
 		case req.VersionSeq < rec.seq:
-			return model.Diff{Unavailable: supersededReason}
+			return model.Diff{Unavailable: "superseded; " + c.notStored(sv), Size: sizeOf(sv)}
 		case rec.ended || rec.seq == 0:
-			return model.Diff{Unavailable: endedReason}
+			return model.Diff{Unavailable: endedReason + "; " + c.notStored(sv), Size: sizeOf(sv)}
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, diffTimeout)
-	defer cancel()
+	d := c.liveDiff(ctx, lc, req, rec)
+	if req.Side != model.SideCommit && d.Unavailable == "" {
+		d.Tag = "live"
+		if sv != nil && sv.Snapshot == SnapExcluded {
+			d.Tag = "live · not stored"
+		}
+	}
+	return d
+}
+
+func sizeOf(sv *StoredVersion) int64 {
+	if sv == nil {
+		return 0
+	}
+	return sv.Size
+}
+
+// liveDiff runs git in the checkout for a diff of its current state.
+func (c *Collector) liveDiff(ctx context.Context, lc liveCheckout, req model.DiffRequest, rec verRec) model.Diff {
 	lit := ":(literal)" + req.Path
 	var args []string
 	switch req.Side {
@@ -567,9 +600,9 @@ func (c *Collector) stillMatches(dir string, req model.DiffRequest, rec verRec, 
 	case model.SideStaged:
 		return len(out) > 0 && oidMatches(from, rec.fp.HeadOID) && oidMatches(to, rec.fp.IndexOID)
 	case model.SideUnstaged:
-		return len(out) > 0 && oidMatches(from, rec.fp.IndexOID) && workIDOf(dir, req.Path) == rec.fp.Work
+		return len(out) > 0 && oidMatches(from, rec.fp.IndexOID) && workMatches(dir, req.Path, rec.fp.Work)
 	default: // untracked
-		return workIDOf(dir, req.Path) == rec.fp.Work
+		return workMatches(dir, req.Path, rec.fp.Work)
 	}
 }
 

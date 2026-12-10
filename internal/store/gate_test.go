@@ -409,3 +409,123 @@ func TestGateCommitsBetweenPolls(t *testing.T) {
 		t.Fatalf("%d committed versions stored", n)
 	}
 }
+
+func (g *gate) diff(v model.FileVersion, side model.DiffSide) model.Diff {
+	g.t.Helper()
+	return g.c.LoadDiff(context.Background(), model.DiffRequest{Worktree: g.id, Path: v.Path, OrigPath: v.OrigPath,
+		Side: side, VersionSeq: v.Seq, VersionID: v.ID})
+}
+
+func hunks(d model.Diff) string {
+	var b strings.Builder
+	for _, h := range d.Hunks {
+		for _, ln := range h.Lines {
+			b.WriteByte(ln.Kind)
+			b.WriteString(ln.Text)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+// Gate (1): after a restart an older version's diff is byte-identical and
+// the newer one intact.
+func TestGateFrozenDiffSurvivesRestart(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "one\n"})
+	writeFile(t, dir, "a.txt", "two\n")
+	g := newGate(t, dir)
+	g.start()
+	v1 := g.latest("a.txt")
+	before := g.diff(v1, model.SideUnstaged)
+	if hunks(before) != "-one\n+two\n" || !strings.HasPrefix(before.Tag, "frozen ") {
+		t.Fatalf("v1 diff = %+v", before)
+	}
+	g.stop()
+	writeFile(t, dir, "a.txt", "three\n")
+	g.clk.advance(time.Hour)
+	g.start()
+	after := g.diff(v1, model.SideUnstaged)
+	if hunks(after) != hunks(before) || after.Tag != before.Tag {
+		t.Fatalf("v1 after restart = %+v, want %+v", after, before)
+	}
+	if d := g.diff(g.latest("a.txt"), model.SideUnstaged); hunks(d) != "-one\n+three\n" {
+		t.Fatalf("v2 diff = %+v", d)
+	}
+	// Comparing versions: v1's working file → v2's.
+	v2 := g.latest("a.txt")
+	d := g.c.LoadDiff(context.Background(), model.DiffRequest{Worktree: g.id, Path: "a.txt", Side: model.SidePrior,
+		VersionSeq: 2, VersionID: v2.ID, Base: v1.ID})
+	if hunks(d) != "-two\n+three\n" {
+		t.Fatalf("v1 → v2 = %+v", d)
+	}
+}
+
+// Gate (5): a staged version keeps its diffs after the blob it staged is
+// unstaged and pruned.
+func TestGateStagedBlobPruned(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "one\n"})
+	g := newGate(t, dir)
+	g.start()
+	writeFile(t, dir, "a.txt", "two\n")
+	gitIn(t, dir, "add", "a.txt")
+	g.poll()
+	v1 := g.latest("a.txt")
+	staged := g.diff(v1, model.SideStaged)
+	if hunks(staged) != "-one\n+two\n" {
+		t.Fatalf("v1 staged = %+v", staged)
+	}
+	gitIn(t, dir, "reset", "-q", "a.txt")
+	g.poll()
+	gitIn(t, dir, "gc", "-q", "--prune=now")
+	writeFile(t, dir, "a.txt", "three\n")
+	g.poll()
+	if g.latest("a.txt").Seq != 3 {
+		t.Fatalf("latest = %+v", g.latest("a.txt"))
+	}
+	if d := g.diff(v1, model.SideStaged); hunks(d) != hunks(staged) {
+		t.Fatalf("v1 staged after prune = %+v", d)
+	}
+	v2, _ := g.st.Versions[model.VersionID(g.id, "a.txt", 2)]
+	if d := g.diff(v2, model.SideUnstaged); hunks(d) != "-one\n+two\n" {
+		t.Fatalf("v2 unstaged = %+v", d)
+	}
+}
+
+// Gate (7): deletion previews, tracked and untracked; versions without a
+// snapshot say why.
+func TestGateDeletionPreviewsAndReasons(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "gone\n", ".env": "A=1\n"})
+	g := newGate(t, dir)
+	g.start()
+	if err := os.Remove(filepath.Join(dir, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "n.txt", "new file\n")
+	g.poll()
+	if d := g.diff(g.latest("a.txt"), model.SideUnstaged); hunks(d) != "-gone\n" || !strings.HasSuffix(d.Tag, "· deleted") {
+		t.Fatalf("tracked deletion = %+v", d)
+	}
+	n1 := g.latest("n.txt")
+	if err := os.Remove(filepath.Join(dir, "n.txt")); err != nil {
+		t.Fatal(err)
+	}
+	g.poll()
+	if v := g.latest("n.txt"); v.State != model.Resolved {
+		t.Fatalf("n.txt = %+v", v)
+	}
+	if d := g.diff(n1, model.SideUntracked); hunks(d) != "+new file\n" || !strings.HasPrefix(d.Tag, "deleted · last observed ") {
+		t.Fatalf("removed untracked = %+v", d)
+	}
+
+	writeFile(t, dir, ".env", "A=2\n")
+	g.poll()
+	writeFile(t, dir, ".env", "A=3\n")
+	g.poll()
+	e1 := g.st.Versions[model.VersionID(g.id, ".env", 1)]
+	if d := g.diff(e1, model.SideUnstaged); d.Unavailable != "superseded; excluded: sensitive path (.env)" {
+		t.Fatalf("old .env = %+v", d)
+	}
+	if d := g.diff(g.latest(".env"), model.SideUnstaged); d.Tag != "live · not stored" || hunks(d) != "-A=1\n+A=3\n" {
+		t.Fatalf("latest .env = %+v", d)
+	}
+}

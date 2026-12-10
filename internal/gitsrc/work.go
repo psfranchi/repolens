@@ -131,6 +131,16 @@ func readWork(dir, path, want string, keep int64) ([]byte, int64, bool) {
 	return data, fi.Size(), true
 }
 
+// workMatches reports whether a path still has the content identity want;
+// a restored "stat:" identity compares the metadata.
+func workMatches(dir, path, want string) bool {
+	if strings.HasPrefix(want, statPrefix) {
+		fi, err := os.Lstat(filepath.Join(dir, path))
+		return err == nil && statID(statOf(fi)) == want
+	}
+	return workIDOf(dir, path) == want
+}
+
 // workIDOf identifies one path's current content, uncached.
 func workIDOf(dir, path string) string {
 	ids, _ := workIDs(dir, []string{path}, nil, false)
