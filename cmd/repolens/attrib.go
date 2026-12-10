@@ -200,7 +200,8 @@ func (a *attributor) showHealth(ctx context.Context) {
 	a.send(h)
 }
 
-// apply records verdicts and tells the UI.
+// apply records verdicts and tells the UI. Only stored verdicts are
+// acknowledged: the tracker offers the others again at the next drain.
 func (a *attributor) apply(ctx context.Context, vs []agent.Verdict) {
 	if len(vs) == 0 {
 		return
@@ -218,6 +219,7 @@ func (a *attributor) apply(ctx context.Context, vs []agent.Verdict) {
 		}
 		return
 	}
+	a.tracker.Ack(vs)
 	for _, v := range vs {
 		r := &model.Reattribution{Activity: v.ID, Source: modelSource(v.Source), Attribution: model.Attribution(v.Attribution)}
 		for _, t := range v.Turns {

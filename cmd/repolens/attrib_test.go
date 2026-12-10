@@ -18,14 +18,15 @@ import (
 
 // fakeAgentStore records what the attributor writes.
 type fakeAgentStore struct {
-	mu       sync.Mutex
-	ingested []agent.Record
-	attrib   []store.AttributionUpdate
-	problems []string
-	failNext error
-	got      chan struct{} // signalled on every ingest
-	turns    []store.TurnRef
-	health   model.AgentHealth
+	mu        sync.Mutex
+	ingested  []agent.Record
+	attrib    []store.AttributionUpdate
+	problems  []string
+	failNext  error
+	attribErr error         // the next Attribute fails with it
+	got       chan struct{} // signalled on every ingest
+	turns     []store.TurnRef
+	health    model.AgentHealth
 }
 
 func newFakeAgentStore() *fakeAgentStore { return &fakeAgentStore{got: make(chan struct{}, 16)} }
@@ -48,6 +49,10 @@ func (f *fakeAgentStore) IngestEvents(_ context.Context, recs []agent.Record) (s
 func (f *fakeAgentStore) Attribute(_ context.Context, ups []store.AttributionUpdate) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.attribErr; err != nil {
+		f.attribErr = nil
+		return err
+	}
 	f.attrib = append(f.attrib, ups...)
 	return nil
 }
@@ -349,5 +354,49 @@ func TestAttributorStoresNormalizedCodexEvents(t *testing.T) {
 	}
 	if want := []string{"codex-exec:prompt:thr#x#1", "codex:tool:thr#x#1"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("stored %v, want %v", got, want)
+	}
+}
+
+// A failed attribution write is retried at the next drain; the UI hears of
+// it only once it is stored (S7).
+func TestAttributorRetriesFailedAttribution(t *testing.T) {
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	fs := newFakeAgentStore()
+	var out sent
+	spool := agent.SpoolIn(t.TempDir())
+	a := newAttributor(fs, spool, out.send)
+	a.now = func() time.Time { return now }
+	ctx := context.Background()
+	spool.Append([]agent.Record{
+		claudeRecord(agent.KindPrompt, now.Add(-5*time.Second)),
+		claudeRecord(agent.KindTool, now.Add(-200*time.Millisecond), "/work/repo/a.txt"),
+	})
+	a.drain(ctx, true)
+	fs.attribErr = errors.New("database is locked")
+	if v, ok := a.tracker.Observe(agent.Observation{ID: "wt#7", Checkout: "/work/repo", Files: []string{"a.txt"},
+		Kind: agent.ObsChange, Start: now, End: now}, now); ok {
+		a.apply(ctx, []agent.Verdict{v})
+	}
+	if len(fs.attrib) != 0 {
+		t.Fatalf("failed write recorded %+v", fs.attrib)
+	}
+	now = now.Add(spoolPoll)
+	a.drain(ctx, true)
+	if len(fs.attrib) != 1 || fs.attrib[0].Attribution != store.Reported {
+		t.Fatalf("retry wrote %+v", fs.attrib)
+	}
+	now = now.Add(spoolPoll)
+	a.drain(ctx, true)
+	if len(fs.attrib) != 1 {
+		t.Fatalf("acknowledged verdict written again: %+v", fs.attrib)
+	}
+	var reattributed int
+	for _, m := range out.msgs {
+		if e, ok := m.(model.Event); ok && e.Reattribute != nil {
+			reattributed++
+		}
+	}
+	if reattributed != 1 {
+		t.Errorf("UI got %d reattributions, want 1 (after the stored retry)", reattributed)
 	}
 }

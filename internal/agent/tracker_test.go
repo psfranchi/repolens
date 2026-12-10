@@ -323,12 +323,15 @@ func TestTrackerLateEventsUpgradeRecentObservations(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("recheck:\n got %+v\nwant %+v", got, want)
 	}
+	tr.Ack(got)
 	if again := tr.Recheck(at(5.3)); len(again) != 0 {
 		t.Fatalf("nothing new: %+v", again)
 	}
 	// Past Recent, an observation is no longer re-evaluated.
-	tr.Observe(saveObs("o2", 6, "b.txt"), at(6))
-	tr.Add([]Record{ev("claude", Claude, "s", "p1", KindTool, 6, wrote("/work/repo/b.txt"))})
+	if v, ok := tr.Observe(saveObs("o2", 6, "b.txt"), at(6)); ok {
+		tr.Ack([]Verdict{v})
+	}
+	tr.Add([]Record{ev("claude", Claude, "s", "p1", KindTool, 6+Recent.Seconds()+0.5, wrote("/work/repo/b.txt"))})
 	if got := tr.Recheck(at(6).Add(Recent + time.Second)); len(got) != 0 {
 		t.Fatalf("too old to re-evaluate: %+v", got)
 	}
@@ -428,5 +431,48 @@ func TestTrackerNormalizeCodexHooksIntoExec(t *testing.T) {
 	later := tr.Normalize([]Record{ev("codex", Codex, "thr", "turn-def", KindTool, 6, wrote("/work/repo/b.txt"))})
 	if len(later) != 1 || later[0].Event.TurnKey != "thr#x#1" {
 		t.Fatalf("later hook tool %+v", later)
+	}
+}
+
+// A verdict counts as delivered only once acknowledged: until then every
+// Recheck offers it again, even past Recent (S7).
+func TestTrackerRetriesUnacknowledgedVerdicts(t *testing.T) {
+	tr := NewTracker()
+	tr.Add([]Record{
+		ev("claude", Claude, "s", "p1", KindPrompt, 0),
+		ev("claude", Claude, "s", "p1", KindTool, 5, wrote("/work/repo/a.txt")),
+	})
+	v, ok := tr.Observe(saveObs("o1", 5.2, "a.txt"), at(5.2))
+	if !ok || v.Attribution != AttrReported {
+		t.Fatalf("observe %+v %v", v, ok)
+	}
+	// The write failed: nothing acknowledged.
+	late := at(5.2).Add(Recent + time.Second)
+	if got := tr.Recheck(late); len(got) != 1 || got[0].ID != "o1" {
+		t.Fatalf("unacknowledged verdict not offered again: %+v", got)
+	}
+	tr.Ack([]Verdict{v})
+	if got := tr.Recheck(late.Add(time.Second)); len(got) != 0 {
+		t.Fatalf("acknowledged verdict offered again: %+v", got)
+	}
+}
+
+// Records received in time but drained late still upgrade an observation
+// older than Recent (S7).
+func TestTrackerLateDrainMatchesByReceiveTime(t *testing.T) {
+	tr := NewTracker()
+	tr.Add([]Record{ev("claude", Claude, "s", "p1", KindPrompt, 0)})
+	tr.Observe(saveObs("o1", 5.2, "a.txt"), at(5.2))
+	tr.Ack([]Verdict{{ID: "o1", Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{claudeTurn("s", "p1")}}})
+	// Received at 5.3, drained 20 s later.
+	tr.Add([]Record{ev("claude", Claude, "s", "p1", KindTool, 5.3, wrote("/work/repo/a.txt"))})
+	got := tr.Recheck(at(25))
+	if len(got) != 1 || got[0].Attribution != AttrReported {
+		t.Fatalf("late drain: %+v, want o1 reported", got)
+	}
+	tr.Ack(got)
+	tr.Add([]Record{ev("claude", Claude, "s", "p1", KindTool, 40, wrote("/work/repo/a.txt"))})
+	if got := tr.Recheck(at(41)); len(got) != 0 {
+		t.Fatalf("records received too late re-evaluated: %+v", got)
 	}
 }

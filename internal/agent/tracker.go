@@ -43,6 +43,8 @@ const (
 	// Recent is how long an observation is re-evaluated as late agent
 	// events arrive.
 	Recent = 10 * time.Second
+	// keep bounds agent state and unacknowledged verdicts.
+	keep = time.Hour
 )
 
 // Attribution levels, weakest first.
@@ -143,10 +145,14 @@ type writer struct {
 }
 
 type tracked struct {
-	o    Observation
-	seen time.Time // when the Tracker got it
-	last Verdict   // last verdict returned
+	o       Observation
+	seen    time.Time // when the Tracker got it
+	acked   Verdict   // last verdict the caller recorded (Ack)
+	offered Verdict   // last verdict returned
 }
+
+// pending: a verdict was returned but not acknowledged yet.
+func (tr *tracked) pending() bool { return better(tr.offered, tr.acked) }
 
 // Tracker attributes observations to agent turns. It is not safe for
 // concurrent use.
@@ -156,6 +162,10 @@ type Tracker struct {
 	marks    []mark
 	writers  []writer
 	recent   []*tracked
+	// firstRecv is the earliest receipt among records added since the
+	// last Recheck: an observation seen up to Recent before it is
+	// re-evaluated even when the records were drained late.
+	firstRecv time.Time
 }
 
 // NewTracker returns an empty Tracker.
@@ -166,6 +176,9 @@ func NewTracker() *Tracker {
 // Add feeds spooled agent records (normalized or not), in receive order.
 func (t *Tracker) Add(recs []Record) {
 	for _, r := range t.Normalize(recs) {
+		if at := r.Event.RecvAt; !at.IsZero() && (t.firstRecv.IsZero() || at.Before(t.firstRecv)) {
+			t.firstRecv = at
+		}
 		t.add(r)
 	}
 }
@@ -366,31 +379,54 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 // Observe attributes a new observation seen at now; ok is false when it
-// stays observed (it is still re-evaluated by Recheck for Recent).
+// stays observed (it is still re-evaluated by Recheck for Recent). The
+// caller acknowledges a verdict with Ack once recorded; until then Recheck
+// offers it again.
 func (t *Tracker) Observe(o Observation, now time.Time) (Verdict, bool) {
 	o.Checkout = filepath.Clean(o.Checkout)
-	tr := &tracked{o: o, seen: now, last: Verdict{ID: o.ID, Attribution: AttrObserved}}
+	none := Verdict{ID: o.ID, Attribution: AttrObserved}
+	tr := &tracked{o: o, seen: now, acked: none, offered: none}
 	t.recent = append(t.recent, tr)
 	v := t.evaluate(o)
-	if !better(v, tr.last) {
+	if !better(v, tr.acked) {
 		return Verdict{}, false
 	}
-	tr.last = v
+	tr.offered = v
 	return v, true
 }
 
-// Recheck closes idle turns, forgets old state and re-evaluates the
-// observations of the last Recent: it returns those that improved.
+// Ack records that verdicts were stored: they are not offered again.
+func (t *Tracker) Ack(vs []Verdict) {
+	for _, v := range vs {
+		for _, tr := range t.recent {
+			if tr.o.ID == v.ID && better(v, tr.acked) {
+				tr.acked = v
+			}
+		}
+	}
+}
+
+// Recheck closes idle turns, re-evaluates the observations of the last
+// Recent (and older ones that records received in time, or an
+// unacknowledged verdict, concern), then forgets old state. It returns the
+// verdicts better than the acknowledged ones.
 func (t *Tracker) Recheck(now time.Time) []Verdict {
-	t.expire(now)
+	t.closeIdle(now)
+	horizon := now.Add(-Recent)
 	var out []Verdict
 	for _, tr := range t.recent {
+		late := !t.firstRecv.IsZero() && !t.firstRecv.After(tr.seen.Add(Recent))
+		if tr.seen.Before(horizon) && !late && !tr.pending() {
+			continue
+		}
 		v := t.evaluate(tr.o)
-		if better(v, tr.last) {
-			tr.last = v
+		if better(v, tr.acked) {
+			tr.offered = v
 			out = append(out, v)
 		}
 	}
+	t.firstRecv = time.Time{}
+	t.expire(now)
 	return out
 }
 
@@ -403,18 +439,22 @@ func better(v, last Verdict) bool {
 	return v.Attribution != AttrObserved && (len(v.Turns) > len(last.Turns) || len(v.Reported) > len(last.Reported))
 }
 
-func (t *Tracker) expire(now time.Time) {
+func (t *Tracker) closeIdle(now time.Time) {
 	for _, w := range t.windows {
 		if w.end.IsZero() && now.Sub(w.last) >= IdleClose {
 			w.end = w.last.Add(Slack)
 		}
 	}
-	horizon := now.Add(-Recent)
-	t.recent = slices.DeleteFunc(t.recent, func(tr *tracked) bool { return tr.seen.Before(horizon) })
+}
+
+func (t *Tracker) expire(now time.Time) {
+	horizon, old := now.Add(-Recent), now.Add(-keep)
+	t.recent = slices.DeleteFunc(t.recent, func(tr *tracked) bool {
+		return tr.seen.Before(old) || (tr.seen.Before(horizon) && !tr.pending())
+	})
 	// Keep agent state an observation seen now could still need: the
 	// oldest observation start is bounded by its age in git, so keep an
 	// hour of closed turns and marks.
-	old := now.Add(-time.Hour)
 	for ref, w := range t.windows {
 		if !w.end.IsZero() && w.end.Before(old) {
 			delete(t.windows, ref)
