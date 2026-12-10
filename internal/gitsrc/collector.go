@@ -233,7 +233,11 @@ func (c *Collector) add(ctx context.Context, r Repo, w model.Worktree) *checkout
 	res, err := c.journal.Enroll(ctx, r, w)
 	if err != nil {
 		c.notify(ctx, fmt.Sprintf("history not saved for %s: %v", w.Path, err))
-		res, _ = (&nopJournal{}).Enroll(ctx, r, w)
+		// An ID of its own: this tracker's versions start at v1 again and
+		// must not collide with the durable generation's restored ones.
+		tmp := w
+		tmp.ID = w.ID + unsavedSuffix
+		res, _ = (&nopJournal{}).Enroll(ctx, r, tmp)
 	} else {
 		_, nop := c.journal.(*nopJournal)
 		co.record = !nop
@@ -255,6 +259,10 @@ func (c *Collector) add(ctx context.Context, r Repo, w model.Worktree) *checkout
 	}
 	return co
 }
+
+// unsavedSuffix marks the ID of a checkout monitored without history
+// because its enrollment failed.
+const unsavedSuffix = "\x00unsaved"
 
 func (c *Collector) forget(id string) {
 	c.mu.Lock()
@@ -318,7 +326,9 @@ func (c *Collector) projectLoop(ctx context.Context, r Repo, initial []*checkout
 			<-l.done // its last update must not follow the removal
 			delete(loops, key)
 			c.forget(l.id)
-			if err := c.journal.Retire(ctx, l.id); err != nil && ctx.Err() == nil {
+			if strings.HasSuffix(l.id, unsavedSuffix) {
+				// never enrolled: nothing to retire
+			} else if err := c.journal.Retire(ctx, l.id); err != nil && ctx.Err() == nil {
 				c.notify(ctx, "history: "+err.Error())
 			}
 			if ctx.Err() == nil {

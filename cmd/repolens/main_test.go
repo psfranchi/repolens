@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/psfranchi/repolens/internal/gitsrc"
+	"github.com/psfranchi/repolens/internal/model"
 	"github.com/psfranchi/repolens/internal/store"
 )
 
@@ -280,5 +282,30 @@ func TestDataDirResolution(t *testing.T) {
 	c.env = func(string) string { return "" }
 	if _, err := c.dbPath(""); err == nil {
 		t.Error("no HOME: want error")
+	}
+}
+
+type retireRecorder struct {
+	gitsrc.Journal
+	retired []string
+}
+
+func (r *retireRecorder) Retire(_ context.Context, id string) error {
+	r.retired = append(r.retired, id)
+	return nil
+}
+
+// Startup retires a restored generation only when its checkout is gone, not
+// when the checkout is monitored under another ID (failed enrollment).
+func TestRestoredStateRetiresByPath(t *testing.T) {
+	loaded := store.Loaded{Updates: []model.Update{
+		{Worktree: model.Worktree{ID: "p@/w", Project: "p", Path: "/w"}},
+		{Worktree: model.Worktree{ID: "p@/gone", Project: "p", Path: "/gone"}},
+	}}
+	live := []model.Update{{Worktree: model.Worktree{ID: "p@/w\x00unsaved", Project: "p", Path: "/w"}}}
+	j := &retireRecorder{}
+	restoredState(context.Background(), loaded, live, j)
+	if len(j.retired) != 1 || j.retired[0] != "p@/gone" {
+		t.Fatalf("retired %q, want only p@/gone", j.retired)
 	}
 }

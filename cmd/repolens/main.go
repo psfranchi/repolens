@@ -361,14 +361,19 @@ const (
 // pointers, then the first poll's updates.
 func restoredState(ctx context.Context, loaded store.Loaded, updates []model.Update, j gitsrc.Journal) *model.State {
 	st := model.NewState()
-	live := map[string]bool{}
+	live, livePath := map[string]bool{}, map[string]bool{}
 	for _, u := range updates {
 		live[u.Worktree.ID] = true
+		livePath[u.Worktree.Path] = true
 	}
 	for _, u := range loaded.Updates {
-		if live[u.Worktree.ID] {
+		switch {
+		case live[u.Worktree.ID]:
 			st.ApplyUpdate(u)
-		} else {
+		case livePath[u.Worktree.Path]:
+			// The checkout is there but monitored under another ID (its
+			// enrollment failed): its generation is not gone.
+		default:
 			j.Retire(ctx, u.Worktree.ID)
 		}
 	}
