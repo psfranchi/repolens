@@ -115,3 +115,30 @@ func TestGateRestoreLoadsLatestVersionOfPath(t *testing.T) {
 		t.Fatalf("to review = %+v", r)
 	}
 }
+
+// The offline gap starts where the most recent run ended, not at the
+// latest last_seen ever written: a run under a clock that was ahead must
+// not hide the next offline stretch after the clock is set back.
+func TestGateGapAfterBackwardClockStep(t *testing.T) {
+	dir := newRepo(t, map[string]string{"a.txt": "one\n"})
+	g := newGate(t, dir)
+	g.clk.advance(time.Hour) // clock an hour ahead: 15:00
+	g.start()
+	g.stop()
+	g.clk.advance(-time.Hour) // corrected: 14:00
+	g.start()
+	g.clk.advance(5 * time.Minute)
+	g.poll()
+	g.stop()
+	g.clk.advance(3 * time.Hour) // 17:05
+	ups := g.start()
+	var gaps []string
+	for _, e := range ups[0].Events {
+		if e.Activity.Type == model.ActivityGap {
+			gaps = append(gaps, e.Activity.Summary)
+		}
+	}
+	if len(gaps) != 1 || gaps[0] != "RepoLens was not running 14:05–17:05" {
+		t.Fatalf("gaps = %q", gaps)
+	}
+}

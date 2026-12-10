@@ -103,8 +103,11 @@ func (j *Journal) Enroll(ctx context.Context, repo gitsrc.Repo, w model.Worktree
 	err = j.s.do(ctx, func(tx *sql.Tx) error {
 		now := unixNano(j.s.clock())
 		var last sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT max(last_seen) FROM coverage WHERE worktree_id = ? AND run_id <> ?`,
-			e.ID, j.runID).Scan(&last); err != nil {
+		// The most recent run's end, not the latest timestamp ever seen: a
+		// run under a clock that was ahead must not hide the next gap.
+		err := tx.QueryRowContext(ctx, `SELECT last_seen FROM coverage WHERE worktree_id = ? AND run_id <> ?
+			ORDER BY run_id DESC LIMIT 1`, e.ID, j.runID).Scan(&last)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO coverage(worktree_id, run_id, start, last_seen) VALUES (?, ?, ?, ?)

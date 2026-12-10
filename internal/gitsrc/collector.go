@@ -83,14 +83,15 @@ type checkout struct {
 	repo      Repo
 	work      workCache
 	polls     int
-	record    bool      // enrolled: polls are written to the journal
-	first     bool      // first enrollment: list recent commits at the first poll
-	lastPoll  time.Time // start of the last poll, for suspend detection
-	lastBeat  time.Time // last heartbeat recorded
-	writeFail bool      // the last write failed (one notice per failure streak)
-	pending   []Batch   // polls not yet written, oldest first (see persist)
-	watchMode string    // shown when the checkout polls although watching is on
-	watched   bool      // refreshed on filesystem events
+	record    bool          // enrolled: polls are written to the journal
+	first     bool          // first enrollment: list recent commits at the first poll
+	lastWake  time.Time     // last poll or heartbeat, for suspend detection
+	cadence   time.Duration // how often the loop wakes at least, as it runs now
+	lastBeat  time.Time     // last heartbeat recorded
+	writeFail bool          // the last write failed (one notice per failure streak)
+	pending   []Batch       // polls not yet written, oldest first (see persist)
+	watchMode string        // shown when the checkout polls although watching is on
+	watched   bool          // refreshed on filesystem events
 }
 
 // liveCheckout is what LoadDiff needs to run git in a checkout. It holds no
@@ -364,6 +365,7 @@ func (c *Collector) worktreeLoop(ctx context.Context, co *checkout, polled bool)
 		rescan, beat = r.C, b.C
 	}
 	for {
+		co.cadence = c.cadenceOf(s)
 		if !polled {
 			u := c.poll(ctx, co)
 			if ctx.Err() != nil {
@@ -386,10 +388,7 @@ func (c *Collector) worktreeLoop(ctx context.Context, co *checkout, polled bool)
 			return
 		case <-tickC:
 		case <-beat:
-			wctx, cancel := context.WithTimeout(ctx, writeTimeout)
-			c.heartbeat(wctx, co, c.now())
-			cancel()
-			polled = true
+			polled = !c.beat(ctx, co, c.now())
 		case <-rescanC:
 			c.replan(ctx, co, s)
 		case <-lost:
@@ -406,12 +405,42 @@ func (c *Collector) worktreeLoop(ctx context.Context, co *checkout, polled bool)
 	}
 }
 
-// cadence is how often a checkout is polled at least.
-func (c *Collector) cadence() time.Duration {
-	if c.watch != nil {
-		return max(c.interval, c.watch.rescan)
+// cadenceOf is how often a checkout's loop wakes at least: the poll
+// interval, or with working watches the rescan (and heartbeat) period.
+func (c *Collector) cadenceOf(s *watchSet) time.Duration {
+	if s == nil || s.mode != "" {
+		return c.interval
 	}
-	return c.interval
+	return max(c.interval, min(c.watch.rescan, heartbeatEvery))
+}
+
+// suspended reports whether the loop slept far longer than its cadence
+// since it last woke (the machine was suspended).
+func (c *Collector) suspended(co *checkout, now time.Time) bool {
+	cadence := co.cadence
+	if cadence == 0 {
+		cadence = c.interval
+	}
+	return !co.lastWake.IsZero() && elapsed(co.lastWake, now) > max(suspendAfter, 4*cadence)
+}
+
+// elapsed is the longer of the monotonic and the wall-clock time between
+// two readings: Linux's monotonic clock stops while suspended.
+func elapsed(from, to time.Time) time.Duration {
+	return max(to.Sub(from), to.Round(0).Sub(from.Round(0)))
+}
+
+// beat records a heartbeat, unless the loop slept through a suspend: then
+// the gap must be reconciled first, so it asks for a poll instead.
+func (c *Collector) beat(ctx context.Context, co *checkout, now time.Time) (poll bool) {
+	if c.suspended(co, now) {
+		return true
+	}
+	co.lastWake = now
+	wctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	c.heartbeat(wctx, co, now)
+	return false
 }
 
 // poll reads the checkout's status (and the new HEAD commit when it moved)
@@ -422,10 +451,10 @@ func (c *Collector) cadence() time.Duration {
 // the update, with a notice.
 func (c *Collector) poll(ctx context.Context, co *checkout) model.Update {
 	began := c.now()
-	if !co.lastPoll.IsZero() && began.Sub(co.lastPoll) > max(suspendAfter, 4*c.cadence()) {
-		co.tr.gap(wasSuspended, co.lastPoll, began)
+	if c.suspended(co, began) {
+		co.tr.gap(wasSuspended, co.lastWake, began)
 	}
-	co.lastPoll = began
+	co.lastWake = began
 	pctx, cancel := context.WithTimeout(ctx, pollTimeout)
 	u, err := c.scan(pctx, co, began)
 	cancel()
