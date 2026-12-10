@@ -29,6 +29,7 @@ const (
 	ActivityStage  ActivityType = "stage"
 	ActivityCommit ActivityType = "commit"
 	ActivityAgent  ActivityType = "agent"
+	ActivityHead   ActivityType = "head" // branch switch, reset or rebase
 )
 
 // Project is a monitored repository with one or more worktrees.
@@ -47,6 +48,15 @@ type Worktree struct {
 	Head          string   // short SHA of HEAD
 	DirtyAtStart  []string // paths already dirty when monitoring started
 	UnseenCommits []string // short SHAs the user has not opened yet
+
+	// Live checkouts only; fixtures leave these zero.
+	Detached    bool         // HEAD is not on a branch
+	Unborn      bool         // no commits yet
+	Status      []FileStatus // git status of the checkout, path order
+	Err         string       // last refresh error, empty when it succeeded
+	Stale       bool         // Status is from an earlier, successful refresh
+	RefreshedAt time.Time
+	RefreshTook time.Duration
 }
 
 // Activity is one timeline entry. A burst of rapid saves is a single
@@ -84,6 +94,7 @@ type Diff struct {
 	Hunks       []Hunk
 	Unavailable string // non-empty for binary or oversized files
 	Size        int64  // file size in bytes, reported with Unavailable
+	Lazy        bool   // not loaded yet: ask the source for it (zero = loaded)
 }
 
 // CommitState says whether a file version has been committed.
@@ -95,6 +106,8 @@ const (
 	Staged
 	PartiallyStaged
 	Committed
+	Untracked // new file not yet added to the index
+	Resolved  // left git status without a commit (reverted, discarded)
 )
 
 // FileVersion is one observed state of a file in a worktree.
@@ -107,7 +120,8 @@ type FileVersion struct {
 	From, To   string // comparison labels for the first version of a path
 	State      CommitState
 	CommitSHA  string
-	Diff       Diff
+	Diff       Diff // fixtures: the change; live: index → working tree
+	StagedDiff Diff // live only: HEAD → index
 }
 
 // Label is the short version name, e.g. "v2".
@@ -238,7 +252,8 @@ func (s *State) PriorVersion(v FileVersion) (FileVersion, bool) {
 }
 
 // ToReview returns the latest version of every path whose latest version has
-// not been reviewed, ordered by path.
+// not been reviewed and is still pending (not committed or resolved), ordered
+// by path.
 func (s *State) ToReview(worktree string) []FileVersion {
 	latest := map[string]FileVersion{}
 	for _, v := range s.Versions {
@@ -251,6 +266,9 @@ func (s *State) ToReview(worktree string) []FileVersion {
 	}
 	var out []FileVersion
 	for _, v := range latest {
+		if v.State == Committed || v.State == Resolved {
+			continue
+		}
 		if s.reviewed[reviewKey{worktree, v.Path}] != v.ID {
 			out = append(out, v)
 		}
@@ -330,10 +348,17 @@ func (s *State) MarkCommitSeen(sha string) {
 	w.UnseenCommits = kept
 }
 
-// Apply adds an event's activity, version and commit to the state.
+// Apply adds an event's activity, version and commit to the state. An event
+// without an activity ID only updates its version or commit. A loaded diff is
+// never replaced by a lazy placeholder of the same version.
 func (s *State) Apply(e Event) {
 	if e.Version != nil {
-		s.Versions[e.Version.ID] = *e.Version
+		v := *e.Version
+		if old, ok := s.Versions[v.ID]; ok {
+			v.Diff = keepLoaded(old.Diff, v.Diff)
+			v.StagedDiff = keepLoaded(old.StagedDiff, v.StagedDiff)
+		}
+		s.Versions[v.ID] = v
 	}
 	if e.Commit != nil {
 		s.Commits[e.Commit.SHA] = *e.Commit
@@ -342,5 +367,14 @@ func (s *State) Apply(e Event) {
 			w.UnseenCommits = append(w.UnseenCommits, e.Commit.SHA)
 		}
 	}
-	s.Activities = append(s.Activities, e.Activity)
+	if e.Activity.ID != "" {
+		s.Activities = append(s.Activities, e.Activity)
+	}
+}
+
+func keepLoaded(old, cur Diff) Diff {
+	if cur.Lazy && !old.Lazy && (len(old.Hunks) > 0 || old.Unavailable != "") {
+		return old
+	}
+	return cur
 }

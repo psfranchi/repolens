@@ -40,7 +40,7 @@ const SaveGap = 15 * time.Second
 
 // VersionID builds the ID of the seq-th version of a path in a worktree.
 func VersionID(worktree, path string, seq int) string {
-	return fmt.Sprintf("%s/%s@v%d", worktree, path, seq)
+	return model.VersionID(worktree, path, seq)
 }
 
 // ByName returns a named scenario built around now.
