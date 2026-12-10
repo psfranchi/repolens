@@ -1,0 +1,281 @@
+package gitsrc
+
+import (
+	"fmt"
+	"reflect"
+	"time"
+
+	"github.com/psfranchi/repolens/internal/model"
+)
+
+// Fingerprint identifies one observed state of a dirty path: its status
+// letters, index blob and working-file metadata. A new fingerprint is a new
+// file version.
+type Fingerprint struct {
+	X, Y     byte
+	IndexOID string
+	Stat     string // "mtime-ns:size" from Lstat, or "absent"
+}
+
+// HeadInfo describes a new HEAD commit, fetched when HEAD moved.
+type HeadInfo struct {
+	OID     string
+	Author  string
+	Time    time.Time
+	Parents []string // full SHAs
+	Subject string
+	Files   []string // paths the commit changed (first parent, or all for a root)
+	// Ahead is how many commits lead from the previous HEAD to this one when
+	// the previous HEAD is an ancestor (all commits when it was unborn), 0
+	// otherwise (reset, rebase, unrelated branch).
+	Ahead int
+}
+
+// tracker is the per-checkout memory between polls: the last snapshot, the
+// fingerprint and version count of every dirty path. It is owned by one
+// worktree loop and needs no locking. It stays in gitsrc until M3 persists
+// versions.
+type tracker struct {
+	ident   model.Worktree // ID, Project, Path, Linked
+	started bool
+	snap    Snapshot
+	fp      map[string]Fingerprint
+	seq     map[string]int
+	latest  map[string]model.FileVersion
+	acts    int
+	sent    model.Worktree // last header reported, for change detection
+	hasSent bool
+}
+
+func newTracker(ident model.Worktree) *tracker {
+	return &tracker{
+		ident:  model.Worktree{ID: ident.ID, Project: ident.Project, Path: ident.Path, Linked: ident.Linked},
+		fp:     map[string]Fingerprint{},
+		seq:    map[string]int{},
+		latest: map[string]model.FileVersion{},
+	}
+}
+
+// reconcile folds one successful poll into the tracker and returns the
+// resulting update. It does no IO: fp holds the fingerprint of every path in
+// cur, head is set when HEAD moved to a commit.
+func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadInfo, now time.Time) model.Update {
+	u := model.Update{Worktree: t.header(cur, now)}
+	if !t.started {
+		t.started = true
+		t.startup(&u, cur, now)
+		t.snap, t.fp = cur, fp
+		return u
+	}
+	prev := t.snap
+	headMoved := cur.OID != prev.OID || cur.Unborn != prev.Unborn
+	var commit *model.Commit
+	if headMoved {
+		commit = t.headEvent(&u, prev, cur, head, now)
+	}
+
+	inCur := map[string]bool{}
+	var saved, staged []model.FileVersion
+	for _, f := range cur.Files {
+		inCur[f.Path] = true
+		old, had := t.fp[f.Path]
+		nfp := fp[f.Path]
+		if had && old == nfp {
+			continue
+		}
+		v := t.version(f, cur, now, "")
+		switch {
+		case had && old.Stat == nfp.Stat && headMoved:
+			// Explained by the HEAD move (e.g. the staged half was committed).
+			u.Events = append(u.Events, model.Event{Version: &v})
+		case had && old.Stat == nfp.Stat:
+			staged = append(staged, v) // working file untouched: index change
+		default:
+			saved = append(saved, v)
+		}
+	}
+	t.activity(&u, model.ActivitySave, saved, "", now)
+	t.activity(&u, model.ActivityStage, staged, "", now)
+
+	for _, f := range prev.Files {
+		if inCur[f.Path] {
+			continue
+		}
+		v, ok := t.latest[f.Path]
+		if !ok {
+			continue
+		}
+		if commit != nil && contains(head.Files, f.Path) {
+			v.State, v.CommitSHA = model.Committed, commit.SHA
+		} else {
+			v.State = model.Resolved
+		}
+		t.latest[f.Path] = v
+		u.Events = append(u.Events, model.Event{Version: &v})
+	}
+	t.snap, t.fp = cur, fp
+	return u
+}
+
+// startup reports every path dirty at the first poll as version 1, grouped in
+// one activity. A clean checkout produces no events.
+func (t *tracker) startup(u *model.Update, cur Snapshot, now time.Time) {
+	var vs []model.FileVersion
+	for _, f := range cur.Files {
+		vs = append(vs, t.version(f, cur, now, "At startup (dirty)"))
+		u.Worktree.DirtyAtStart = append(u.Worktree.DirtyAtStart, f.Path)
+	}
+	summary := fmt.Sprintf("%d %s dirty at startup", len(vs), pluralFile(len(vs)))
+	t.activity(u, model.ActivitySave, vs, summary, now)
+}
+
+// headEvent records why HEAD moved: a new commit (returned), a branch switch
+// or a reset/rebase.
+func (t *tracker) headEvent(u *model.Update, prev, cur Snapshot, head *HeadInfo, now time.Time) *model.Commit {
+	branchChanged := cur.Branch != prev.Branch || cur.Detached != prev.Detached
+	a := model.Activity{Worktree: t.ident.ID, Type: model.ActivityHead, Source: model.SourceUnknown, Start: now, End: now}
+	switch {
+	case head == nil || cur.Unborn:
+		a.Summary = fmt.Sprintf("switched to %s (no commits)", cur.Branch)
+	case !branchChanged && (prev.Unborn || head.Ahead >= 1):
+		c := t.commit(head)
+		a.Type, a.CommitSHA, a.Summary = model.ActivityCommit, c.SHA, head.Subject
+		for _, f := range c.Files {
+			a.Files = append(a.Files, f.Path)
+		}
+		if head.Ahead > 1 {
+			a.Summary += fmt.Sprintf(" (+%d earlier %s; M3 lists them)", head.Ahead-1, pluralWord(head.Ahead-1, "commit"))
+		}
+		a.ID = t.nextID()
+		u.Events = append(u.Events, model.Event{Commit: &c, Activity: a})
+		return &c
+	case cur.Detached:
+		a.Summary = "detached HEAD at " + short(cur.OID)
+	case branchChanged:
+		a.Summary = fmt.Sprintf("switched to %s at %s", cur.Branch, short(cur.OID))
+	default:
+		a.Summary = fmt.Sprintf("HEAD moved to %s (reset/rebase?)", short(cur.OID))
+	}
+	a.ID = t.nextID()
+	u.Events = append(u.Events, model.Event{Activity: a})
+	return nil
+}
+
+func (t *tracker) commit(h *HeadInfo) model.Commit {
+	c := model.Commit{SHA: short(h.OID), Worktree: t.ident.ID, Subject: h.Subject, Author: h.Author, Time: h.Time}
+	for _, p := range h.Parents {
+		c.Parents = append(c.Parents, short(p))
+	}
+	for _, f := range h.Files {
+		c.Files = append(c.Files, model.FilePatch{Path: f, Diff: model.Diff{Lazy: true}})
+	}
+	return c
+}
+
+// version records a new version of a dirty path, with lazy diffs for the
+// sides it has and labels naming what they compare.
+func (t *tracker) version(f model.FileStatus, cur Snapshot, now time.Time, from string) model.FileVersion {
+	t.seq[f.Path]++
+	seq := t.seq[f.Path]
+	v := model.FileVersion{ID: model.VersionID(t.ident.ID, f.Path, seq), Worktree: t.ident.ID, Path: f.Path, Seq: seq, ObservedAt: now}
+	head := "HEAD " + short(cur.OID)
+	if cur.Unborn {
+		head = "HEAD (no commits)"
+	}
+	lazy := model.Diff{Lazy: true}
+	switch {
+	case f.Untracked:
+		v.State, v.From, v.To, v.Diff = model.Untracked, "untracked", "working tree", lazy
+	case f.Conflict || f.X == '.':
+		v.State, v.From, v.To, v.Diff = model.Uncommitted, "Index", "working tree", lazy
+	case f.Y == '.':
+		v.State, v.From, v.To, v.StagedDiff = model.Staged, head, "index", lazy
+	default:
+		v.State, v.From, v.To, v.Diff, v.StagedDiff = model.PartiallyStaged, head, "working tree", lazy, lazy
+	}
+	if from != "" {
+		v.From = from
+	}
+	t.latest[f.Path] = v
+	return v
+}
+
+// activity appends one activity covering the versions, each carried by its
+// own event (only the last carries the activity).
+func (t *tracker) activity(u *model.Update, typ model.ActivityType, vs []model.FileVersion, summary string, now time.Time) {
+	if len(vs) == 0 {
+		return
+	}
+	a := model.Activity{ID: t.nextID(), Worktree: t.ident.ID, Type: typ, Source: model.SourceUnknown,
+		Start: now, End: now, Saves: []time.Time{now}, Summary: summary}
+	for _, v := range vs {
+		a.Files = append(a.Files, v.Path)
+		a.VersionIDs = append(a.VersionIDs, v.ID)
+	}
+	for i := range vs {
+		e := model.Event{Version: &vs[i]}
+		if i == len(vs)-1 {
+			e.Activity = a
+		}
+		u.Events = append(u.Events, e)
+	}
+}
+
+func (t *tracker) nextID() string {
+	t.acts++
+	return fmt.Sprintf("%s#%d", t.ident.ID, t.acts)
+}
+
+// header is the worktree as this poll sees it.
+func (t *tracker) header(cur Snapshot, now time.Time) model.Worktree {
+	w := t.ident
+	w.Branch, w.Detached, w.Unborn = cur.Branch, cur.Detached, cur.Unborn
+	if cur.Detached {
+		w.Branch = "(detached)"
+	}
+	w.Head = short(cur.OID)
+	w.Status = cur.Files
+	w.RefreshedAt = now
+	return w
+}
+
+// fail reports a failed poll: the last good status stays, marked stale.
+func (t *tracker) fail(msg string, now time.Time) model.Update {
+	w := t.ident
+	if t.hasSent {
+		w = t.sent
+	}
+	w.DirtyAtStart = nil
+	w.Err, w.Stale, w.RefreshedAt = msg, true, now
+	return model.Update{Worktree: w}
+}
+
+// worthSending reports whether an update carries events or a header change
+// (timings aside), remembering the header it lets through.
+func (t *tracker) worthSending(u model.Update) bool {
+	h := u.Worktree
+	h.DirtyAtStart, h.RefreshedAt, h.RefreshTook = nil, time.Time{}, 0
+	if t.hasSent && len(u.Events) == 0 && reflect.DeepEqual(h, t.sent) {
+		return false
+	}
+	t.sent, t.hasSent = h, true
+	return true
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func pluralFile(n int) string { return pluralWord(n, "file") }
+
+func pluralWord(n int, w string) string {
+	if n == 1 {
+		return w
+	}
+	return w + "s"
+}
