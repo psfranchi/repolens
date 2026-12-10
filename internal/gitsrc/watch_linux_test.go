@@ -303,3 +303,55 @@ func TestWatchCloseLeavesNoGoroutines(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// mutedSource forwards a real source's events, dropping them while muted
+// (as an event queue overflow would), and injects errors.
+type mutedSource struct {
+	eventSource
+	events chan fsnotify.Event
+	errs   chan error
+	muted  *atomic.Bool
+}
+
+func (s mutedSource) Events() <-chan fsnotify.Event { return s.events }
+func (s mutedSource) Errors() <-chan error          { return s.errs }
+
+// A directory replaced while its events were lost is watched again after
+// the overflow rescan: its recorded watch followed the old directory.
+func TestWatchOverflowReinstallsReplacedDir(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"sub/a.txt": "a\n"})
+	muted := &atomic.Bool{}
+	errs := make(chan error, 1)
+	src := func() (eventSource, error) {
+		s, err := newFSSource()
+		if err != nil {
+			return nil, err
+		}
+		ms := mutedSource{eventSource: s, events: make(chan fsnotify.Event, 1024), errs: errs, muted: muted}
+		go func() {
+			for ev := range s.Events() {
+				if !muted.Load() {
+					ms.events <- ev
+				}
+			}
+			close(ms.events)
+		}()
+		return ms, nil
+	}
+	w := startWatched(t, dir, WatchOptions{Rescan: time.Hour, source: src}, 0)
+	sub := filepath.Join(dir, "sub")
+	muted.Store(true)
+	if err := os.Rename(sub, filepath.Join(dir, "old")); err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, sub)
+	time.Sleep(100 * time.Millisecond)
+	muted.Store(false)
+	before := w.polls.Load()
+	errs <- fsnotify.ErrEventOverflow
+	w.waitPolls(before + 1)
+	w.drain(300 * time.Millisecond)
+	write(t, sub, "new.txt", "n\n")
+	w.waitFor("edit in the replaced dir", w.hasStatus("sub/new.txt"))
+}

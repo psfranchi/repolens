@@ -179,7 +179,7 @@ func inside(path, root string) bool {
 
 // join registers a checkout.
 func (w *watcher) join(root string) *watchSet {
-	s := &watchSet{w: w, root: filepath.Clean(root), dirs: map[string]bool{},
+	s := &watchSet{w: w, root: filepath.Clean(root), dirs: map[string]os.FileInfo{},
 		wake: make(chan struct{}, 1), rescan: make(chan struct{}, 1)}
 	w.mu.Lock()
 	w.sets[s] = true
@@ -201,7 +201,7 @@ type watchSet struct {
 	w      *watcher
 	root   string
 	gitdir string
-	dirs   map[string]bool
+	dirs   map[string]os.FileInfo // watched directory → its identity when watched
 
 	wake   chan struct{} // an event arrived
 	rescan chan struct{} // events were lost: rescan now
@@ -243,7 +243,8 @@ func (s *watchSet) event(ev fsnotify.Event) {
 func (s *watchSet) watches(path string) bool {
 	s.w.mu.Lock()
 	defer s.w.mu.Unlock()
-	return s.dirs[path]
+	_, ok := s.dirs[path]
+	return ok
 }
 
 func (s *watchSet) inGitdir(path string) bool {
@@ -298,7 +299,7 @@ func (s *watchSet) pending() (created, gone []string) {
 func (s *watchSet) add(path string) error {
 	w := s.w
 	w.mu.Lock()
-	if s.dirs[path] {
+	if _, ok := s.dirs[path]; ok {
 		w.mu.Unlock()
 		return nil
 	}
@@ -307,7 +308,7 @@ func (s *watchSet) add(path string) error {
 		return errBudget
 	}
 	w.used++
-	s.dirs[path] = true
+	s.dirs[path] = nil
 	w.mu.Unlock()
 	if err := w.src.Add(path); err != nil {
 		s.forget(path)
@@ -315,16 +316,42 @@ func (s *watchSet) add(path string) error {
 	}
 	// inotify follows symlinks: a directory swapped for one since it was
 	// listed must not stay watched.
-	if fi, err := os.Lstat(path); err != nil || !fi.IsDir() {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.IsDir() {
 		s.drop([]string{path})
+		return nil
 	}
+	w.mu.Lock()
+	if _, ok := s.dirs[path]; ok {
+		s.dirs[path] = fi
+	}
+	w.mu.Unlock()
 	return nil
+}
+
+// replaced lists the watched directories that are no longer the directory
+// that was watched (renamed away and recreated, or gone): the kernel watch
+// follows the old inode.
+func (s *watchSet) replaced() []string {
+	s.w.mu.Lock()
+	dirs := make(map[string]os.FileInfo, len(s.dirs))
+	for d, fi := range s.dirs {
+		dirs[d] = fi
+	}
+	s.w.mu.Unlock()
+	var out []string
+	for d, was := range dirs {
+		if now, err := os.Lstat(d); was != nil && (err != nil || !os.SameFile(was, now)) {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // forget removes a path from the books without touching the source.
 func (s *watchSet) forget(path string) {
 	s.w.mu.Lock()
-	if s.dirs[path] {
+	if _, ok := s.dirs[path]; ok {
 		delete(s.dirs, path)
 		s.w.used--
 	}
@@ -456,7 +483,9 @@ func (c *Collector) replan(ctx context.Context, co *checkout, s *watchSet) {
 	for _, d := range append(plan.Dirs, gitDirs...) {
 		want[d] = true
 	}
-	var stale []string
+	// Reconciled by identity too: a directory replaced while its events
+	// were lost (overflow) or discarded (pending above) is watched afresh.
+	stale := s.replaced()
 	for _, d := range s.all() {
 		if !want[d] {
 			stale = append(stale, d)
