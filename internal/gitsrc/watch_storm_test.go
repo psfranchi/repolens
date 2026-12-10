@@ -55,3 +55,23 @@ func TestWatchEventStormBounded(t *testing.T) {
 		t.Fatalf("polling checkout queued %d paths", len(created))
 	}
 }
+
+// A watch whose path runs through a symlinked ancestor (swapped in after
+// planning) is dropped: it would watch a directory outside the checkout.
+func TestWatchAddRefusesSymlinkedAncestor(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "a"), filepath.Join(root, "a")); err != nil {
+		t.Fatal(err)
+	}
+	w := &watcher{src: nullSource{}, budget: 100, sets: map[*watchSet]bool{}}
+	s := w.join(root)
+	if err := s.add(filepath.Join(root, "a", "b")); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.all(); len(got) != 0 {
+		t.Fatalf("watching through a symlinked ancestor: %v", got)
+	}
+}

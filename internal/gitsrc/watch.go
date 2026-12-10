@@ -345,7 +345,7 @@ func (s *watchSet) add(path string) error {
 	// inotify follows symlinks: a directory swapped for one since it was
 	// listed must not stay watched.
 	fi, err := os.Lstat(path)
-	if err != nil || !fi.IsDir() {
+	if err != nil || !fi.IsDir() || !s.realPath(path) {
 		s.drop([]string{path})
 		return nil
 	}
@@ -355,6 +355,33 @@ func (s *watchSet) add(path string) error {
 	}
 	w.mu.Unlock()
 	return nil
+}
+
+// realPath reports whether every directory between the checkout root (or
+// its git dir) and path is a real directory, not a symlink swapped in
+// since the plan: inotify would follow it out of the checkout.
+func (s *watchSet) realPath(path string) bool {
+	s.w.mu.Lock()
+	base := s.root
+	if !inside(path, base) && inside(path, s.gitdir) {
+		base = s.gitdir
+	}
+	s.w.mu.Unlock()
+	rel, err := filepath.Rel(base, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	cur := base
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		if fi, err := os.Lstat(cur); err != nil || !fi.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 // replaced lists the watched directories that are no longer the directory
