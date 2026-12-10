@@ -75,3 +75,40 @@ func TestWatchAddRefusesSymlinkedAncestor(t *testing.T) {
 		t.Fatalf("watching through a symlinked ancestor: %v", got)
 	}
 }
+
+type countingSource struct {
+	nullSource
+	adds, removes map[string]int
+}
+
+func (c countingSource) Add(p string) error    { c.adds[p]++; return nil }
+func (c countingSource) Remove(p string) error { c.removes[p]++; return nil }
+
+// Overlapping checkouts (a worktree nested in another) share a watch: it is
+// charged to the budget once and removed only when its last user drops it.
+func TestWatchSharedAcrossOverlappingSets(t *testing.T) {
+	root := t.TempDir()
+	sandbox := filepath.Join(root, "sandbox")
+	if err := os.Mkdir(sandbox, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := countingSource{adds: map[string]int{}, removes: map[string]int{}}
+	w := &watcher{src: src, budget: 100, sets: map[*watchSet]bool{}}
+	outer, nested := w.join(root), w.join(sandbox)
+	for _, s := range []*watchSet{outer, nested} {
+		if err := s.add(sandbox); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w.used != 1 || src.adds[sandbox] != 1 {
+		t.Fatalf("shared watch: used %d, backend adds %d", w.used, src.adds[sandbox])
+	}
+	outer.drop([]string{sandbox})
+	if src.removes[sandbox] != 0 || len(nested.all()) != 1 {
+		t.Fatalf("outer drop removed the nested checkout's watch")
+	}
+	nested.drop([]string{sandbox})
+	if src.removes[sandbox] != 1 || w.used != 0 {
+		t.Fatalf("last drop: removes %d used %d", src.removes[sandbox], w.used)
+	}
+}

@@ -82,7 +82,9 @@ type watcher struct {
 	rescan             time.Duration
 
 	mu   sync.Mutex
-	used int // watches held by all sets
+	used int                    // backend watches (shared ones count once)
+	refs map[string]int         // sets holding each watched path
+	ids  map[string]os.FileInfo // identity of each path's backend watch
 	sets map[*watchSet]bool
 }
 
@@ -96,7 +98,7 @@ func newWatcher(opt WatchOptions) (*watcher, error) {
 		return nil, err
 	}
 	w := &watcher{src: src, budget: opt.MaxWatches, debounce: opt.debounce, maxDelay: opt.maxDelay,
-		rescan: opt.Rescan, sets: map[*watchSet]bool{}}
+		rescan: opt.Rescan, sets: map[*watchSet]bool{}, refs: map[string]int{}, ids: map[string]os.FileInfo{}}
 	if w.budget <= 0 {
 		w.budget = DefaultWatchBudget()
 	}
@@ -184,6 +186,9 @@ func (w *watcher) join(root string) *watchSet {
 		wake: make(chan struct{}, 1), rescan: make(chan struct{}, 1)}
 	w.mu.Lock()
 	w.sets[s] = true
+	if w.refs == nil {
+		w.refs, w.ids = map[string]int{}, map[string]os.FileInfo{}
+	}
 	w.mu.Unlock()
 	return s
 }
@@ -323,7 +328,10 @@ func (s *watchSet) pending() (created, gone []string) {
 	return created, gone
 }
 
-// add watches a directory, within the collector's budget.
+// add watches a directory, within the collector's budget. Watches are
+// shared: overlapping checkouts (a worktree nested in another) hold one
+// backend watch, charged once and removed when its last holder drops it.
+// A shared watch whose path now names another directory is reinstalled.
 func (s *watchSet) add(path string) error {
 	w := s.w
 	w.mu.Lock()
@@ -331,16 +339,23 @@ func (s *watchSet) add(path string) error {
 		w.mu.Unlock()
 		return nil
 	}
-	if w.used >= w.budget {
+	first := w.refs[path] == 0
+	if first && w.used >= w.budget {
 		w.mu.Unlock()
 		return errBudget
 	}
-	w.used++
+	if first {
+		w.used++
+	}
+	w.refs[path]++
 	s.dirs[path] = nil
+	was := w.ids[path]
 	w.mu.Unlock()
-	if err := w.src.Add(path); err != nil {
-		s.forget(path)
-		return err
+	if first {
+		if err := w.src.Add(path); err != nil {
+			s.forget(path)
+			return err
+		}
 	}
 	// inotify follows symlinks: a directory swapped for one since it was
 	// listed must not stay watched.
@@ -349,9 +364,17 @@ func (s *watchSet) add(path string) error {
 		s.drop([]string{path})
 		return nil
 	}
+	if !first && (was == nil || !os.SameFile(was, fi)) {
+		_ = w.src.Remove(path) // the backend watch follows the old directory
+		if err := w.src.Add(path); err != nil {
+			s.drop([]string{path})
+			return err
+		}
+	}
 	w.mu.Lock()
 	if _, ok := s.dirs[path]; ok {
 		s.dirs[path] = fi
+		w.ids[path] = fi
 	}
 	w.mu.Unlock()
 	return nil
@@ -403,22 +426,32 @@ func (s *watchSet) replaced() []string {
 	return out
 }
 
-// forget removes a path from the books without touching the source.
-func (s *watchSet) forget(path string) {
-	s.w.mu.Lock()
-	if _, ok := s.dirs[path]; ok {
-		delete(s.dirs, path)
-		s.w.used--
+// forget removes a path from the set's books; last reports whether no
+// other set holds its watch (the backend watch should go).
+func (s *watchSet) forget(path string) (last bool) {
+	w := s.w
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, ok := s.dirs[path]; !ok {
+		return false
 	}
-	s.w.mu.Unlock()
+	delete(s.dirs, path)
+	if w.refs[path]--; w.refs[path] > 0 {
+		return false
+	}
+	delete(w.refs, path)
+	delete(w.ids, path)
+	w.used--
+	return true
 }
 
 // drop stops watching paths. The kernel may already have dropped a
 // watch on a deleted directory: errors are ignored.
 func (s *watchSet) drop(paths []string) {
 	for _, p := range paths {
-		s.forget(p)
-		_ = s.w.src.Remove(p)
+		if s.forget(p) {
+			_ = s.w.src.Remove(p)
+		}
 	}
 }
 
