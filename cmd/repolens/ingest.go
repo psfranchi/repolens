@@ -28,9 +28,7 @@ const (
 	ingestLogName  = "ingest.log"
 )
 
-// newExecStream builds the Codex exec --json parser; nil until it exists,
-// then `ingest --client codex-exec` only passes the stream through.
-var newExecStream func(cwd string, opt agent.Options) agent.StreamParser
+var newExecStream = agent.NewCodexExecStream
 
 // ingestArgs are ingest's flags, parsed leniently: a hook command written
 // by an older or newer RepoLens must still exit 0.
