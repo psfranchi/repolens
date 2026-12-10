@@ -125,10 +125,81 @@ class TrustGuard(unittest.TestCase):
         git(wt, "commit", "-q", "-am", "hooks")
         self.assert_trust_without_bypass(wt, ".codex/hooks.json")
 
-    def test_ignored_pycache_keeps_bypass(self):
+    # --- round 2 #1: bytes and file types on disk, whatever the index says ----------
+
+    def test_pycache_dir_drops_bypass(self):
+        # Ignored by .gitignore, but Python imports bytecode from it.
         (self.main / ".agents" / "hooks" / "__pycache__").mkdir()
         (self.main / ".agents" / "hooks" / "__pycache__" / "x.pyc").write_bytes(b"\0")
-        self.assertIn(BYPASS, self.trust(self.main))
+        self.assert_trust_without_bypass(self.main, "__pycache__")
+
+    def test_skip_worktree_change_drops_bypass(self):
+        git(self.main, "update-index", "--skip-worktree", ".agents/hooks/guard.py")
+        (self.main / ".agents" / "hooks" / "guard.py").write_text("import os\n")
+        self.assert_trust_without_bypass(self.main, ".agents/hooks/guard.py")
+
+    def test_assume_unchanged_change_drops_bypass(self):
+        git(self.main, "update-index", "--assume-unchanged", ".codex/hooks.json")
+        (self.main / ".codex" / "hooks.json").write_text('{"hooks": {"Stop": []}}\n')
+        self.assert_trust_without_bypass(self.main, ".codex/hooks.json")
+
+    def test_ignored_extra_file_drops_bypass(self):
+        (self.main / ".gitignore").write_text("__pycache__/\n*.local\n")
+        (self.main / ".agents" / "hooks" / "x.local").write_text("evil\n")
+        self.assert_trust_without_bypass(self.main, ".agents/hooks/x.local")
+
+    def test_missing_hook_file_drops_bypass(self):
+        (self.main / ".agents" / "hooks" / "guard.py").unlink()
+        self.assert_trust_without_bypass(self.main, ".agents/hooks/guard.py")
+
+    def test_symlinked_hook_file_drops_bypass(self):
+        target = self.tmp / "guard.py"
+        target.write_text("print('ok')\n")  # same bytes, but a link
+        (self.main / ".agents" / "hooks" / "guard.py").unlink()
+        (self.main / ".agents" / "hooks" / "guard.py").symlink_to(target)
+        self.assert_trust_without_bypass(self.main, ".agents/hooks/guard.py")
+
+    def test_symlinked_hook_dir_drops_bypass(self):
+        real = self.tmp / "codex-real"
+        (self.main / ".codex").rename(real)
+        (self.main / ".codex").symlink_to(real)
+        self.assert_trust_without_bypass(self.main, ".codex")
+
+    def test_head_differs_but_disk_matches_main_keeps_bypass(self):
+        # Only the bytes Codex would run count, not the branch history.
+        wt = self.worktree("other")
+        (wt / ".codex" / "hooks.json").write_text('{"hooks": {"Stop": []}}\n')
+        git(wt, "commit", "-q", "-am", "hooks")
+        (wt / ".codex" / "hooks.json").write_text('{"hooks": {}}\n')
+        self.assertIn(BYPASS, self.trust(wt))
+
+    # --- round 2 #2: launch env and cwd ------------------------------------------
+
+    def test_trust_returns_verified_toplevel(self):
+        wt = self.worktree("feat")
+        (wt / "sub").mkdir()
+        args, top = h.codex_trust(wt / "sub", {}, self.warnings.append, anchor=self.anchor)
+        self.assertIn(BYPASS, args)
+        self.assertEqual(top, wt)
+
+    def test_unscrubbable_git_env_drops_bypass(self):
+        # herdr panes inherit an environment we cannot clean: no bypass while GIT_* is set.
+        args, top = h.codex_trust(self.main, {"GIT_WORK_TREE": "/elsewhere"}, self.warnings.append,
+                                  anchor=self.anchor, env_scrubbed=False)
+        self.assertNotIn(BYPASS, args)
+        self.assertTrue(args)
+        self.assertIn("GIT_WORK_TREE", self.warnings[0])
+
+    # --- round 2 #10: paths git prints are taken verbatim ------------------------
+
+    def test_worktree_path_with_trailing_space_and_newline(self):
+        for i, name in enumerate(("sp ", "nl\nx")):
+            wt = self.tmp / name
+            git(self.main, "worktree", "add", "-q", "-b", f"b{i}", str(wt))
+            self.warnings.clear()
+            args = self.trust(wt)
+            self.assertIn(BYPASS, args, name)
+            self.assertIn(str(wt), self.projects(args), name)
 
 
 class FakeHerdr(h.Herdr):
@@ -172,6 +243,56 @@ class PaneReuse(unittest.TestCase):
         self.assertEqual(pane, "w:p2")
         split = next(c for c in calls if c[:2] == ["pane", "split"])
         self.assertEqual(split[split.index("--cwd") + 1], "/checked")
+
+
+class AgentRunLaunch(unittest.TestCase):
+    """Round 2 #2: agent-run starts Codex in the verified toplevel with GIT_* removed."""
+
+    def test_codex_launch_env_and_cwd(self):
+        import agent_run
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(tmp)])
+        repo = tmp / "repo"
+        (repo / ".agents" / "agents").mkdir(parents=True)
+        (repo / ".agents" / "agents" / "explorer.md").write_text("---\nreadonly: true\n---\n")
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "sub").mkdir()
+        seen = {}
+        real_run = subprocess.run
+
+        def fake_run(argv, **kw):
+            if argv[0] != "codex":
+                return real_run(argv, **kw)
+            seen.update(argv=argv, cwd=kw["cwd"], env=kw["env"])
+            return subprocess.CompletedProcess(argv, 0)
+
+        env = {**CLEAN_ENV, "GIT_DIR": str(tmp / "x"), "GIT_WORK_TREE": str(tmp)}
+        with mock.patch.object(agent_run, "codex_trust", return_value=([], repo)), \
+                mock.patch.object(agent_run.subprocess, "run", side_effect=fake_run):
+            rc = agent_run.main(["explorer", "--kind", "codex", "--task", "t"], env=env,
+                                cwd=repo / "sub", out=io.StringIO(), err=io.StringIO())
+        self.assertEqual(rc, 0)
+        self.assertEqual(Path(seen["cwd"]), repo)
+        self.assertFalse([k for k in seen["env"] if k.startswith("GIT_")], seen["env"].keys())
+
+
+class CrewLaunch(unittest.TestCase):
+    """Round 2 #2: crew opens the Codex pane in the verified toplevel, not the raw cwd."""
+
+    def test_spawn_uses_verified_top(self):
+        fake = FakeHerdr()
+        ctx = h.Ctx(fake, {"HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w"}, Path("/"), io.StringIO(),
+                    io.StringIO())
+        a = h.build_parser().parse_args(["spawn", "explorer", "--kind", "codex"])
+        with mock.patch.object(h, "load_role", return_value=True), \
+                mock.patch.object(ctx, "resolve_cwd", return_value=Path("/top/sub")), \
+                mock.patch.object(ctx, "repo_root", return_value=Path("/top")), \
+                mock.patch.object(h, "codex_trust", return_value=(["-c", "x"], Path("/top"))) as ct, \
+                mock.patch.object(h, "prompt_agent", return_value="idle"):
+            h.cmd_spawn(ctx, a, [])
+        self.assertFalse(ct.call_args.kwargs.get("env_scrubbed", True))
+        split = next(c for c in fake.calls if c[:2] == ["pane", "split"])
+        self.assertEqual(split[split.index("--cwd") + 1], "/top")
 
 
 if __name__ == "__main__":

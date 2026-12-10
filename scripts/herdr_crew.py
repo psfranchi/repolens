@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import textwrap
@@ -27,11 +28,15 @@ from agentic_sync import split_frontmatter  # noqa: E402
 import agentic_worktree as worktree  # noqa: E402
 
 # Optional engine advisor for ``--kind auto`` (ships in .agents/hooks/ so hooks could use it too).
+# No bytecode next to the hooks: a ``__pycache__`` there withholds the Codex hook bypass.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / ".agents" / "hooks"))
+_write_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
 try:
     import _advisor as advisor  # noqa: E402
 except ImportError:  # template not fully installed: --kind auto falls back to the caller engine
     advisor = None
+finally:
+    sys.dont_write_bytecode = _write_bytecode
 
 CREW_LABEL = "crew"
 KINDS = ("claude", "codex")
@@ -422,34 +427,47 @@ def attention(ctx: Ctx, name: str, what: str) -> CrewError:
     )
 
 
-def _git(cwd: Path, *args: str) -> "tuple[int, str]":
-    """``git <args>`` in ``cwd`` with every ``GIT_*`` variable removed from the environment, so
-    an inherited ``GIT_DIR`` / ``GIT_COMMON_DIR`` / ``GIT_WORK_TREE`` cannot redirect the guard.
-    Returns ``(returncode, stdout)``; ``(-1, "")`` when git cannot run."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+def git_free_env(env: dict) -> dict:
+    """``env`` without any ``GIT_*`` variable: the environment of the guard's git calls and of
+    the Codex it approves, so an inherited ``GIT_DIR`` / ``GIT_WORK_TREE`` cannot make the
+    hooks resolve another checkout than the one checked."""
+    return {k: v for k, v in env.items() if not k.startswith("GIT_")}
+
+
+def _git_bytes(cwd: Path, *args: str, stdin: bytes = b"") -> "tuple[int, bytes]":
+    """``git <args>`` in ``cwd`` with ``git_free_env``. ``(returncode, stdout)``; ``(-1, b"")``
+    when git cannot run."""
     try:
-        p = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True,
-                           timeout=10)
+        p = subprocess.run(["git", *args], cwd=cwd, env=git_free_env(dict(os.environ)),
+                           input=stdin, capture_output=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
-        return -1, ""
+        return -1, b""
     return p.returncode, p.stdout
 
 
+def _git(cwd: Path, *args: str) -> "tuple[int, str]":
+    """``_git_bytes`` decoded with the file-system encoding (paths survive byte for byte)."""
+    rc, out = _git_bytes(cwd, *args)
+    return rc, os.fsdecode(out)
+
+
 def _git_path(cwd: Path, *args: str) -> "Path | None":
-    """Absolute path printed by ``git rev-parse <args>`` in ``cwd``, or None outside a repo."""
+    """Absolute path printed by ``git rev-parse <args>`` in ``cwd``, or None outside a repo.
+    Only the output terminator is removed: a path may end in a space."""
     rc, out = _git(cwd, "rev-parse", "--path-format=absolute", *args)
-    out = out.strip()
+    out = out[:-1] if out.endswith("\n") else out
     return Path(out).resolve() if rc == 0 and out else None
 
 
 def _worktree_paths(main_top: Path) -> "set[Path]":
-    """The main checkout and every linked worktree that ``git worktree list`` reports."""
-    rc, out = _git(main_top, "worktree", "list", "--porcelain")
+    """The main checkout and every linked worktree that ``git worktree list`` reports (NUL
+    separated, so a path with a newline is not split)."""
+    rc, out = _git(main_top, "worktree", "list", "--porcelain", "-z")
     paths = {main_top}
     if rc == 0:
-        for line in out.splitlines():
-            if line.startswith("worktree "):
-                paths.add(Path(line[len("worktree "):]).resolve())
+        for field in out.split("\0"):
+            if field.startswith("worktree "):
+                paths.add(Path(field[len("worktree "):]).resolve())
     return paths
 
 
@@ -470,24 +488,97 @@ HOOK_PATHS = (".codex", ".agents/hooks")
 HOOK_BASE_REF = "refs/heads/main"
 
 
+def _main_hook_blobs(top: Path) -> "dict[str, str] | None":
+    """``{path: blob id}`` of every hook file in ``main``'s tree; a non-regular entry (link,
+    submodule) maps to ``""`` so it never matches. None = could not read the tree."""
+    rc, out = _git_bytes(top, "ls-tree", "-r", "-z", "--full-tree", HOOK_BASE_REF, "--", *HOOK_PATHS)
+    if rc != 0:
+        return None
+    blobs = {}
+    for rec in out.split(b"\0"):
+        if rec:
+            meta, _, path = rec.partition(b"\t")
+            mode, _, oid = meta.split(b" ")
+            blobs[os.fsdecode(path)] = oid.decode() if mode in (b"100644", b"100755") else ""
+    return blobs
+
+
+def _disk_hook_files(top: Path, changed: list) -> "dict[str, Path] | None":
+    """Every regular file under the hook dirs of ``top``, ignored ones included, keyed by its
+    repo-relative path. Links (at any level), other file types and ``__pycache__`` dirs (Python
+    imports bytecode from them) go to ``changed`` instead. None = a dir could not be read."""
+    files: dict = {}
+    failed: list = []
+    for base in HOOK_PATHS:
+        cur = top
+        for part in Path(base).parts:  # the dirs on the way must be real dirs too
+            cur = cur / part
+            if cur.is_symlink() or (cur.exists() and not cur.is_dir()):
+                changed.append(cur.relative_to(top).as_posix())
+                break
+        else:
+            for dirpath, dirnames, filenames in os.walk(cur, onerror=failed.append):
+                for name in sorted(dirnames):  # os.walk lists dir links here, never follows them
+                    p = Path(dirpath, name)
+                    if name == "__pycache__" or p.is_symlink():
+                        changed.append(p.relative_to(top).as_posix())
+                        dirnames.remove(name)
+                for name in filenames:
+                    p = Path(dirpath, name)
+                    rel = p.relative_to(top).as_posix()
+                    if stat.S_ISREG(os.lstat(p).st_mode):
+                        files[rel] = p
+                    else:
+                        changed.append(rel)
+    return None if failed else files
+
+
 def hook_changes(top: Path) -> "list[str] | None":
-    """Hook files in worktree ``top`` that differ from HEAD (modified, staged or untracked) or
-    whose HEAD version differs from ``main``'s. ``[]`` = pristine; None = could not check."""
+    """Hook paths in worktree ``top`` whose bytes or file type on disk differ from ``main``'s
+    tree, plus files present on only one side. Reads the disk itself, so index flags
+    (skip-worktree, assume-unchanged) and ignore rules hide nothing; ``__pycache__`` dirs and
+    links always count. ``[]`` = pristine; None = could not check."""
+    blobs = _main_hook_blobs(top)
     changed: list = []
-    for args in (("diff", "--name-only", "HEAD", "--", *HOOK_PATHS),
-                 ("diff", "--name-only", HOOK_BASE_REF, "HEAD", "--", *HOOK_PATHS),
-                 ("ls-files", "--others", "--", HOOK_PATHS[0]),
-                 ("ls-files", "--others", "--exclude-standard", "--", *HOOK_PATHS[1:])):
-        rc, out = _git(top, *args)
-        if rc != 0:
-            return None
-        changed += [p for p in out.splitlines() if p and p not in changed]
+    files = _disk_hook_files(top, changed)
+    if blobs is None or files is None:
+        return None
+    flagged = set(changed)
+    changed += sorted(p for p in blobs if p not in files and p not in flagged)
+    changed += sorted(p for p in files if p not in blobs)
+    both = sorted(p for p in files if blobs.get(p))
+    changed += sorted(p for p in files if p in blobs and not blobs[p])
+    rc, out = _git_bytes(top, "cat-file", "--batch",
+                         stdin="".join(blobs[p] + "\n" for p in both).encode())
+    if rc != 0:
+        return None
+    for p in both:  # --batch: "<oid> blob <size>\n<bytes>\n" per request, in order
+        header, _, out = out.partition(b"\n")
+        size = int(header.split(b" ")[2])
+        want, out = out[:size], out[size + 1:]
+        try:
+            same = files[p].read_bytes() == want
+        except OSError:
+            same = False
+        if not same:
+            changed.append(p)
     return changed
 
 
 def codex_trust_args(cwd: Path, env: dict, warn: "Callable[[str], None] | None" = None,
                      anchor: "Path | None" = None) -> list:
-    """Per-invocation Codex trust for agents we spawn on purpose (project-local change).
+    """The trust flags of ``codex_trust``."""
+    return codex_trust(cwd, env, warn, anchor)[0]
+
+
+def codex_trust(cwd: Path, env: dict, warn: "Callable[[str], None] | None" = None,
+                anchor: "Path | None" = None, env_scrubbed: bool = True) -> "tuple[list, Path | None]":
+    """``(flags, top)``: per-invocation Codex trust for agents we spawn on purpose (project-local
+    change), and the verified toplevel Codex must start in (None = no trust).
+
+    The caller must launch Codex in ``top`` with ``git_free_env(env)`` (the environment the
+    guard's own git calls use). ``env_scrubbed=False`` says it cannot (a herdr pane inherits
+    the server's environment): then any ``GIT_*`` in ``env`` withholds the hook bypass.
 
     Only when ``cwd``'s git toplevel is this template's repository or one of its registered
     worktrees (``trusted_toplevel``; ``anchor`` defaults to this script's checkout), and
@@ -501,23 +592,28 @@ def codex_trust_args(cwd: Path, env: dict, warn: "Callable[[str], None] | None" 
     it never prompts anyway).
     """
     if env.get("AGENTIC_CODEX_TRUST", "").strip().lower() == "off":
-        return []
+        return [], None
     anchor = anchor or Path(__file__).resolve().parent
     top = trusted_toplevel(Path(cwd), anchor)
     if top is None:
-        return []
+        return [], None
     main_top = _git_path(anchor, "--git-common-dir").parent
     seen = list(dict.fromkeys(str(r) for r in (top, main_top)))
     table = ",".join(f'{json.dumps(p)}={{trust_level="trusted"}}' for p in seen)
     args = ["-c", f"projects={{{table}}}"]
+    say = warn or (lambda m: print(m, file=sys.stderr))
+    inherited = sorted(k for k in env if k.startswith("GIT_")) if not env_scrubbed else []
+    if inherited:
+        say(f"codex trust: the agent inherits {', '.join(inherited)}, which can point its hooks at "
+            f"another checkout; not bypassing Codex hook trust, review the hooks in Codex if it asks")
+        return args, top
     changes = hook_changes(top)
     if changes == []:
-        return [*args, "--dangerously-bypass-hook-trust"]
-    say = warn or (lambda m: print(m, file=sys.stderr))
+        return [*args, "--dangerously-bypass-hook-trust"], top
     what = ", ".join(changes) if changes else "could not compare them with git"
-    say(f"codex trust: hook files differ from {HOOK_BASE_REF} or are not committed ({what}); "
+    say(f"codex trust: hook files on disk differ from {HOOK_BASE_REF} ({what}); "
         f"not bypassing Codex hook trust, review the hooks in Codex if it asks")
-    return args
+    return args, top
 
 
 # Interactive Codex never waits on an approval prompt: blocked commands fail back to the model.
@@ -712,9 +808,11 @@ def cmd_spawn(ctx: Ctx, a: argparse.Namespace, extra: list) -> int:
     cwd = ctx.resolve_cwd(a.worktree, a.base)
     taken = {str(x.get("name")) for x in live_agents(ctx.h) if x.get("name")}
     name = pick_name(a.name or a.role, taken)
-    trust = codex_trust_args(cwd, ctx.env, ctx.say) if a.kind == "codex" else []
-    # Trust flags are global to the Codex process, so it must start in the checked ``cwd``.
-    pane = acquire_pane(ctx, cwd, a.role, reuse=not trust)
+    trust, top = [], None
+    if a.kind == "codex":  # the pane inherits herdr's environment: no way to drop GIT_* there
+        trust, top = codex_trust(cwd, ctx.env, ctx.say, env_scrubbed=False)
+    # Trust flags are global to the Codex process, so it must start in the checked toplevel.
+    pane = acquire_pane(ctx, top or cwd, a.role, reuse=not trust)
     ctx.h.call("pane", "rename", pane, name)
     if trust:  # same guard as trust: inside this repo / its worktrees, AGENTIC_CODEX_TRUST != off
         trust = [*trust, *CODEX_NO_APPROVAL]

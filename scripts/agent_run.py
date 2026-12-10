@@ -8,7 +8,9 @@ for the user to confirm with ``--kind <engine>``.
 
 - codex:  ``codex exec -s read-only|workspace-write -`` (sandbox by the role's ``readonly``
   flag, as in herdr-crew), prompt = role brief + task on stdin; inside this repo or its
-  worktrees also per-invocation trust flags (``codex_trust_args``; opt out AGENTIC_CODEX_TRUST=off)
+  worktrees also per-invocation trust flags (``codex_trust``; opt out AGENTIC_CODEX_TRUST=off);
+  then it runs in the verified toplevel with every ``GIT_*`` variable removed, the environment
+  the trust guard checked under
 - claude: ``claude -p --agent <role> [--permission-mode acceptEdits]`` (write roles only),
   task on stdin
 
@@ -36,7 +38,8 @@ from herdr_crew import (  # noqa: E402
     KINDS,
     CrewError,
     caller_engine,
-    codex_trust_args,
+    codex_trust,
+    git_free_env,
     load_role,
     resolve_kind,
     role_instructions,
@@ -48,7 +51,7 @@ ENGINE_MARKERS = ("CLAUDECODE", *CODEX_MARKERS)
 def build_command(kind: str, role: str, readonly: bool, task: str,
                   trust: "list | None" = None) -> "tuple[list, str]":
     """``(argv, stdin text)``. The prompt goes on stdin only, never in argv. ``trust``: extra
-    Codex trust flags from ``codex_trust_args`` (ignored for Claude)."""
+    Codex trust flags from ``codex_trust`` (ignored for Claude)."""
     if kind == "claude":
         argv = ["claude", "-p", "--agent", role]
         if not readonly:
@@ -67,7 +70,8 @@ def child_env(env: dict, role: str) -> dict:
 def repo_root(cwd: Path) -> Path:
     try:
         p = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd,
-                           capture_output=True, text=True, timeout=10)
+                           env=git_free_env(dict(os.environ)), capture_output=True, text=True,
+                           timeout=10)
         if p.returncode == 0 and p.stdout.strip():
             return Path(p.stdout.strip())
     except (OSError, subprocess.TimeoutExpired):
@@ -113,7 +117,12 @@ def main(argv: "list | None" = None, env: "dict | None" = None, cwd: "Path | Non
         kind, _ = resolve_kind(a.kind, env, a.from_engine, say, readonly)
     else:  # default: the caller's engine, no advisor call
         kind = caller_engine(env, a.from_engine)
-    trust = codex_trust_args(root, env, say) if kind == "codex" else []
+    run_env = child_env(env, a.role)
+    trust: list = []
+    if kind == "codex":
+        trust, top = codex_trust(root, env, say)
+        run_env = git_free_env(run_env)  # the guard's git calls ran without GIT_* too
+        root = top or root
     argv_out, prompt = build_command(kind, a.role, readonly, a.task, trust)
     if a.dry_run:
         say(f"# dry-run (cwd {root}, AGENTIC_ROLE={a.role})")
@@ -123,7 +132,7 @@ def main(argv: "list | None" = None, env: "dict | None" = None, cwd: "Path | Non
         return 0
     out.flush()
     try:
-        return subprocess.run(argv_out, cwd=root, env=child_env(env, a.role), input=prompt,
+        return subprocess.run(argv_out, cwd=root, env=run_env, input=prompt,
                               text=True).returncode
     except FileNotFoundError:
         print(f"agent-run: `{argv_out[0]}` not found on PATH", file=err)
