@@ -140,6 +140,12 @@ func TestReconcile(t *testing.T) {
 			[]string{"head[] HEAD moved to 2222222 (reset/rebase?)"}},
 		{"detached", []poll{{}, {oid: oid2, detached: true, head: &HeadInfo{OID: oid2}}},
 			[]string{"head[] detached HEAD at 2222222"}},
+		{"new branch at same commit", []poll{{}, {branch: "feat"}},
+			[]string{"head[] switched to feat at 1111111"}},
+		{"detach at same commit", []poll{{}, {detached: true}},
+			[]string{"head[] detached HEAD at 1111111"}},
+		{"orphan branch", []poll{{}, {unborn: true, branch: "orphan"}},
+			[]string{"head[] switched to orphan (no commits)"}},
 		{"unborn to first commit", []poll{
 			{unborn: true, files: []model.FileStatus{untracked("a.txt")}},
 			{oid: oid1, head: &HeadInfo{OID: oid1, Subject: "init", Files: []string{"a.txt"}, Ahead: 1}}},

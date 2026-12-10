@@ -36,7 +36,7 @@ type HeadInfo struct {
 // worktree loop and needs no locking. It stays in gitsrc until M3 persists
 // versions.
 type tracker struct {
-	ident   model.Worktree // ID, Project, Path, Linked
+	ident   model.Worktree // identity, plus the branch the worktree list saw
 	started bool
 	snap    Snapshot
 	fp      map[string]Fingerprint
@@ -49,7 +49,8 @@ type tracker struct {
 
 func newTracker(ident model.Worktree) *tracker {
 	return &tracker{
-		ident:  model.Worktree{ID: ident.ID, Project: ident.Project, Path: ident.Path, Linked: ident.Linked},
+		ident: model.Worktree{ID: ident.ID, Project: ident.Project, Path: ident.Path, Linked: ident.Linked,
+			Branch: ident.Branch, Head: ident.Head, Detached: ident.Detached, Unborn: ident.Unborn},
 		fp:     map[string]Fingerprint{},
 		seq:    map[string]int{},
 		latest: map[string]model.FileVersion{},
@@ -70,7 +71,7 @@ func reconcile(t *tracker, cur Snapshot, fp map[string]Fingerprint, head *HeadIn
 	prev := t.snap
 	headMoved := cur.OID != prev.OID || cur.Unborn != prev.Unborn
 	var commit *model.Commit
-	if headMoved {
+	if headMoved || branchChanged(prev, cur) {
 		commit = t.headEvent(&u, prev, cur, head, now)
 	}
 
@@ -129,15 +130,15 @@ func (t *tracker) startup(u *model.Update, cur Snapshot, now time.Time) {
 	t.activity(u, model.ActivitySave, vs, summary, now)
 }
 
-// headEvent records why HEAD moved: a new commit (returned), a branch switch
-// or a reset/rebase.
+// headEvent records why HEAD moved or changed branch: a new commit
+// (returned), a branch switch, a detach or a reset/rebase.
 func (t *tracker) headEvent(u *model.Update, prev, cur Snapshot, head *HeadInfo, now time.Time) *model.Commit {
-	branchChanged := cur.Branch != prev.Branch || cur.Detached != prev.Detached
+	switched := branchChanged(prev, cur)
 	a := model.Activity{Worktree: t.ident.ID, Type: model.ActivityHead, Source: model.SourceUnknown, Start: now, End: now}
 	switch {
-	case head == nil || cur.Unborn:
+	case cur.Unborn:
 		a.Summary = fmt.Sprintf("switched to %s (no commits)", cur.Branch)
-	case !branchChanged && (prev.Unborn || head.Ahead >= 1):
+	case !switched && head != nil && (prev.Unborn || head.Ahead >= 1):
 		c := t.commit(head)
 		a.Type, a.CommitSHA, a.Summary = model.ActivityCommit, c.SHA, head.Subject
 		for _, f := range c.Files {
@@ -151,7 +152,7 @@ func (t *tracker) headEvent(u *model.Update, prev, cur Snapshot, head *HeadInfo,
 		return &c
 	case cur.Detached:
 		a.Summary = "detached HEAD at " + short(cur.OID)
-	case branchChanged:
+	case switched:
 		a.Summary = fmt.Sprintf("switched to %s at %s", cur.Branch, short(cur.OID))
 	default:
 		a.Summary = fmt.Sprintf("HEAD moved to %s (reset/rebase?)", short(cur.OID))
@@ -159,6 +160,10 @@ func (t *tracker) headEvent(u *model.Update, prev, cur Snapshot, head *HeadInfo,
 	a.ID = t.nextID()
 	u.Events = append(u.Events, model.Event{Activity: a})
 	return nil
+}
+
+func branchChanged(prev, cur Snapshot) bool {
+	return cur.Branch != prev.Branch || cur.Detached != prev.Detached
 }
 
 func (t *tracker) commit(h *HeadInfo) model.Commit {
