@@ -1,12 +1,16 @@
 // Command repolens is a local-first terminal monitor for Git repositories,
-// worktrees and coding-agent activity. With paths it watches those
-// repositories live; without, it plays the fixture scenario.
+// worktrees and coding-agent activity. Without arguments it watches the
+// registered repositories (or plays a demo fixture when none are); with
+// paths it watches those repositories; `add`, `remove`, `list` and `purge`
+// manage the registry and stored history.
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -15,96 +19,275 @@ import (
 	"github.com/psfranchi/repolens/internal/gitsrc"
 	"github.com/psfranchi/repolens/internal/model"
 	"github.com/psfranchi/repolens/internal/scenario"
+	"github.com/psfranchi/repolens/internal/store"
 	"github.com/psfranchi/repolens/internal/ui"
 )
 
-func main() {
-	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "usage: repolens [flags] [path...]\n\nWith paths, watch those Git repositories live; without, play a fixture scenario.")
-		flag.PrintDefaults()
-	}
-	name := flag.String("scenario", "journey", "fixture scenario to load (no paths only)")
-	clock := flag.String("clock", "2026-12-10T14:20", "fixture: fixed \"now\" (YYYY-MM-DDTHH:MM, local time) so elapsed times are deterministic")
-	speed := flag.Float64("speed", 1, "fixture: playback speed of scripted events (0 = only the '.' key steps them)")
-	interval := flag.Duration("interval", time.Second, "live: how often each checkout is polled")
-	flag.Parse()
+// demoHeader labels the fixture shown when no repository is registered.
+const demoHeader = "demo: journey · repolens add <path> to monitor"
 
-	if paths := flag.Args(); len(paths) > 0 {
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
+}
+
+// run is the whole command: it parses args, picks a mode and returns the
+// exit status (0 ok, 1 runtime failure of the UI, 2 usage or setup error).
+func run(args []string, stdout, stderr io.Writer, env func(string) string) int {
+	return cli{stdout: stdout, stderr: stderr, env: env, fixture: runFixture, live: runLive}.run(args)
+}
+
+// fixtureRun is what a fixture session needs: the scenario, already built.
+type fixtureRun struct {
+	Scenario scenario.Scenario
+	Speed    float64
+	Demo     bool // shown because nothing is registered: header says how to start
+}
+
+// liveRun is what a live session needs.
+type liveRun struct {
+	Repos    []gitsrc.Repo
+	Interval time.Duration
+	Store    *store.Store // history (recording starts in M3 phase 4)
+}
+
+// cli carries run's environment; tests replace fixture and live so no
+// terminal program starts.
+type cli struct {
+	stdout, stderr io.Writer
+	env            func(string) string
+	fixture        func(fixtureRun) error
+	live           func(liveRun) error
+}
+
+var subcommands = map[string]func(c cli, db string, args []string) int{
+	"add":    cli.add,
+	"remove": cli.remove,
+	"list":   cli.list,
+	"purge":  cli.purge,
+}
+
+func (c cli) run(args []string) int {
+	fs := flag.NewFlagSet("repolens", flag.ContinueOnError)
+	fs.SetOutput(c.stderr)
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), `usage: repolens [flags] [path...]
+       repolens add <path>...          register repositories to monitor
+       repolens remove <path|name>     stop monitoring (history is kept)
+       repolens list                   registered repositories
+       repolens purge                  delete stored history
+
+Without paths, watch the registered repositories (or play a demo when none
+are registered); with paths, watch those repositories now without
+registering them.
+
+`)
+		fs.PrintDefaults()
+	}
+	name := fs.String("scenario", "journey", "fixture scenario to load (no paths only)")
+	clock := fs.String("clock", "2026-12-10T14:20", "fixture: fixed \"now\" (YYYY-MM-DDTHH:MM, local time) so elapsed times are deterministic")
+	speed := fs.Float64("speed", 1, "fixture: playback speed of scripted events (0 = only the '.' key steps them)")
+	interval := fs.Duration("interval", time.Second, "live: how often each checkout is polled")
+	db := fs.String("db", "", "history database file (default $REPOLENS_DATA_DIR/repolens.db, else $XDG_DATA_HOME/repolens/repolens.db)")
+	if err := fs.Parse(args); err != nil {
+		return parseStatus(err)
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	rest := fs.Args()
+
+	if len(rest) > 0 {
+		if sub, ok := subcommands[rest[0]]; ok {
+			for _, f := range []string{"scenario", "clock", "speed", "interval"} {
+				if set[f] {
+					return c.fail(fmt.Errorf("--%s does not apply to %s", f, rest[0]))
+				}
+			}
+			return sub(c, *db, rest[1:])
+		}
 		for _, f := range []string{"scenario", "clock", "speed"} {
-			if isSet(f) {
-				fail(fmt.Errorf("--%s applies to the fixture scenario only, not to live paths", f))
+			if set[f] {
+				return c.fail(fmt.Errorf("--%s applies to the fixture scenario only, not to live paths", f))
 			}
 		}
 		if *interval <= 0 {
-			fail(fmt.Errorf("--interval must be > 0"))
+			return c.fail(fmt.Errorf("--interval must be > 0"))
 		}
-		runLive(paths, *interval)
-		return
+		return c.watchPaths(*db, rest, *interval)
 	}
-	if isSet("interval") {
-		fail(fmt.Errorf("--interval applies to live paths only"))
+
+	if set["scenario"] || set["clock"] || set["speed"] {
+		if set["interval"] {
+			return c.fail(fmt.Errorf("--interval applies to live paths only"))
+		}
+		return c.playFixture(*name, *clock, *speed, false)
 	}
-	runFixture(*name, *clock, *speed)
+	return c.watchRegistered(*db, *interval, set["interval"])
 }
 
-func isSet(name string) bool {
-	set := false
-	flag.Visit(func(f *flag.Flag) { set = set || f.Name == name })
-	return set
+// parseStatus maps a flag parse error to an exit status (the flag package
+// has already printed it).
+func parseStatus(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	return 2
 }
 
-func runFixture(name, clock string, speed float64) {
+func (c cli) fail(err error) int {
+	fmt.Fprintln(c.stderr, "repolens:", err)
+	return 2
+}
+
+func (c cli) playFixture(name, clock string, speed float64, demo bool) int {
 	now, err := time.ParseInLocation("2006-01-02T15:04", clock, time.Local)
 	if err != nil {
-		fail(fmt.Errorf("--clock: %w", err))
+		return c.fail(fmt.Errorf("--clock: %w", err))
 	}
 	if speed < 0 {
-		fail(fmt.Errorf("--speed must be ≥ 0"))
+		return c.fail(fmt.Errorf("--speed must be ≥ 0"))
 	}
 	sc, err := scenario.ByName(name, now)
 	if err != nil {
-		fail(err)
+		return c.fail(err)
 	}
-	m := ui.New(ui.Config{State: sc.State, Script: sc.Script, Now: sc.Now, Speed: speed, Name: sc.Name})
-	if _, err := tea.NewProgram(m).Run(); err != nil {
-		fail(err)
+	if err := c.fixture(fixtureRun{Scenario: sc, Speed: speed, Demo: demo}); err != nil {
+		fmt.Fprintln(c.stderr, "repolens:", err)
+		return 1
 	}
+	return 0
 }
 
-func runLive(paths []string, interval time.Duration) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+// watchRegistered is the bare `repolens`: live on the registered
+// repositories, or the demo fixture when there are none.
+func (c cli) watchRegistered(dbFlag string, interval time.Duration, intervalSet bool) int {
+	dbPath, err := c.dbPath(dbFlag)
+	if err != nil {
+		return c.fail(err)
+	}
+	var registered []store.Repo
+	if exists(dbPath) {
+		s, err := store.Open(dbPath, store.Options{})
+		if err != nil {
+			return c.fail(err)
+		}
+		repos, err := s.Repos(context.Background())
+		s.Close()
+		if err != nil {
+			return c.fail(err)
+		}
+		for _, r := range repos {
+			if r.Registered {
+				registered = append(registered, r)
+			}
+		}
+	}
+	if len(registered) == 0 {
+		if intervalSet {
+			return c.fail(fmt.Errorf("--interval applies to live paths only"))
+		}
+		return c.playFixture("journey", "2026-12-10T14:20", 1, true)
+	}
+	if interval <= 0 {
+		return c.fail(fmt.Errorf("--interval must be > 0"))
+	}
+	var paths []string
+	for _, r := range registered {
+		if !exists(r.Toplevel) {
+			fmt.Fprintf(c.stderr, "repolens: skipping %s: %s is gone\n", r.Name, r.Toplevel)
+			continue
+		}
+		paths = append(paths, r.Toplevel)
+	}
+	if len(paths) == 0 {
+		return c.fail(fmt.Errorf("no registered repository could be opened (repolens list)"))
+	}
+	return c.watch(dbPath, paths, interval, false)
+}
+
+// watchPaths is `repolens <path>...`: live now, recorded but not registered.
+func (c cli) watchPaths(dbFlag string, paths []string, interval time.Duration) int {
+	dbPath, err := c.dbPath(dbFlag)
+	if err != nil {
+		return c.fail(err)
+	}
+	return c.watch(dbPath, paths, interval, true)
+}
+
+// watch takes the monitor lock, opens the history and runs the live UI on
+// the repositories at paths. record notes them in the store (unregistered).
+func (c cli) watch(dbPath string, paths []string, interval time.Duration, record bool) int {
+	ctx := context.Background()
 	repos, err := gitsrc.Discover(ctx, paths)
 	if err != nil {
-		fail(err)
+		return c.fail(err)
 	}
+	checkouts, err := checkoutsOf(ctx, repos)
+	if err != nil {
+		return c.fail(err)
+	}
+	if err := dataDirOutside(dbPath, checkouts); err != nil {
+		return c.fail(err)
+	}
+	if err := ensureDataDir(dbPath); err != nil {
+		return c.fail(err)
+	}
+	lock, err := store.AcquireLock(dbPath)
+	if err != nil {
+		return c.fail(err)
+	}
+	defer lock.Release()
+	s, err := store.Open(dbPath, store.Options{})
+	if err != nil {
+		return c.fail(err)
+	}
+	defer s.Close()
+	if record {
+		for _, r := range repos {
+			if _, err := s.UpsertRepo(ctx, r.CommonDir, r.Name, checkouts[r.CommonDir][0], false); err != nil {
+				return c.fail(err)
+			}
+		}
+	}
+	if err := c.live(liveRun{Repos: repos, Interval: interval, Store: s}); err != nil {
+		fmt.Fprintln(c.stderr, "repolens:", err)
+		return 1
+	}
+	return 0
+}
+
+func runFixture(r fixtureRun) error {
+	sc := r.Scenario
+	cfg := ui.Config{State: sc.State, Script: sc.Script, Now: sc.Now, Speed: r.Speed, Name: sc.Name}
+	if r.Demo {
+		cfg.Name, cfg.Source = "", demoHeader
+	}
+	_, err := tea.NewProgram(ui.New(cfg)).Run()
+	return err
+}
+
+func runLive(r liveRun) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var p *tea.Program
 	// Send returns once the program has exited, which happens before Close.
-	c := gitsrc.New(repos, interval, func(_ context.Context, msg any) { p.Send(msg) })
+	c := gitsrc.New(r.Repos, r.Interval, func(_ context.Context, msg any) { p.Send(msg) })
 	updates, err := c.Initial(ctx)
 	if err != nil {
-		fail(err)
+		return err
 	}
 	st := model.NewState()
 	for _, u := range updates {
 		st.ApplyUpdate(u)
 	}
-	source := fmt.Sprintf("live: %d repo", len(repos))
-	if len(repos) != 1 {
+	source := fmt.Sprintf("live: %d repo", len(r.Repos))
+	if len(r.Repos) != 1 {
 		source += "s"
 	}
-	m := ui.New(ui.Config{State: st, Now: time.Now(), Live: true, LoadDiff: c.LoadDiff, Source: source, Interval: interval})
+	m := ui.New(ui.Config{State: st, Now: time.Now(), Live: true, LoadDiff: c.LoadDiff, Source: source, Interval: r.Interval})
 	p = tea.NewProgram(m)
 	c.Start(ctx)
 	_, err = p.Run()
 	cancel() // Send no longer blocks once the program is done; stop polling first
 	c.Close()
-	if err != nil {
-		fail(err)
-	}
-}
-
-func fail(err error) {
-	fmt.Fprintln(os.Stderr, "repolens:", err)
-	os.Exit(2)
+	return err
 }
