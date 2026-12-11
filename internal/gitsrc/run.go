@@ -74,7 +74,7 @@ func runGit(ctx context.Context, c gitCall, args ...string) ([]byte, bool, error
 	full = append(full, c.guard...)
 	full = append(append(full, "-C", c.dir), args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Env = append(append(gitEnv(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_PAGER=cat"), c.env...)
+	cmd.Env = callEnv(c.env)
 	cmd.WaitDelay = 2 * time.Second
 	if c.stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.stdin)
@@ -102,6 +102,16 @@ func runGit(ctx context.Context, c gitCall, args ...string) ([]byte, bool, error
 	return stdout.buf.Bytes(), stdout.truncated, &gitError{msg: msg, code: code}
 }
 
+// callEnv is the environment of one git call: gitEnv plus the fixed
+// settings and the call's extra variables. GIT_NO_LAZY_FETCH=1 (git 2.44+,
+// ignored by older git) stops a partial clone from fetching a missing object
+// from its promisor remote while RepoLens reads it: RepoLens makes no network
+// calls of its own.
+func callEnv(extra []string) []string {
+	env := append(gitEnv(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_PAGER=cat", "GIT_NO_LAZY_FETCH=1")
+	return append(env, extra...)
+}
+
 // gitEnv is the environment minus variables that make git run programs, and
 // minus inherited repository and config overrides (RepoLens may be started
 // from a git hook or an agent's shell): those would point a scan at another
@@ -115,7 +125,7 @@ func gitEnv() []string {
 		case "GIT_EXTERNAL_DIFF", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PAGER", "PAGER",
 			"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
 			"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
-			"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT":
+			"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_NO_LAZY_FETCH":
 			continue
 		}
 		if strings.HasPrefix(k, "GIT_CONFIG_KEY_") || strings.HasPrefix(k, "GIT_CONFIG_VALUE_") {

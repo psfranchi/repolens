@@ -159,7 +159,9 @@ func (c cli) hookTarget(client hookcfg.Client, scope string) (hookTarget, error)
 
 // checkoutTop is the top of the git checkout containing dir.
 func checkoutTop(dir string) (string, error) {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	cmd := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel")
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	out, err := cmd.Output()
 	if err != nil {
 		return "", errors.New("not inside a git checkout")
 	}

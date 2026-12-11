@@ -1,7 +1,9 @@
 package gitsrc
 
 import (
+	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -40,5 +42,34 @@ func TestInheritedGitEnvIgnored(t *testing.T) {
 		if k == "GIT_CONFIG_GLOBAL" && kv != "GIT_CONFIG_GLOBAL=/dev/null" {
 			t.Errorf("gitEnv changed %s", kv)
 		}
+	}
+}
+
+// TestNoLazyFetch: reading a missing object of a partial clone must not
+// fetch it from the promisor remote, even when the remote is reachable and
+// RepoLens's own environment asks for lazy fetching.
+func TestNoLazyFetch(t *testing.T) {
+	liveEnv(t)
+	src := committedRepo(t, map[string]string{"a.txt": "secret blob\n"})
+	gitT(t, src, "config", "uploadpack.allowFilter", "true")
+	blob := strings.TrimSpace(gitT(t, src, "rev-parse", "HEAD:a.txt"))
+	clone := filepath.Join(t.TempDir(), "clone")
+	gitT(t, filepath.Dir(clone), "clone", "-q", "--no-checkout", "--filter=blob:none", "file://"+src, clone)
+	t.Setenv("GIT_NO_LAZY_FETCH", "0")
+	out, _, err := runGit(context.Background(), gitCall{dir: clone, limit: 1 << 10}, "cat-file", "-p", blob)
+	if err == nil {
+		t.Fatalf("missing blob was fetched: %q", out)
+	}
+	if !slices.Contains(callEnv(nil), "GIT_NO_LAZY_FETCH=1") {
+		t.Fatalf("callEnv lacks GIT_NO_LAZY_FETCH=1")
+	}
+	for _, kv := range callEnv(nil) {
+		if kv == "GIT_NO_LAZY_FETCH=0" {
+			t.Fatalf("callEnv kept inherited %s", kv)
+		}
+	}
+	// Control: plain git does fetch it, so the clone really is partial.
+	if got := gitT(t, clone, "cat-file", "-p", blob); got != "secret blob\n" {
+		t.Fatalf("control fetch got %q", got)
 	}
 }
