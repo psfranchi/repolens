@@ -238,3 +238,17 @@ func TestStoppedEmptyRunHasNoRow(t *testing.T) {
 		t.Errorf("parent row %q counts it", r)
 	}
 }
+
+// A main agent without a type of its own reports the provider as its type:
+// the row does not repeat it ("claude · turn 3 · claude · …").
+func TestTurnSummaryDropsProviderLabel(t *testing.T) {
+	it := model.Interaction{Provider: model.SourceClaude, Seq: 3, Agent: "claude", State: model.TurnDone,
+		Tools: make([]model.ToolCall, 5)}
+	if got := turnSummary(it, 120); got != "claude · turn 3 · 5 tools · done" {
+		t.Errorf("main agent: %q", got)
+	}
+	it.Agent = "builder"
+	if got := turnSummary(it, 120); got != "claude · turn 3 · builder · 5 tools · done" {
+		t.Errorf("typed agent: %q", got)
+	}
+}

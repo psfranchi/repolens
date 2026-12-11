@@ -81,9 +81,11 @@ func turnTitle(it model.Interaction) string {
 }
 
 // agentLabel names who ran the turn: the main agent's type, else (turns
-// recorded without subagent runs) its subagents' ("→ reviewer").
+// recorded without subagent runs) its subagents' ("→ reviewer"). A main
+// agent without a type of its own reports the provider ("claude"), which
+// the title already names: no label.
 func agentLabel(it model.Interaction) string {
-	if it.Agent != "" {
+	if it.Agent != "" && it.Agent != string(it.Provider) {
 		return it.Agent
 	}
 	if len(it.Subagents) > 0 && len(it.Runs) == 0 {
