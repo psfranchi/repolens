@@ -24,11 +24,20 @@ fi
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
-if [[ -n $(git status --porcelain --untracked-files=normal) ]]; then
+# Fail closed: a git status that errors is not a clean tree.
+if ! status=$(git status --porcelain --untracked-files=normal); then
+	echo "release-build: git status failed; cannot prove the tree is clean" >&2
+	exit 1
+fi
+if [[ -n $status ]]; then
 	echo "release-build: working tree is dirty; commit or stash first" >&2
 	git status --short >&2
 	exit 1
 fi
+
+# Build inputs are the module and the local toolchain only: no enclosing
+# go.work, no ambient GOFLAGS, no toolchain download or switch.
+export GOWORK=off GOFLAGS='' GOTOOLCHAIN=local
 
 dist=${DIST_DIR:-$root/dist}
 mkdir -p "$dist"
@@ -47,7 +56,7 @@ done
 
 commit=$(git rev-parse HEAD)
 echo
-echo "built from $commit into $dist:"
+printf 'built from %s into %q:\n' "$commit" "$dist"
 cat "$dist/SHA256SUMS"
 echo
 echo "Not run. To tag and publish, run these yourself:"
@@ -56,6 +65,6 @@ echo "  git tag -a $V -m \"RepoLens $V\" $commit"
 echo "  git push origin $V"
 printf '  gh release create %s --title "RepoLens %s" --notes-file docs/release-notes-%s.md' "$V" "$V" "$V"
 for f in "${files[@]}" SHA256SUMS; do
-	printf ' \\\n    %s' "$dist/$f"
+	printf ' \\\n    %q' "$dist/$f"
 done
 echo
