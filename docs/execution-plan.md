@@ -74,6 +74,18 @@ If time is tight, ship milestone 3 as a Git-only preview. The full planned relea
 - Fallback checked by hand: `watch.max_watches: 2` on lat-large shows `[polling: inotify limit]` and still picks up an edit within one `--interval`.
 - Detection limits: directories git ignores are not watched (their files are not shown anyway). Saves within one burst collapse into one version (a burst is polled at most 1 s after its first event). Files written into a new directory before its watch exists are picked up by the poll that follows the burst; anything else missed (event overflow, a ref written outside the git dir and `logs/`, such as `git branch -f` of another branch) shows at the 30 s rescan. The polling fallback is sticky until restart.
 
+### M4 measurements (2026-12-10, agent hooks + drainer)
+- Same hardware (i7-9700K, 8 cores, Linux x86_64, Go 1.27.4). Binary built from `4d0df3d`; temp data dir (`REPOLENS_DATA_DIR`) and temp `--db`, so the live dogfood monitor was not touched.
+- `repolens ingest` latency, real binary, 200 runs each, wall time incl. process start (p50 / p95 / max, ms):
+  - Claude PostToolUse Write (real 2.1.341 payload, 639 B): 2.03 / 2.30 / 2.44
+  - Claude PostToolUse Bash with an 8 KiB command (8,458 B payload): 2.77 / 3.00 / 3.13
+  - Target p95 < 20 ms: met with ~7× margin. 800 records spooled = 305 KB (≈ 380 B per event).
+- Per-tool-call hook overhead, the installed hook command `'<exe>' ingest --client claude || true` under `/bin/sh -c` (p50 / p95, ms): Write 2.45 / 2.72, 8 KiB Bash 3.18 / 3.47; a bare `sh -c true` costs 0.39 / 0.43, so ingest itself adds ≈ 2.1–2.8 ms. Claude hooks are `async` (the agent does not wait); Codex hooks block, so this is what a Codex tool call waits.
+- Spool→UI drain delay (ingest receipt → model event the UI gets; real attributor loop with fsnotify, real store; `REPOLENS_MEASURE=1 go test ./cmd/repolens -run TestMeasureDrainDelay`), 100 prompts: p50 21.6 ms, p95 21.9 ms, max 29.5 ms. The 20 ms debounce dominates; drain + store + turn load ≈ 2 ms. The 5 s poll is only the fallback.
+- Idle CPU over 60 s, monitor with the drainer on this repo (detached tmux 120×35, no agent events, 10 s warm-up): repolens 0.30 %, git children 0.03 % of one core; RSS 24.8 MB. Same as M3 (0.32 %): the idle drainer (fsnotify + 5 s poll) adds nothing measurable.
+- Live dogfood DB (`~/.local/share/repolens/`, RepoLens registered 18:43, read at 21:26, ≈ 2.7 h of heavy Claude + Codex agent use on this repo): `repolens.db` 3.6 MB + `repolens.db-wal` 4.2 MB (not yet checkpointed), spool empty, `ingest.log` 1.7 KB (only "paths outside the monitored checkouts" drops). Growth ≈ 1.3 MB/h for the DB file, ≤ 2.9 MB/h counting the WAL; an 8 h working day of this intensity is ≈ 10–23 MB/day before retention.
+- Integration tests (`cmd/repolens/integration_test.go`, real git, fake clock) found one bug: with Codex hooks and a `codex exec --json` stream on the same thread, each patch and command was stored twice (hook copy + stream item). Fixed in `e84a4b2`.
+
 ## First evening checklist
 1. Sketch overview, timeline and diff using the example journey. Put realistic filenames and a commit in the mock data.
 2. Bind Enter, Escape, next/previous and follow/pause. Ensure one-handed navigation works even with simultaneous updates.
