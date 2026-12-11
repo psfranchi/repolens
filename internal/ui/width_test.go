@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/psfranchi/repolens/internal/model"
@@ -109,5 +110,40 @@ func TestUniqueTails(t *testing.T) {
 		".cursor/skills/x/SKILL.md": "x/SKILL.md", "AGENTS.md": "AGENTS.md", "docs/AGENTS.md": "docs/AGENTS.md"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q", got)
+	}
+}
+
+// A tool line too long for its row keeps its exit code and failed status
+// whole and cuts the description instead, in the expanded timeline row and
+// in the interaction screen.
+func TestToolStatusSurvivesTruncation(t *testing.T) {
+	exit := 1
+	desc := "go test -race -count=1 ./internal/very/long/package/path/that/never/fits/anywhere/at/all/even/on/a/wide/terminal ./more/packages/to/test"
+	screens := []struct {
+		name string
+		keys []string
+	}{
+		{"expanded", []string{"j", "enter", "j", "space"}},
+		{"interaction", []string{"j", "enter", "j", "enter"}},
+	}
+	for w := 40; w <= 140; w++ {
+		for _, sc := range screens {
+			s := scenario.Agents(fixedNow)
+			it := s.State.Interactions[scenario.ClaudeTurn]
+			it.Tools[0] = model.ToolCall{At: it.Tools[0].At, Tool: "Bash", Summary: desc, Status: "failed", ExitCode: &exit}
+			s.State.Interactions[it.ID] = it
+			m := New(Config{State: s.State, Script: s.Script, Now: s.Now, Name: s.Name})
+			m.Update(tea.WindowSizeMsg{Width: w, Height: 30})
+			press(m, sc.keys...)
+			found := false
+			for _, l := range screenLines(m) {
+				if strings.Contains(l, "Ba") && strings.HasSuffix(strings.TrimRight(l, " "), "… · exit 1 · failed") {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("%s w=%d: no tool line ending \"… · exit 1 · failed\":\n%s", sc.name, w, screenText(m))
+			}
+		}
 	}
 }

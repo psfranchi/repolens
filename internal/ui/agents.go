@@ -173,16 +173,31 @@ func (m *Model) toolChildren(tools []model.ToolCall, room int) []child {
 			kids = append(kids, child{"tool", styleDim.Render(fmt.Sprintf("… %d more (enter: details)", len(tools)-maxTools))})
 			break
 		}
-		kids = append(kids, child{"tool", ansi.Truncate(toolText(tc), room, "…")})
+		kids = append(kids, child{"tool", fitTool(tc, room)})
 	}
 	return kids
+}
+
+// fitTool is toolText within room cells: a line too long cuts its
+// description with "…" and keeps the exit code and failed / interrupted
+// status whole, unless room cannot hold them and one cell besides.
+func fitTool(tc model.ToolCall, room int) string {
+	status := toolStatus(tc)
+	if sw := ansi.StringWidth(status); sw < room {
+		return ansi.Truncate(toolHead(tc), room-sw, "…") + status
+	}
+	return ansi.Truncate(toolText(tc), room, "…")
 }
 
 // toolText is "Bash rm old.go · exit 0" or "Write cart/total.go"; a git
 // operation's verb is coloured by its class, after a "[rewrite]" /
 // "[discard]" tag when it can lose work and "↑" / "↓" for push / pull
 // (kept ahead of the command, which is cut first). Failures are red.
-func toolText(tc model.ToolCall) string {
+func toolText(tc model.ToolCall) string { return toolHead(tc) + toolStatus(tc) }
+
+// toolHead is toolText without its status: the tool, its git marks and
+// its description.
+func toolHead(tc model.ToolCall) string {
 	t := tc.Tool // the agent that ran it heads its group in the interaction screen
 	if marks := gitMarks(tc.GitOp); marks != "" {
 		t += " " + marks
@@ -197,6 +212,13 @@ func toolText(tc model.ToolCall) string {
 		}
 		t += " " + strings.Join(ps, ", ")
 	}
+	return t
+}
+
+// toolStatus is " · exit N" and " · failed" / " · interrupted", red
+// unless the exit is 0; empty when the call has neither.
+func toolStatus(tc model.ToolCall) string {
+	var t string
 	if tc.ExitCode != nil {
 		exit := fmt.Sprintf("exit %d", *tc.ExitCode)
 		if *tc.ExitCode != 0 {
@@ -526,7 +548,7 @@ func (m *Model) interactionLayout(s screen, w int) ([]string, int, map[string]in
 
 	lines = append(lines, "", styleTitle.Render(fmt.Sprintf("TOOLS (%d)", len(it.Tools))))
 	toolLine := func(tc model.ToolCall, indent string) string {
-		return indent + tc.At.Format("15:04:05") + "  " + ansi.Truncate(toolText(tc), max(w-10-len(indent), 8), "…")
+		return indent + tc.At.Format("15:04:05") + "  " + fitTool(tc, max(w-10-len(indent), 8))
 	}
 	if len(it.Runs) == 0 {
 		for _, tc := range it.Tools {
