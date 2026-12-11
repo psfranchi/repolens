@@ -292,3 +292,26 @@ func TestParseMalformed(t *testing.T) {
 		}
 	}
 }
+
+// Prompts Claude Code submits itself (a background subagent's
+// <task-notification>, another session's hand-back message) are
+// continuations: never user text, even with agent text on.
+func TestParseClaudeAgentMadePrompts(t *testing.T) {
+	for _, c := range []struct {
+		prompt string
+		cont   bool
+	}{
+		{"<task-notification>\n<task-id>a1</task-id>", true},
+		{"  <task-notification>x", true},
+		{"Another Claude session sent a message:\n<agent-message from=\"a89662e5f770fe998\">\n[Subagent hand-back] done", true},
+		{"Another Claude session sent a message: hi", false}, // no agent-message envelope
+		{"please read <task-notification> docs", false},
+		{"fix the bug", false},
+	} {
+		raw, _ := json.Marshal(map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt_id": "p1", "prompt": c.prompt, "cwd": "/tmp"})
+		e := ParseClaude(raw, recv, Options{Text: true})
+		if e.Continuation != c.cont || (c.cont && e.Prompt != "") {
+			t.Errorf("%q: continuation %v prompt %q", c.prompt, e.Continuation, e.Prompt)
+		}
+	}
+}

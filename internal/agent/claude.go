@@ -45,6 +45,22 @@ type claudeToolResponse struct {
 // background subagent finishes.
 const taskNotification = "<task-notification>"
 
+// agentMessage starts the prompt Claude Code submits itself when another
+// session (a subagent's hand-back) sends the main agent a message; the
+// message follows in an <agent-message> envelope.
+const agentMessage = "Another Claude session sent a message:"
+
+// agentMade reports a prompt Claude Code submitted itself rather than the
+// user typing it.
+func agentMade(prompt string) bool {
+	p := strings.TrimSpace(prompt)
+	if strings.HasPrefix(p, taskNotification) {
+		return true
+	}
+	rest, ok := strings.CutPrefix(p, agentMessage)
+	return ok && strings.HasPrefix(strings.TrimSpace(rest), "<agent-message")
+}
+
 // ParseClaude reads one Claude Code hook payload received at recv.
 func ParseClaude(raw []byte, recv time.Time, opt Options) Event {
 	return cleanEvent(parseClaude(raw, recv, opt))
@@ -67,7 +83,7 @@ func parseClaude(raw []byte, recv time.Time, opt Options) Event {
 		ev.Kind, ev.Summary = KindSessionEnd, Command(p.Reason)
 	case "UserPromptSubmit":
 		ev.Kind = KindPrompt
-		if strings.HasPrefix(strings.TrimSpace(p.Prompt), taskNotification) {
+		if agentMade(p.Prompt) {
 			ev.Continuation = true // agent-made: never user text
 		} else if opt.Text {
 			ev.Prompt = Text(p.Prompt)
