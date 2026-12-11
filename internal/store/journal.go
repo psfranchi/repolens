@@ -117,9 +117,28 @@ func (j *Journal) Enroll(ctx context.Context, repo gitsrc.Repo, w model.Worktree
 		if last.Valid {
 			r.LastSeen = time.Unix(0, last.Int64)
 		}
+		if err := markNew(ctx, tx, e, repoID, j.runID, w.New); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT new_checkout = 1 FROM worktrees WHERE id = ?`, e.ID).Scan(&r.New); err != nil {
+			return err
+		}
 		return loadResume(ctx, tx, e.ID, e.Key, &r)
 	})
 	return r, err
+}
+
+// markNew records a checkout generation first enrolled while its repository
+// was already monitored: in this run after it started (seen, the
+// collector's flag) or in an earlier run (another checkout's coverage).
+func markNew(ctx context.Context, tx *sql.Tx, e Enrollment, repoID, runID int64, seen bool) error {
+	if !e.First {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE worktrees SET new_checkout = 1 WHERE id = ? AND (? OR EXISTS (
+		SELECT 1 FROM coverage c JOIN worktrees o ON o.id = c.worktree_id WHERE o.repo_id = ? AND c.run_id < ?))`,
+		e.ID, seen, repoID, runID)
+	return err
 }
 
 // repoID finds (or records, unregistered) the repository.

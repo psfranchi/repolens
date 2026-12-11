@@ -50,13 +50,17 @@ type Project struct {
 
 // Worktree is one checkout of a project.
 type Worktree struct {
-	ID            string // stable key, e.g. "api:feat/rate-limit"
-	Project       string
-	Branch        string
-	Path          string
-	Linked        bool     // linked (non-main) git worktree
-	Head          string   // short SHA of HEAD
-	DirtyAtStart  []string // paths already dirty when monitoring started
+	ID           string // stable key, e.g. "api:feat/rate-limit"
+	Project      string
+	Branch       string
+	Path         string
+	Linked       bool     // linked (non-main) git worktree
+	Head         string   // short SHA of HEAD
+	DirtyAtStart []string // paths already dirty when monitoring started
+	// New: first seen while its repository was already monitored (a
+	// worktree created since, by an agent or by hand). Its DirtyAtStart is
+	// the baseline it was created with, not work left from before.
+	New           bool
 	UnseenCommits []string // short SHAs the user has not opened yet
 
 	// Live checkouts only; fixtures leave these zero.

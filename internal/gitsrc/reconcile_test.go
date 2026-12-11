@@ -323,3 +323,22 @@ func TestReconcileRecordsPreviousPoll(t *testing.T) {
 		t.Fatalf("since %v, want %v", tr.rec.since, want)
 	}
 }
+
+// A new checkout's first content is labelled as what it was created with,
+// not as dirty at startup.
+func TestReconcileNewCheckoutBaseline(t *testing.T) {
+	tr := newTestTracker()
+	tr.ident.New = true
+	u := run(t, tr, poll{files: []model.FileStatus{modified("a.txt")}})
+	if !u.Worktree.New || !reflect.DeepEqual(u.Worktree.DirtyAtStart, []string{"a.txt"}) {
+		t.Fatalf("header = %+v", u.Worktree)
+	}
+	if v := u.Events[0].Version; v.From != "First seen (new worktree)" {
+		t.Errorf("version from %q", v.From)
+	}
+	for _, e := range u.Events {
+		if e.Activity.ID != "" && e.Activity.Summary != "1 file when the worktree was first seen" {
+			t.Errorf("activity summary %q", e.Activity.Summary)
+		}
+	}
+}

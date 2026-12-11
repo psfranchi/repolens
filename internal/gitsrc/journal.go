@@ -44,6 +44,7 @@ var ErrRecorded = errors.New("history saved")
 type Resume struct {
 	ID    string // model worktree ID of this generation
 	First bool   // nothing recorded yet: startup semantics, backfill
+	New   bool   // see model.Worktree.New
 	// The rest is set when First is false.
 	Head         HeadState
 	Paths        []PathState                  // dirty paths at the last recorded poll, path order

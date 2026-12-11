@@ -106,7 +106,7 @@ func (m *Model) diffLayout(s screen, w int) (header, body []string) {
 	}
 	for _, p := range wt.DirtyAtStart {
 		if p == v.Path {
-			labels = append(labels, label(styleInfo, "dirty at start"))
+			labels = append(labels, label(styleInfo, baselineLabel(*wt)))
 		}
 	}
 	labels = append(labels, styleDim.Render(fmt.Sprintf("context %d", s.context)))

@@ -82,6 +82,7 @@ const (
 const (
 	resumedFrom  = "changed while RepoLens was not running"
 	startupFrom  = "At startup (dirty)"
+	newFrom      = "First seen (new worktree)" // a checkout created while monitored
 	notRunning   = "RepoLens was not running"
 	wasSuspended = "RepoLens was suspended"
 )
@@ -89,7 +90,7 @@ const (
 func newTracker(ident model.Worktree, r Resume) *tracker {
 	t := &tracker{
 		ident: model.Worktree{ID: r.ID, Project: ident.Project, Path: ident.Path, Linked: ident.Linked,
-			Branch: ident.Branch, Head: ident.Head, Detached: ident.Detached, Unborn: ident.Unborn},
+			Branch: ident.Branch, Head: ident.Head, Detached: ident.Detached, Unborn: ident.Unborn, New: ident.New || r.New},
 		fp:     map[string]Fingerprint{},
 		seq:    map[string]int{},
 		latest: map[string]model.FileVersion{},
@@ -263,16 +264,21 @@ func span(from, to time.Time) string {
 	return from.Format("Jan 02 15:04") + " – " + to.Format("Jan 02 15:04")
 }
 
-// startup reports every path dirty at the first poll as version 1, grouped in
+// startup reports every path dirty at the first poll as version 1 (a new
+// checkout's baseline, labelled as such), grouped in
 // one activity. A clean checkout produces no events.
 func (t *tracker) startup(u *model.Update, cur Snapshot, now time.Time) {
+	from, what := startupFrom, "dirty at startup"
+	if t.ident.New {
+		from, what = newFrom, "when the worktree was first seen"
+	}
 	var vs []model.FileVersion
 	for _, e := range cur.entries() {
 		t.rec.paths = append(t.rec.paths, e.Path)
-		vs = append(vs, t.version(e, cur, now, startupFrom))
+		vs = append(vs, t.version(e, cur, now, from))
 		u.Worktree.DirtyAtStart = append(u.Worktree.DirtyAtStart, e.Path)
 	}
-	summary := fmt.Sprintf("%d %s dirty at startup", len(vs), pluralFile(len(vs)))
+	summary := fmt.Sprintf("%d %s %s", len(vs), pluralFile(len(vs)), what)
 	t.activity(u, model.ActivitySave, KindStartup, vs, summary, now)
 }
 
@@ -417,7 +423,7 @@ func (t *tracker) version(f entry, cur Snapshot, now time.Time, from string) mod
 	}
 	t.latest[f.Path] = v
 	fp := t.curFP[f.Path]
-	t.rec.versions = append(t.rec.versions, VersionRecord{Version: v, New: true, AtStartup: from == startupFrom,
+	t.rec.versions = append(t.rec.versions, VersionRecord{Version: v, New: true, AtStartup: from == startupFrom || from == newFrom,
 		Resumed: from == resumedFrom, X: f.X, Y: f.Y, Untracked: f.Untracked || f.alsoUntracked,
 		HeadOID: fp.HeadOID, IndexOID: fp.IndexOID})
 	return v

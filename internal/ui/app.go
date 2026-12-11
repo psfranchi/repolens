@@ -619,7 +619,7 @@ func (m *Model) renderHelp() []string {
 	for _, r := range rows {
 		out = append(out, fmt.Sprintf("  %-8s %s", r[0], r[1]))
 	}
-	out = append(out, styleDim.Render("  labels: [N to review] [unseen commit] [dirty at start] [active] [idle] [linked] [N new]"),
+	out = append(out, styleDim.Render("  labels: [N to review] [unseen commit] [dirty at start] [new] [active] [idle] [linked] [N new]"),
 		styleDim.Render("  source: (reported·claude) the agent reported it · (observed) git only"),
 		styleDim.Render("    (during claude) / (during 2 sessions) changed while agent turns ran"),
 		styleDim.Render("    commit rows: author · [pre] committed before monitoring started"))

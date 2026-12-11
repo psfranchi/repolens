@@ -75,6 +75,7 @@ type loadWT struct {
 	head, branch          string
 	detached, unborn      bool
 	hasState              bool
+	isNew                 bool
 	repoID                int64
 	activities, unseenSHA []string
 }
@@ -105,7 +106,8 @@ func (s *Store) LoadState(ctx context.Context, opt LoadOptions) (Loaded, error) 
 func (s *Store) loadWorktrees(ctx context.Context, commonDirs []string) ([]loadWT, error) {
 	rows, err := s.r.QueryContext(ctx, `
 		SELECT w.id, w.key, w.path, r.name, r.toplevel, r.common_dir, r.id,
-			coalesce(t.head_oid, ''), coalesce(t.branch, ''), coalesce(t.detached, 0), coalesce(t.unborn, 0), t.worktree_id IS NOT NULL
+			coalesce(t.head_oid, ''), coalesce(t.branch, ''), coalesce(t.detached, 0), coalesce(t.unborn, 0), t.worktree_id IS NOT NULL,
+			w.new_checkout = 1
 		FROM worktrees w JOIN repos r ON r.id = w.repo_id LEFT JOIN tracker_state t ON t.worktree_id = w.id
 		WHERE w.removed_at IS NULL ORDER BY r.added_at, r.id, w.first_seen, w.id`)
 	if err != nil {
@@ -118,7 +120,7 @@ func (s *Store) loadWorktrees(ctx context.Context, commonDirs []string) ([]loadW
 		var common string
 		var detached, unborn int
 		if err := rows.Scan(&w.id, &w.key, &w.path, &w.project, &w.toplevel, &common, &w.repoID,
-			&w.head, &w.branch, &detached, &unborn, &w.hasState); err != nil {
+			&w.head, &w.branch, &detached, &unborn, &w.hasState, &w.isNew); err != nil {
 			return nil, err
 		}
 		w.detached, w.unborn = detached == 1, unborn == 1
@@ -165,7 +167,7 @@ func sourceOf(source string) model.Source {
 
 func (s *Store) loadWorktree(ctx context.Context, w loadWT, cutoff int64, max int) (model.Update, []Review, error) {
 	hdr := model.Worktree{ID: w.key, Project: w.project, Path: w.path, Linked: w.path != w.toplevel,
-		Branch: w.branch, Head: short(w.head), Detached: w.detached, Unborn: w.unborn}
+		Branch: w.branch, Head: short(w.head), Detached: w.detached, Unborn: w.unborn, New: w.isNew}
 	if w.detached {
 		hdr.Branch = "(detached)"
 	}

@@ -302,7 +302,7 @@ CREATE TABLE worktrees (
 	key        TEXT    NOT NULL UNIQUE,
 	first_seen INTEGER NOT NULL,
 	last_seen  INTEGER NOT NULL,
-	removed_at INTEGER,
+	removed_at INTEGER, new_checkout INTEGER NOT NULL DEFAULT 0 CHECK (new_checkout IN (0, 1)),
 	UNIQUE (repo_id, path, gen)
 ) STRICT;
 

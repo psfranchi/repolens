@@ -330,6 +330,7 @@ func (c *Collector) projectLoop(ctx context.Context, r Repo, initial []*checkout
 					continue
 				}
 			}
+			w.New = true // appeared while the repository was monitored
 			start(c.add(ctx, r, w), false)
 		}
 		for key := range refused {

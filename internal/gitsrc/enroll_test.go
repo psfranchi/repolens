@@ -127,3 +127,49 @@ func TestWorkReadStaysInsideCheckout(t *testing.T) {
 		t.Fatalf("read %q through a symlinked parent", data)
 	}
 }
+
+// A worktree added while running is new (its first content is a baseline,
+// not dirty at start); the initial checkouts are not.
+func TestWorktreeAddedWhileRunningIsNew(t *testing.T) {
+	liveEnv(t)
+	dir := committedRepo(t, map[string]string{"a.txt": "one\n"})
+	repos, err := Discover(context.Background(), []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	feat := filepath.Join(filepath.Dir(dir), "feat")
+	msgs := make(chan any, 1024)
+	c := NewWith(repos, 20*time.Millisecond, func(ctx context.Context, m any) { sendTo(ctx, msgs, m) }, Options{})
+	ups, err := c.Initial(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ups) != 1 || ups[0].Worktree.New {
+		t.Fatalf("initial: %+v", ups)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.Start(ctx)
+	t.Cleanup(func() { cancel(); c.Close() })
+	gitT(t, dir, "worktree", "add", "-q", "-b", "feat", feat)
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case m := <-msgs:
+			u, ok := m.(model.Update)
+			if !ok {
+				continue
+			}
+			if u.Worktree.Path == feat {
+				if !u.Worktree.New {
+					t.Fatalf("worktree added while running: %+v", u.Worktree)
+				}
+				return
+			}
+			if u.Worktree.New {
+				t.Fatalf("initial checkout marked new: %+v", u.Worktree)
+			}
+		case <-deadline:
+			t.Fatal("no update for the added worktree")
+		}
+	}
+}

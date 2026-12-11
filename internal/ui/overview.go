@@ -129,7 +129,7 @@ func (m *Model) worktreeLines(wt model.Worktree, w int) []string {
 		labels = append(labels, label(styleWarn, "unseen commit"))
 	}
 	if len(wt.DirtyAtStart) > 0 {
-		labels = append(labels, label(styleInfo, "dirty at start"))
+		labels = append(labels, label(styleInfo, baselineLabel(wt)))
 	}
 	if hasLast && m.now.Sub(last.End) < activeWindow {
 		labels = append(labels, label(styleGood, "active"))
@@ -334,4 +334,14 @@ func indexOf(list []string, s string) int {
 		}
 	}
 	return -1
+}
+
+// baselineLabel names a checkout's first-seen content: "dirty at start"
+// when monitoring started on a dirty checkout, "new" for a worktree created
+// while its repository was monitored (the content it was created with).
+func baselineLabel(wt model.Worktree) string {
+	if wt.New {
+		return "new"
+	}
+	return "dirty at start"
 }
