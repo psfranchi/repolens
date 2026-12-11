@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,16 +106,23 @@ func TestCodexHooksAndExecShareThread(t *testing.T) {
 		t.Fatalf("sessions %v, want the hook session_id to equal the exec thread_id", sessions)
 	}
 	tr := NewTracker()
-	var turns []string
+	var tools []string
 	for _, r := range tr.Normalize(recs) {
 		if r.Client == "codex" && lifecycle[r.Event.Kind] && sessions[r.Event.SessionID] {
 			t.Errorf("hook lifecycle event kept: %s", brief(r.Event))
 		}
-		if r.Event.Kind == KindTool && r.Client == "codex" {
-			turns = append(turns, r.Event.TurnKey)
+		if r.Event.Kind == KindTool {
+			if r.Client == "codex" {
+				t.Errorf("hook tool kept although the stream reports it: %s", brief(r.Event))
+			}
+			if !strings.Contains(r.Event.TurnKey, "#") {
+				t.Errorf("tool outside the exec turn: %s", brief(r.Event))
+			}
+			tools = append(tools, r.Event.Tool)
 		}
 	}
-	if len(turns) != 3 || turns[0] == "" || turns[0] != turns[2] || !strings.Contains(turns[0], "#") {
-		t.Fatalf("hook tools in turns %q, want the exec turn", turns)
+	// Each call once: the two patches and the rm, from the stream.
+	if !slices.Equal(tools, []string{"apply_patch", "apply_patch", "Bash"}) {
+		t.Fatalf("tool calls %q", tools)
 	}
 }

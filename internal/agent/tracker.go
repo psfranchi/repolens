@@ -316,8 +316,9 @@ func (t *Tracker) Add(recs []Record) {
 // Codex hooks and a `codex exec --json` stream can describe the same
 // thread, with different turn keys (turn_id vs the exec invocation's
 // sequence). The exec stream then owns the turn lifecycle: hook lifecycle
-// events are dropped and hook tool calls move to the exec stream's
-// current turn. A hook session_id equals the exec thread_id (confirmed
+// events are dropped, hook calls of the tools the stream reports itself
+// (execTools) are dropped so no call counts twice, and other hook tool
+// calls move to the exec stream's current turn. A hook session_id equals the exec thread_id (confirmed
 // with Codex 0.175: testdata/codex-hooks.jsonl and
 // codex-exec-hooks-run.jsonl are one run).
 //
@@ -358,7 +359,7 @@ func (t *Tracker) Normalize(recs []Record) []Record {
 					current[sk] = e.TurnKey
 				}
 			} else {
-				if lifecycle[e.Kind] {
+				if lifecycle[e.Kind] || (e.Kind == KindTool && execTools[e.Tool]) {
 					continue
 				}
 				if current[sk] != "" {
@@ -370,6 +371,10 @@ func (t *Tracker) Normalize(recs []Record) []Record {
 	}
 	return out
 }
+
+// execTools are the tools a `codex exec --json` stream reports as items
+// (file_change, command_execution): their hook calls repeat them.
+var execTools = map[string]bool{"apply_patch": true, "Bash": true}
 
 // lifecycle kinds open, close or hold a turn's window.
 var lifecycle = map[Kind]bool{

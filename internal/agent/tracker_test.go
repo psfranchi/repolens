@@ -354,12 +354,29 @@ func TestTrackerCodexExecOwnsLifecycle(t *testing.T) {
 	tr.Add([]Record{
 		ev("codex", Codex, "thr", "turn-abc", KindPrompt, 0),
 		ev("codex-exec", Codex, "thr", "1", KindPrompt, 0.1),
+		ev("codex-exec", Codex, "thr", "1", KindTool, 2.9, func(e *Event) {
+			e.Tool, e.Status, e.Paths = "apply_patch", StatusCompleted, []PathChange{{Path: "/work/repo/a.txt", Op: OpAdd}}
+		}),
 		ev("codex", Codex, "thr", "turn-abc", KindTool, 3, func(e *Event) {
 			e.Tool, e.Status, e.Paths = "apply_patch", StatusCompleted, []PathChange{{Path: "/work/repo/a.txt", Op: OpAdd}}
 		}),
+		ev("codex", Codex, "thr", "turn-abc", KindTool, 2.5, func(e *Event) { e.Tool, e.Status = "mcp__docs__search", StatusCompleted }),
 		ev("codex", Codex, "thr", "turn-abc", KindStop, 4),
 		ev("codex-exec", Codex, "thr", "1", KindStop, 20),
 	})
+	// The stream reports the patch itself: the hook's copy is dropped; a
+	// tool the stream does not report moves to the exec turn.
+	var kept []string
+	for _, r := range tr.Normalize([]Record{
+		ev("codex", Codex, "thr", "turn-abc", KindTool, 21, func(e *Event) { e.Tool = "apply_patch" }),
+		ev("codex", Codex, "thr", "turn-abc", KindTool, 21, func(e *Event) { e.Tool = "Bash" }),
+		ev("codex", Codex, "thr", "turn-abc", KindTool, 21, func(e *Event) { e.Tool = "mcp__docs__search" }),
+	}) {
+		kept = append(kept, r.Event.Tool+"@"+r.Event.TurnKey)
+	}
+	if !reflect.DeepEqual(kept, []string{"mcp__docs__search@1"}) {
+		t.Fatalf("hook tools kept %v", kept)
+	}
 	exec1 := TurnRef{Codex, "thr", "1"}
 	got, ok := tr.Observe(saveObs("o1", 3.2, "a.txt"), at(30))
 	want := Verdict{ID: "o1", Attribution: AttrReported, Source: "codex", Turns: []TurnRef{exec1}, Reported: []string{"a.txt"}}

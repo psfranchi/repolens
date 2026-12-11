@@ -126,8 +126,10 @@ against `cwd` and keeps only the headers.
 
 Correlation with `codex exec --json`: the hook `session_id` **equals** the exec stream's
 `thread.started.thread_id` (and the model-request hooks' `thread_id`). The exec stream then owns
-the turn lifecycle (`agent.Tracker.Normalize`): hook lifecycle events are dropped and hook tool
-calls move to the exec turn. Fixtures: `internal/agent/testdata/codex-hooks.jsonl` (hook payloads)
+the turn lifecycle (`agent.Tracker.Normalize`): hook lifecycle events are dropped, hook
+`apply_patch` and `Bash` calls are dropped too (the stream reports them as `file_change` and
+`command_execution` items, so each call counts once), and other hook tool calls move to the exec
+turn. Fixtures: `internal/agent/testdata/codex-hooks.jsonl` (hook payloads)
 and `codex-exec-hooks-run.jsonl` (the exec stream of the same run).
 
 Sample (sanitized, one turn):
