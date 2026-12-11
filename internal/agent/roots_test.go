@@ -50,3 +50,55 @@ func TestRootsResolveAliases(t *testing.T) {
 		t.Errorf("case alias: %q, %v", got, ok)
 	}
 }
+
+// TestRootsResolveSymlinkOut: a path lexically inside a root that resolves
+// (through a symlink in the checkout) outside every root is not in the
+// root; one resolving into another root belongs to that root.
+func TestRootsResolveSymlinkOut(t *testing.T) {
+	tmp := t.TempDir()
+	repo, other, outside := filepath.Join(tmp, "repo"), filepath.Join(tmp, "other"), filepath.Join(tmp, "outside")
+	for _, d := range []string{repo, other, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(repo, "out")); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	if err := os.Symlink(other, filepath.Join(repo, "to-other")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secret"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	roots := Roots{{Path: repo}, {Path: other}}
+	for _, p := range []string{filepath.Join(repo, "out", "secret"), filepath.Join(repo, "out", "new.txt"), filepath.Join(repo, "out")} {
+		if root, got, ok := roots.Resolve(p); ok {
+			t.Errorf("Resolve(%q) = %q in %q, want outside", p, got, root.Path)
+		}
+	}
+	root, got, ok := roots.Resolve(filepath.Join(repo, "to-other", "a.go"))
+	if !ok || root.Path != other || got != filepath.Join(other, "a.go") {
+		t.Errorf("into other root: %q, %q, %v", root.Path, got, ok)
+	}
+	if _, got, ok := roots.Resolve(filepath.Join(repo, "a.go")); !ok || got != filepath.Join(repo, "a.go") {
+		t.Errorf("plain path: %q, %v", got, ok)
+	}
+}
+
+// TestWriteRootsKeepsLivePID: a live entry keeps its monitor pid through
+// the dedup, also when the same path is registered.
+func TestWriteRootsKeepsLivePID(t *testing.T) {
+	file := filepath.Join(t.TempDir(), RootsFile)
+	if err := WriteRoots(file, Roots{{Path: "/w/a", AgentText: true}, {Path: "/w/a", LivePID: 7}, {Path: "/w/b", LivePID: 9}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadRoots(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Roots{{Path: "/w/a", AgentText: true, LivePID: 7}, {Path: "/w/b", LivePID: 9}}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("roots %+v, want %+v", got, want)
+	}
+}

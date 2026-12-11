@@ -397,6 +397,7 @@ func (in ingestInput) append(evs []agent.Event) {
 	recs := make([]agent.Record, len(evs))
 	for i, ev := range evs {
 		recs[i] = agent.NewRecord(in.client, ev)
+		recs[i].Scoped = true // every caller passes scoped events
 	}
 	dropped, err := in.spool.Append(recs)
 	if err != nil {

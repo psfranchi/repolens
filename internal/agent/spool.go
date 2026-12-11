@@ -50,6 +50,10 @@ type Record struct {
 	RecvNS int64  `json:"recv_ns"`
 	Client string `json:"client"` // claude, codex or codex-exec
 	Event  Event  `json:"event"`
+	// Scoped: ingest already dropped the event's paths outside the roots
+	// (see Roots.Resolve), so the drain keeps it as is. Records without it
+	// (older builds, written by hand) are scoped again when drained.
+	Scoped bool `json:"scoped,omitempty"`
 }
 
 // NewRecord wraps an event received by client.

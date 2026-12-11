@@ -535,3 +535,47 @@ func TestAttributorDropsPathsOutsideRoots(t *testing.T) {
 		t.Fatalf("paths %+v, want %+v", got, want)
 	}
 }
+
+// Without readable roots a drain cannot scope legacy (unscoped) records:
+// their batch waits in the spool, nothing is stored unfiltered, and it is
+// stored, scoped, once roots are readable again.
+func TestAttributorDefersUnscopedWithoutRoots(t *testing.T) {
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	fs := newFakeAgentStore()
+	spool := agent.SpoolIn(t.TempDir())
+	a := newAttributor(fs, spool, func(any) {})
+	a.now = func() time.Time { return now }
+	readable := false
+	a.roots = func() (agent.Roots, bool) { return agent.Roots{{Path: "/work/repo"}}, readable }
+	spool.Append([]agent.Record{claudeRecord(agent.KindTool, now, "/work/repo/a.go", "/home/u/.ssh/config")})
+	a.drain(context.Background(), true)
+	if len(fs.ingested) != 0 {
+		t.Fatalf("stored %+v without roots", fs.ingested)
+	}
+	if q, _ := filepath.Glob(filepath.Join(spool.Dir, agent.QuarantineDir, "*")); len(q) != 0 {
+		t.Fatalf("deferred batch quarantined: %v", q)
+	}
+	readable = true
+	a.drain(context.Background(), true)
+	if len(fs.ingested) != 1 || len(fs.ingested[0].Event.Paths) != 1 || fs.ingested[0].Event.Paths[0].Path != "/work/repo/a.go" {
+		t.Fatalf("stored %+v, want the batch scoped once roots are back", fs.ingested)
+	}
+}
+
+// Records ingest already scoped are stored as written, whatever roots.json
+// says at drain time.
+func TestAttributorKeepsScopedRecords(t *testing.T) {
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	fs := newFakeAgentStore()
+	spool := agent.SpoolIn(t.TempDir())
+	a := newAttributor(fs, spool, func(any) {})
+	a.now = func() time.Time { return now }
+	a.roots = func() (agent.Roots, bool) { return nil, false }
+	r := claudeRecord(agent.KindTool, now, "/work/wt/a.go")
+	r.Scoped = true
+	spool.Append([]agent.Record{r})
+	a.drain(context.Background(), true)
+	if len(fs.ingested) != 1 || len(fs.ingested[0].Event.Paths) != 1 {
+		t.Fatalf("stored %+v, want the scoped record as written", fs.ingested)
+	}
+}

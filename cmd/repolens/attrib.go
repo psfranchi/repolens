@@ -152,21 +152,35 @@ func (a *attributor) restore(ctx context.Context) {
 	a.tracker.Restore(states)
 }
 
-// scope drops reported paths outside the current roots, as ingest does:
-// lines spooled before ingest scoped paths, or by hand, must not store
-// them either. Without readable roots the lines are kept as ingest wrote
-// them.
-func (a *attributor) scope(recs []agent.Record) {
+// errRootsUnreadable defers a batch holding records ingest did not scope
+// while roots.json cannot be read: they stay in the spool, never stored
+// unfiltered.
+var errRootsUnreadable = errors.New("roots.json unreadable: spooled events wait until it is")
+
+// scope drops reported paths outside the current roots, as ingest does, in
+// records ingest did not scope (spooled by an older build or by hand).
+// Records marked scoped are kept as ingest wrote them: a later roots
+// rewrite must not strip their paths.
+func (a *attributor) scope(recs []agent.Record) error {
 	if a.roots == nil {
-		return
+		return nil
 	}
-	roots, ok := a.roots()
-	if !ok {
-		return
-	}
+	var roots agent.Roots
+	loaded := false
 	for i := range recs {
+		if recs[i].Scoped {
+			continue
+		}
+		if !loaded {
+			rs, ok := a.roots()
+			if !ok {
+				return errRootsUnreadable
+			}
+			roots, loaded = rs, true
+		}
 		scopeEvent(roots, &recs[i].Event)
 	}
+	return nil
 }
 
 // drain records spooled events, feeds them to the tracker, shows the turns
@@ -176,7 +190,9 @@ func (a *attributor) scope(recs []agent.Record) {
 func (a *attributor) drain(ctx context.Context, attribute bool) {
 	var refs []store.TurnRef
 	st, err := a.spool.Drain(a.now(), func(recs []agent.Record) error {
-		a.scope(recs)
+		if err := a.scope(recs); err != nil {
+			return err
+		}
 		recs = a.tracker.Normalize(recs) // store and tracker agree on turns
 		if _, err := a.store.IngestEvents(ctx, recs); err != nil {
 			if store.IsDataError(err) { // only the batch's own fault counts toward quarantine

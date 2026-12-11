@@ -17,6 +17,10 @@ const RootsFile = "roots.json"
 type Root struct {
 	Path      string `json:"path"`
 	AgentText bool   `json:"agent_text,omitempty"` // prompt/response text opted in
+	// LivePID is the monitor watching this checkout now (a path given to
+	// `repolens <path>` or a worktree it enrolled), 0 for a registry entry.
+	// Other writers keep the entry while that process runs.
+	LivePID int `json:"live_pid,omitempty"`
 }
 
 // Roots is the list `repolens ingest` filters events with.
@@ -46,16 +50,18 @@ func (r Roots) Match(dir string) (Root, bool) {
 // path. p may name the root through another path: a symlink (on either
 // side; both are resolved with EvalSymlinks as far as they exist) or a
 // different case on a case-insensitive file system (an ancestor of p is
-// the root's directory, by file identity).
+// the root's directory, by file identity). Containment is physical: a
+// path lexically inside a root that resolves, through a symlink, outside
+// it is judged by where it resolves.
 func (r Roots) Resolve(p string) (Root, string, bool) {
 	if p == "" {
 		return Root{}, "", false
 	}
 	p = filepath.Clean(p)
-	if root, _, ok := r.longest(p, func(root Root) string { return filepath.Clean(root.Path) }); ok {
+	cp := canonical(p)
+	if root, _, ok := r.longest(p, func(root Root) string { return filepath.Clean(root.Path) }); ok && inside(canonical(root.Path), cp) {
 		return root, p, true
 	}
-	cp := canonical(p)
 	if root, rp, ok := r.longest(cp, func(root Root) string { return canonical(root.Path) }); ok {
 		return root, under(root.Path, cp[len(rp):]), true
 	}
@@ -69,7 +75,8 @@ func (r Roots) longest(p string, spell func(Root) string) (best Root, rp string,
 			continue
 		}
 		if sp := spell(root); inside(sp, p) && (!found || len(sp) > len(rp)) {
-			best, rp, found = Root{Path: filepath.Clean(root.Path), AgentText: root.AgentText}, sp, true
+			best, rp, found = root, sp, true
+			best.Path = filepath.Clean(root.Path)
 		}
 	}
 	return best, rp, found
@@ -88,7 +95,9 @@ func (r Roots) sameDir(p string) (Root, string, bool) {
 		if fi, err := os.Stat(a); err == nil {
 			for i, root := range r {
 				if stats[i] != nil && os.SameFile(fi, stats[i]) {
-					return Root{Path: filepath.Clean(root.Path), AgentText: root.AgentText}, under(root.Path, p[len(a):]), true
+					found := root
+					found.Path = filepath.Clean(root.Path)
+					return found, under(root.Path, p[len(a):]), true
 				}
 			}
 		}
@@ -130,19 +139,25 @@ func inside(root, dir string) bool {
 }
 
 // WriteRoots replaces the roots file atomically (0600): sorted, one entry
-// per path, agent text on if any duplicate had it.
+// per path, agent text on if any duplicate had it, the first live pid of
+// its duplicates.
 func WriteRoots(file string, roots Roots) error {
-	byPath := map[string]bool{}
+	byPath := map[string]Root{}
 	for _, r := range roots {
 		if r.Path == "" {
 			continue
 		}
 		p := filepath.Clean(r.Path)
-		byPath[p] = byPath[p] || r.AgentText
+		e := byPath[p]
+		e.Path, e.AgentText = p, e.AgentText || r.AgentText
+		if e.LivePID == 0 {
+			e.LivePID = r.LivePID
+		}
+		byPath[p] = e
 	}
 	out := make(Roots, 0, len(byPath))
-	for p, text := range byPath {
-		out = append(out, Root{Path: p, AgentText: text})
+	for _, e := range byPath {
+		out = append(out, e)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	b, err := json.MarshalIndent(out, "", "  ")
