@@ -375,7 +375,31 @@ func (m *Model) filesWhat(a model.Activity, room int) string {
 	if s := join(displayPath); ansi.StringWidth(s) <= room {
 		return s
 	}
-	return join(func(f string) string { return displayPath(path.Base(f)) })
+	tails := uniqueTails(a.Files)
+	return join(func(f string) string { return displayPath(tails[f]) })
+}
+
+// uniqueTails maps each path to its shortest tail of segments no other
+// path ends with: the base name, unless two share it
+// (".agents/skills/x/SKILL.md", ".claude/skills/y/SKILL.md" → "x/SKILL.md",
+// "y/SKILL.md").
+func uniqueTails(paths []string) map[string]string {
+	tail := func(p string, k int) string {
+		parts := strings.Split(p, "/")
+		return strings.Join(parts[max(len(parts)-k, 0):], "/")
+	}
+	out := map[string]string{}
+	for _, p := range paths {
+		n := strings.Count(p, "/") + 1
+		for k := 1; k <= n; k++ {
+			t := tail(p, k)
+			if k == n || !slices.ContainsFunc(paths, func(o string) bool { return o != p && (o == t || strings.HasSuffix(o, "/"+t)) }) {
+				out[p] = t
+				break
+			}
+		}
+	}
+	return out
 }
 
 // versionsOf is " v3" (" v3–v5" for several) for the versions an activity

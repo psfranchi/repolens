@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -98,5 +99,15 @@ func TestMultiFileSaveRow(t *testing.T) {
 	mustContain(t, m, "├── file     docs/chat-handoff.md v1", "└── file     docs/workflow.md v2")
 	if strings.Contains(screenText(m), "version  v1 of") {
 		t.Errorf("version children repeat the files:\n%s", screenText(m))
+	}
+}
+
+// Base names that two files share keep the directories that tell them apart.
+func TestUniqueTails(t *testing.T) {
+	got := uniqueTails([]string{".agents/skills/qd/SKILL.md", ".claude/skills/qd/SKILL.md", ".cursor/skills/x/SKILL.md", "AGENTS.md", "docs/AGENTS.md"})
+	want := map[string]string{".agents/skills/qd/SKILL.md": ".agents/skills/qd/SKILL.md", ".claude/skills/qd/SKILL.md": ".claude/skills/qd/SKILL.md",
+		".cursor/skills/x/SKILL.md": "x/SKILL.md", "AGENTS.md": "AGENTS.md", "docs/AGENTS.md": "docs/AGENTS.md"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q", got)
 	}
 }
