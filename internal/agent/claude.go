@@ -101,7 +101,7 @@ func claudeTool(ev *Event, p claudePayload, opt Options) {
 	var in claudeToolInput
 	_ = json.Unmarshal(p.ToolInput, &in) // absent or odd input: no paths, no summary
 	if in.Command != "" {
-		ev.Summary, ev.GitCommit = ShellSummary(in.Command, ev.Cwd), gitCommit.MatchString(in.Command)
+		ev.Summary, ev.GitCommit = ShellSummary(in.Command, ev.Cwd), gitCommit.MatchString(scanPrefix(in.Command))
 	}
 	if in.Description != "" {
 		ev.Summary = Description(in.Description, ev.Cwd)

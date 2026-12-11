@@ -32,13 +32,14 @@ type Options struct {
 // monkey=banana stays.
 const secretNames = `(?:(?i:token|secret|passwd|password|pass|pwd|credentials?|auth|private|api[_-]?key|access[_-]?key|client[_-]?secret|[_-]key)|KEY)`
 
-// secretPatterns are best-effort: well-known token shapes, secret-looking
-// names given a value (`=`, `:`, flags) and credentials in URLs and
-// headers. Order matters: headers before the bare bearer rule.
-var secretPatterns = []struct {
+type secretPattern struct {
 	re   *regexp.Regexp
 	repl string
-}{
+}
+
+// shapePatterns are well-known token shapes and URL credentials, masked
+// anywhere (commit messages included).
+var shapePatterns = []secretPattern{
 	// Private key blocks: the rest of the text after BEGIN when no END.
 	{regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`), redacted},
 	{regexp.MustCompile(`eyJ[A-Za-z0-9_\-]{5,}\.eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]*`), redacted}, // JWT
@@ -51,25 +52,48 @@ var secretPatterns = []struct {
 	{regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{30,}`), redacted},
 	{regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}`), redacted},
 	{regexp.MustCompile(`xox[bpas]-[A-Za-z0-9\-]+`), redacted},
-	// Authorization: <scheme> <credentials>, then a bare bearer token.
-	{regexp.MustCompile(`(?i)(authorization\s*:\s*)((?:basic|bearer|token|digest|negotiate)\s+)?[A-Za-z0-9._~+/=\-]+`), "${1}${2}" + redacted},
-	{regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=\-]+`), "${1}" + redacted},
-	// --token X, --api-key=X, --password X ...
-	{regexp.MustCompile(`(?i)(--(?:[a-z0-9]+[_-])*(?:token|api[_-]?key|secret|password|passwd|auth)(?:=|\s+))("[^"]*"|'[^']*'|[^\s"']+)`), "${1}" + redacted},
-	// mysql -pSECRET, docker login -p SECRET (-P is a port).
-	{regexp.MustCompile(`(\b(?:mysql|mariadb|mysqldump|mysqladmin)\b[^|;&]*?\s-p)([^\s|;&]+)`), "${1}" + redacted},
-	{regexp.MustCompile(`(\bdocker\s+login\b[^|;&]*?\s-p\s*)([^\s|;&]+)`), "${1}" + redacted},
-	// curl -u user:pass, --user user:pass (the user stays).
-	{regexp.MustCompile(`((?:^|\s)(?:-u|--user)(?:=|\s*))([^\s:'"]+):([^\s'"]+)`), "${1}${2}:" + redacted},
-	// NAME=value, NAME: value, "name": "value".
-	{regexp.MustCompile(`(\b[A-Za-z0-9_.\-]*` + secretNames + `["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',;]+)`), "${1}" + redacted},
 	// URL userinfo, up to the last @ before the path.
 	{regexp.MustCompile(`(://)[^/\s@]*:[^/\s]*@`), "${1}" + redacted + "@"},
 }
 
-// Redact replaces secret-looking substrings.
+// bearer is a bare bearer token.
+var bearer = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=\-]+`)
+
+// quotedValue is a shell value: quoted, or a run of non-space characters
+// and backslash escapes.
+const quotedValue = `("[^"]*"|'[^']*'|(?:\\.|[^\s"'|;&])+)`
+
+// textPatterns are best-effort, for free text (prompts, responses,
+// descriptions): secret-looking names given a value (`=`, `:`, flags),
+// credentials of well-known commands and headers. Commands go through the
+// shell-aware redactCommand instead. Order matters: headers before the
+// bare bearer rule.
+var textPatterns = []secretPattern{
+	// Authorization: <scheme> <credentials>, the whole value (Digest has
+	// several fields), then a bare bearer token.
+	{regexp.MustCompile(`(?i)(authorization\s*:\s*)((?:basic|bearer|token|digest|negotiate|ntlm)\s+)?[^\s'"](?:[^\n'"]|['"][^\s'"])*`), "${1}${2}" + redacted},
+	{bearer, "${1}" + redacted},
+	// --token X, --api-key=X, --password X ...
+	{regexp.MustCompile(`(?i)(--(?:[a-z0-9]+[_-])*(?:token|api[_-]?key|secret|password|passwd|auth)(?:=|\s+))` + quotedValue), "${1}" + redacted},
+	// mysql -pSECRET, docker login -p SECRET, curl -u user:pass (-P is a port).
+	{regexp.MustCompile(`(\b(?:mysql|mariadb|mysqldump|mysqladmin)\b[^|;&\n]*?\s-p)` + quotedValue), "${1}" + redacted},
+	{regexp.MustCompile(`(\bdocker\s+login\b[^|;&\n]*?\s-p\s*)` + quotedValue), "${1}" + redacted},
+	{regexp.MustCompile(`(\b(?:curl|wget)\b[^|;&\n]*?\s(?:-u|--user)(?:=|\s*))` + quotedValue), "${1}" + redacted},
+	// NAME=value, NAME: value, "name": "value".
+	{regexp.MustCompile(`(\b[A-Za-z0-9_.\-]*` + secretNames + `["']?\s*[:=]\s*)` + quotedValue), "${1}" + redacted},
+}
+
+// Redact replaces secret-looking substrings of free text.
 func Redact(s string) string {
-	for _, p := range secretPatterns {
+	for _, p := range textPatterns {
+		s = p.re.ReplaceAllString(s, p.repl)
+	}
+	return redactShapes(s)
+}
+
+// redactShapes masks well-known token shapes and URL credentials.
+func redactShapes(s string) string {
+	for _, p := range shapePatterns {
 		s = p.re.ReplaceAllString(s, p.repl)
 	}
 	return s
@@ -85,17 +109,49 @@ func oneLine(s string) string {
 	return stripControls(strings.Join(strings.Fields(s), " "), false)
 }
 
+// scanLimit bounds the bytes of a command any summary looks at: a summary
+// keeps MaxCommand runes, so the rest is never shown (an 8 MiB one-line
+// command costs no more than its first bytes).
+const scanLimit = 4 << 10
+
+// scanPrefix is s cut to at most scanLimit bytes (on a rune boundary).
+func scanPrefix(s string) string { return truncateBytes(s, scanLimit) }
+
+// commandLine is what a summary keeps of a command: its first line, up to
+// a heredoc (`<<`: what follows is file content), within scanLimit bytes.
+// cut reports that the limit cut it: then its last, partial word is
+// dropped, so a secret crossing the limit is not kept in part.
+func commandLine(s string) (line string, cut bool) {
+	line = scanPrefix(s)
+	cut = len(line) < len(s)
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line, cut = line[:i], false
+	}
+	if i := strings.Index(line, "<<"); i >= 0 {
+		line, cut = line[:i], false
+	}
+	if cut {
+		line = line[:max(strings.LastIndexAny(line, " \t"), 0)]
+	}
+	return line, cut
+}
+
 // Command is a shell command or error as an event keeps it: its first
-// line only, up to a heredoc (`<<`: what follows is file content), no
-// control characters, redacted, at most MaxCommand runes.
+// line only, up to a heredoc, no control characters, redacted (shell
+// aware), at most MaxCommand runes.
 func Command(s string) string {
-	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
-		s = s[:i]
+	line, cut := commandLine(s)
+	return summarize(line, cut)
+}
+
+// summarize is a command line redacted, on one line, at most MaxCommand
+// runes; cut marks a line cut short.
+func summarize(line string, cut bool) string {
+	out := oneLine(redactCommand(line))
+	if cut {
+		out = strings.TrimSpace(out + " …")
 	}
-	if i := strings.Index(s, "<<"); i >= 0 {
-		s = s[:i]
-	}
-	return truncateRunes(Redact(oneLine(s)), MaxCommand)
+	return truncateRunes(out, MaxCommand)
 }
 
 // leadingCd matches a command's leading `cd <dir> &&`: agents prefix
@@ -105,14 +161,25 @@ var leadingCd = regexp.MustCompile(`^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*`)
 // ShellSummary is a shell command as a tool summary: without a leading
 // `cd <dir> &&`, paths under cwd relative, then as Command keeps it.
 func ShellSummary(cmd, cwd string) string {
-	return relative(Command(leadingCd.ReplaceAllString(cmd, "")), cwd)
+	line, cut := commandLine(cmd)
+	return relative(summarize(leadingCd.ReplaceAllString(line, ""), cut), cwd)
 }
 
 // Description is an agent's own description of a tool call (metadata, not
 // file content) as a summary: one line, redacted, paths under cwd
 // relative, at most MaxDescription runes.
 func Description(s, cwd string) string {
-	return truncateRunes(relative(Redact(oneLine(s)), cwd), MaxDescription)
+	return truncateRunes(relative(Redact(oneLine(dropPartialWord(s, scanLimit))), cwd), MaxDescription)
+}
+
+// dropPartialWord is s cut to at most n bytes; when cut, without its last
+// (partial) word, so a secret crossing the cut is not kept in part.
+func dropPartialWord(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = truncateBytes(s, n)
+	return s[:max(strings.LastIndexAny(s, " \t\n"), 0)] + " …"
 }
 
 // relative drops cwd + "/" from paths in s (the checkout reads as relative
@@ -136,7 +203,7 @@ func relative(s, cwd string) string {
 // characters other than newline and tab, redacted, at most MaxText bytes
 // (on a rune boundary).
 func Text(s string) string {
-	s = Redact(stripControls(s, true))
+	s = Redact(stripControls(dropPartialWord(s, 2*MaxText), true))
 	if len(s) <= MaxText {
 		return s
 	}
@@ -187,12 +254,24 @@ func truncateBytes(s string, n int) string {
 	return s[:n]
 }
 
+// truncateRunes cuts s to at most n runes, the last one "…", without
+// converting all of s.
 func truncateRunes(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
+	i, count := 0, 0
+	for i < len(s) && count < n {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		count++
+	}
+	if i == len(s) {
 		return s
 	}
-	r := []rune(s)
-	return string(r[:n-1]) + "…"
+	i = 0
+	for count = 0; count < n-1; count++ {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+	}
+	return s[:i] + "…"
 }
 
 // absPath makes p absolute against cwd and cleans it ("" stays "").

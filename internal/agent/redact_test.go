@@ -40,8 +40,8 @@ func TestRedactShapes(t *testing.T) {
 		{"mariadb -p" + pass, "mariadb -p[REDACTED]"},
 		{"mysql -P 3306 -p db", "mysql -P 3306 -p db"}, // port, and -p alone prompts
 		{"docker login -u bob -p " + pass + " reg", "docker login -u bob -p [REDACTED] reg"},
-		{"curl -u admin:" + pass + " https://x", "curl -u admin:[REDACTED] https://x"},
-		{"curl --user admin:" + pass + " x", "curl --user admin:[REDACTED] x"},
+		{"curl -u admin:" + pass + " https://x", "curl -u [REDACTED] https://x"}, // the whole value
+		{"curl --user admin:" + pass + " x", "curl --user [REDACTED] x"},
 		// Headers and token shapes.
 		{"curl -H 'Authorization: Basic " + b64 + "' x", "curl -H 'Authorization: Basic [REDACTED]' x"},
 		{"curl -H 'authorization: token " + b64 + "' x", "curl -H 'authorization: token [REDACTED]' x"},
