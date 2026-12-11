@@ -119,6 +119,11 @@ disk under `.codex/` and `.agents/hooks/` (ignored ones included) is a regular f
 `main`'s version, and no file is missing or extra. Index flags (`skip-worktree`,
 `assume-unchanged`) and `.gitignore` hide nothing; links and `__pycache__/` directories (Python
 imports bytecode from them) always count as changes, and herdr-crew writes no bytecode there itself.
+One exception: right before the check, in the verified toplevel only, `.agents/hooks/__pycache__/`
+is removed when it is a real directory (not a link, reached through no link) holding only regular
+`*.pyc` files. Claude Code recreates it on every hook run (the hooks import `_hooklib`); it is a
+regenerable cache, and removing it also removes any planted bytecode. Anything else in it, or a
+`__pycache__` elsewhere under the hook dirs, is left in place and withholds the bypass.
 Otherwise spawn prints a warning naming the changed paths and leaves Codex's own hook trust review
 on (the folder trust and `-a never` stay). This stops an agent that can only edit files from
 planting a hook that the next spawned Codex would run unreviewed, outside its sandbox.
@@ -130,6 +135,6 @@ pane inherits herdr's environment, which crew cannot clean, so any `GIT_*` in th
 environment withholds the bypass there.
 
 Residual risk: the bypass also covers the user-level `~/.codex/hooks.json` (anything that can write
-it runs code on every spawn) and hooks committed to `main` itself are trusted as they are. A hook
-run by Claude Code may leave `.agents/hooks/__pycache__/` behind, which withholds the bypass until
-it is removed.
+it runs code on every spawn) and hooks committed to `main` itself are trusted as they are. The
+`.agents/hooks/__pycache__/` that Claude Code hook runs leave behind no longer withholds the bypass
+(see above); a cache holding anything but regular `*.pyc` files still does, until removed by hand.

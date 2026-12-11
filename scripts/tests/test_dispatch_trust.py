@@ -127,11 +127,55 @@ class TrustGuard(unittest.TestCase):
 
     # --- round 2 #1: bytes and file types on disk, whatever the index says ----------
 
-    def test_pycache_dir_drops_bypass(self):
-        # Ignored by .gitignore, but Python imports bytecode from it.
-        (self.main / ".agents" / "hooks" / "__pycache__").mkdir()
-        (self.main / ".agents" / "hooks" / "__pycache__" / "x.pyc").write_bytes(b"\0")
+    def test_pyc_only_pycache_is_removed_and_keeps_bypass(self):
+        # Claude Code's hook runs recreate it; it is a cache, so the guard removes it.
+        cache = self.main / ".agents" / "hooks" / "__pycache__"
+        cache.mkdir()
+        (cache / "_hooklib.cpython-312.pyc").write_bytes(b"\0")
+        (cache / "guard.cpython-312.pyc").write_bytes(b"\0")
+        self.assertIn(BYPASS, self.trust(self.main))
+        self.assertFalse(os.path.lexists(cache))
+        self.assertEqual(self.warnings, [])
+
+    def test_pycache_with_other_file_drops_bypass(self):
+        cache = self.main / ".agents" / "hooks" / "__pycache__"
+        cache.mkdir()
+        (cache / "x.pyc").write_bytes(b"\0")
+        (cache / "evil.py").write_text("print('x')\n")
         self.assert_trust_without_bypass(self.main, "__pycache__")
+        self.assertTrue((cache / "x.pyc").exists())  # left alone
+
+    def test_pycache_with_linked_pyc_drops_bypass(self):
+        cache = self.main / ".agents" / "hooks" / "__pycache__"
+        cache.mkdir()
+        target = self.tmp / "keep.pyc"
+        target.write_bytes(b"\0")
+        (cache / "x.pyc").symlink_to(target)
+        self.assert_trust_without_bypass(self.main, "__pycache__")
+        self.assertTrue(target.exists())
+
+    def test_pycache_symlink_drops_bypass(self):
+        real = self.tmp / "cache-real"
+        real.mkdir()
+        (real / "x.pyc").write_bytes(b"\0")
+        (self.main / ".agents" / "hooks" / "__pycache__").symlink_to(real)
+        self.assert_trust_without_bypass(self.main, "__pycache__")
+        self.assertTrue((real / "x.pyc").exists())  # never followed
+
+    def test_nested_pycache_still_drops_bypass(self):
+        (self.main / ".agents" / "hooks" / "sub" / "__pycache__").mkdir(parents=True)
+        (self.main / ".agents" / "hooks" / "sub" / "__pycache__" / "x.pyc").write_bytes(b"\0")
+        self.assert_trust_without_bypass(self.main, "sub/__pycache__")
+
+    def test_pycache_under_linked_hooks_dir_is_not_touched(self):
+        real = self.tmp / "hooks-real"
+        (self.main / ".agents" / "hooks").rename(real)
+        (self.main / ".agents" / "hooks").symlink_to(real)
+        (real / "__pycache__").mkdir()
+        (real / "__pycache__" / "x.pyc").write_bytes(b"\0")
+        self.assertFalse(h.clear_hook_pycache(self.main))
+        self.assertTrue((real / "__pycache__" / "x.pyc").exists())
+        self.assert_trust_without_bypass(self.main, ".agents/hooks")
 
     def test_skip_worktree_change_drops_bypass(self):
         git(self.main, "update-index", "--skip-worktree", ".agents/hooks/guard.py")

@@ -565,6 +565,46 @@ def hook_changes(top: Path) -> "list[str] | None":
     return changed
 
 
+HOOK_PYCACHE = (".agents", "hooks", "__pycache__")
+
+
+def clear_hook_pycache(top: Path) -> bool:
+    """Remove ``.agents/hooks/__pycache__`` of verified toplevel ``top`` when it holds only
+    regular ``*.pyc`` files: Claude Code recreates it on every hook run (the hooks import
+    ``_hooklib``), and it is a regenerable cache, so removing it also drops any planted
+    bytecode. Links on the way, other entries or errors leave it in place (``hook_changes``
+    then flags it). True = no cache left."""
+    cur = top
+    for part in HOOK_PYCACHE[:-1]:  # never walk through a linked .agents or hooks dir
+        cur = cur / part
+        if cur.is_symlink() or not cur.is_dir():
+            return not cur.is_symlink() and not cur.exists()
+    cache = cur / HOOK_PYCACHE[-1]
+    if not os.path.lexists(cache):
+        return True
+    try:
+        fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return False  # a link or not a dir
+    try:
+        names = os.listdir(fd)
+        for name in names:
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not (name.endswith(".pyc") and stat.S_ISREG(st.st_mode)):
+                return False
+        for name in names:
+            os.unlink(name, dir_fd=fd)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    try:
+        os.rmdir(cache)
+    except OSError:
+        return False
+    return True
+
+
 def codex_trust_args(cwd: Path, env: dict, warn: "Callable[[str], None] | None" = None,
                      anchor: "Path | None" = None) -> list:
     """The trust flags of ``codex_trust``."""
@@ -607,6 +647,7 @@ def codex_trust(cwd: Path, env: dict, warn: "Callable[[str], None] | None" = Non
         say(f"codex trust: the agent inherits {', '.join(inherited)}, which can point its hooks at "
             f"another checkout; not bypassing Codex hook trust, review the hooks in Codex if it asks")
         return args, top
+    clear_hook_pycache(top)  # Claude's hook bytecode; anything else there stays a change
     changes = hook_changes(top)
     if changes == []:
         return [*args, "--dangerously-bypass-hook-trust"], top
