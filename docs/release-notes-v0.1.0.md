@@ -3,8 +3,10 @@
 First public release. RepoLens is a local-first terminal monitor for Git repositories, worktrees
 and coding-agent activity: leave it in a pane while Claude Code or Codex work, and see which
 checkout changed, which files and versions, which agent turn reported each change (and which
-changes nobody reported), the exact hunk, and whether it was committed. It makes no network
-calls; everything stays on your machine.
+changes nobody reported), the exact hunk, and whether it was committed. Everything stays on your
+machine: RepoLens makes no network calls of its own and runs git with lazy object fetching off
+(`GIT_NO_LAZY_FETCH=1`, effective with git 2.44 or newer; older git can still fetch a missing
+object of a partial clone). See [Security](https://github.com/psfranchi/repolens#security).
 
 ## Features
 
@@ -18,15 +20,22 @@ narrow pane.
 followed. Status comes from git's machine-readable output (`status --porcelain=v2`,
 `worktree list --porcelain`). Filesystem events (inotify) wake a checkout within about 0.2 s;
 it falls back to polling, labelled, when inotify is unavailable or its limit is reached. A
-monitored checkout's own git config is untrusted: filters, diff drivers, fsmonitor and pagers
-it defines never run.
+monitored checkout's own git config is untrusted: the filters, diff drivers, fsmonitor and pagers
+it defines are neutralised before every git call, except for a window of a few milliseconds
+between that check and the call, which a sandboxed agent rewriting `.git/config` could race
+(see [Security](https://github.com/psfranchi/repolens#security) for the race and the
+mitigation). `repolens <path>...` watches unregistered checkouts while it runs; they are
+monitored (snapshots and agent events) like registered ones for that session.
 
 **History and review (M3).** A local SQLite history of observations, file versions (`v1`, `v2`,
 ...) with bounded content snapshots, commits and review marks. Old diffs stay as they were
 (frozen); `r` marks a version reviewed and newer ones stay unread; branch switches, amends,
 rewrites and resets are labelled; time RepoLens was not running is marked as a gap. Retention
-(30 days by default), `repolens purge`, `repolens remove --purge`. Secret-looking files (`.env`,
-keys, credentials, ...) are never snapshotted.
+(30 days by default), `repolens purge`, `repolens remove --purge`. Files whose name matches the
+snapshot exclusions are not snapshotted: filename patterns (defaults include `.env`, `.env.*`,
+`*.pem`, `*.key`, `id_rsa*`, `*credentials*`, `*secret*.json`, `.ssh/`, `.aws/`; full list in
+the [README](https://github.com/psfranchi/repolens#privacy)), configurable with `snapshots.exclude` and
+`snapshots.exclude_defaults`. A secret in an ordinarily named file is snapshotted.
 
 **Agents (M4–M5).** `repolens hooks install --client claude|codex` adds RepoLens to Claude Code
 and Codex hook configs (your own entries are kept; a backup is written). Hooks spool events in
@@ -43,15 +52,21 @@ binaries with checksums.
 
 ## Install
 
-Download `repolens_v0.1.0_linux_amd64` (or `_arm64`) and `SHA256SUMS`, then:
+Download `repolens_v0.1.0_linux_amd64` (or `repolens_v0.1.0_linux_arm64` on `aarch64`) and
+`SHA256SUMS`, then:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
-install -m 755 repolens_v0.1.0_linux_amd64 ~/.local/bin/repolens   # the name must be repolens
+install -D -m 0755 repolens_v0.1.0_linux_amd64 ~/.local/bin/repolens   # arm64: repolens_v0.1.0_linux_arm64
 repolens --version
 ```
 
-From source (Go 1.27+): `go install github.com/psfranchi/repolens/cmd/repolens@latest`.
+The installed name must be `repolens`, or a symlink named `repolens` pointing at the versioned
+file. `~/.local/bin` must be on your `PATH` (`export PATH="$HOME/.local/bin:$PATH"` in your
+shell profile).
+
+From source (Go 1.27.4 or newer, per `go.mod`):
+`go install github.com/psfranchi/repolens/cmd/repolens@latest`.
 
 Then: `repolens add .` in a checkout, and `repolens`.
 
@@ -72,16 +87,22 @@ Remove with `repolens hooks remove --client claude` / `--client codex`.
 
 ## Privacy
 
-- Stored by default: what RepoLens observes in the checkouts you added (file versions, bounded
-  snapshots, commits, review marks) and agent metadata (session and turn ids, tool names,
-  status, timings, reported paths inside your checkouts, a short redacted summary per tool call).
-- Never stored: agent file contents, edit strings, patch bodies, command output, paths outside
-  your checkouts, events from checkouts you did not add.
+- Stored by default: what RepoLens observes in monitored checkouts (the ones you added, and those
+  a running `repolens <path>...` session watches): file versions, bounded snapshots (except files
+  matching the exclusion patterns), commits, review marks, and agent metadata (session and turn
+  ids, tool names, status, timings, reported paths inside monitored checkouts, a short redacted
+  summary per tool call).
+- Never stored: agent file contents, edit strings, patch bodies, command output, reported paths
+  outside monitored checkouts (judged by resolved path, so a symlink leading out counts as
+  outside), events from checkouts that are not monitored.
 - Opt-in per repository: prompt and response text (`repolens agent-text <path> on`; redacted,
   at most 4 KiB each).
-- Redaction is best effort: common token shapes and secret-looking assignments are masked, an
+- Redaction is best effort: common token shapes (distinctive ones such as `ghp_`, `sk-ant-` or
+  `AKIA` keys also when glued to other text) and secret-looking assignments are masked, an
   unusual shape can slip through. Avoid secrets on command lines.
 - Purge any time: `repolens purge --all | --older-than D | --repo X` (dry run without `--yes`).
+  `--all` also deletes agent events still queued in the spool and its quarantine; `--older-than`
+  and `--repo` cover the database only.
 
 ## Known limits
 
@@ -101,6 +122,9 @@ Remove with `repolens hooks remove --client claude` / `--client codex`.
   event can be lost.
 - **Interactive Claude interrupts** (Esc during a turn) are handled from the documented hook
   shape only; no real capture was available. Report a turn that stays "running".
-- **The hook binary must be named `repolens`.** `hooks install` refuses another name, because
-  entries pointing at it would not be recognised later by `status` or `remove`.
+- **The hook binary must be named `repolens`** (or be run through a symlink named `repolens`).
+  `hooks install` refuses another name, because entries pointing at it would not be recognised
+  later by `status` or `remove`.
+- **Partial clones on git older than 2.44** can fetch a missing object from their promisor
+  remote when RepoLens reads it: `GIT_NO_LAZY_FETCH` needs git 2.44.
 - One monitor per history database; use `--db` for a separate one.

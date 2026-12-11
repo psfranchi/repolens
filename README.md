@@ -6,21 +6,28 @@ RepoLens is a local-first terminal monitor for Git repositories, worktrees and c
 activity (Claude Code, Codex). Leave it running in a pane while agents work: it shows which
 checkout changed, which files and versions, which agent turn reported each change and which
 changes nobody reported, opens the exact hunk, and tells whether it was committed. Everything
-stays on your machine; it makes no network calls.
+stays on your machine: RepoLens makes no network calls of its own and stops git from fetching
+missing objects lazily (see [Security](#security) for the limits).
 
 ## Install
 
 Linux (amd64, arm64) release binaries are on the GitHub releases page. Download the binary for
-your machine and `SHA256SUMS`, check it, and install it **as `repolens`** (hook entries are only
-recognised under that name):
+your machine (`uname -m`: `x86_64` → `amd64`, `aarch64` → `arm64`) and `SHA256SUMS`, check it,
+and install it **as `repolens`** (hook entries are only recognised under that name):
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
-install -m 755 repolens_v0.1.0_linux_amd64 ~/.local/bin/repolens
+install -D -m 0755 repolens_v0.1.0_linux_amd64 ~/.local/bin/repolens   # arm64: repolens_v0.1.0_linux_arm64
 repolens --version
 ```
 
-Or build from source (Go 1.27+; macOS and Windows build too, untested):
+`~/.local/bin` must be on your `PATH` (add `export PATH="$HOME/.local/bin:$PATH"` to your shell
+profile if `repolens` is not found). A symlink named `repolens` to a versioned file also works
+(`ln -s repolens_v0.1.0_linux_amd64 ~/.local/bin/repolens`): `hooks install` then writes the
+link's path, so upgrades only move the link.
+
+Or build from source (Go 1.27.4 or newer, as `go.mod` requires; `go install` names the binary
+`repolens`; macOS and Windows build too, untested):
 
 ```bash
 go install github.com/psfranchi/repolens/cmd/repolens@latest
@@ -35,8 +42,9 @@ repolens              # watch every registered checkout; q quits
 ```
 
 `repolens` with no checkouts registered plays a demo. `repolens <path>...` watches paths now
-without registering them. `repolens list` shows what is registered; `repolens remove <path|name>`
-stops monitoring (history is kept).
+without registering them: while it runs, those checkouts (and linked worktrees it finds) are
+monitored like registered ones, snapshots and agent events included. `repolens list` shows what
+is registered; `repolens remove <path|name>` stops monitoring (history is kept).
 
 The overview lists projects and worktrees with labels such as `[2 modified]`, `[unseen commit]`
 or `[active]`; `enter` opens a worktree's timeline of saves, stages, commits and agent turns;
@@ -87,10 +95,23 @@ a change, `f` follow/pause/catch up (moving the cursor pauses following; `f` res
 
 | | |
 |---|---|
-| **Stored** | File versions and diffs of the changes RepoLens observes in your checkouts (bounded snapshots; secret-looking files such as `.env`, keys and credentials are never snapshotted), commits, review marks, and agent metadata: session and turn ids, tool names, status, timings, reported paths inside your checkouts, a short redacted summary per tool call |
-| **Not stored** | Agent file contents, edit strings, patch bodies, command output, paths outside your checkouts, anything from repositories you did not add |
+| **Stored** | File versions and diffs of the changes RepoLens observes in monitored checkouts (bounded snapshots; files whose name matches the snapshot exclusions are not snapshotted, see below), commits, review marks, and agent metadata: session and turn ids, tool names, status, timings, reported paths inside monitored checkouts, a short redacted summary per tool call |
+| **Not stored** | Agent file contents, edit strings, patch bodies, command output, reported paths outside monitored checkouts, anything from checkouts that are not monitored |
 | **Opt-in** | Prompt and response text, per repository: `repolens add --agent-text <path>` or `repolens agent-text <path> on` (redacted, at most 4 KiB each) |
-| **Purge** | `repolens purge --older-than 30d`, `--repo <path\|name>` or `--all` (dry run unless `--yes`); `repolens remove --purge --yes <path>`. History older than 30 days is pruned automatically |
+| **Purge** | `repolens purge --older-than 30d`, `--repo <path\|name>` or `--all` (dry run unless `--yes`); `repolens remove --purge --yes <path>`. `--all` also deletes agent events still queued in the spool and its quarantine; `--older-than` and `--repo` cover the database only (queued events are stored at the next monitor start and can be purged then). History older than 30 days is pruned automatically |
+
+*Monitored* checkouts are the ones you registered (`repolens add`, with their linked worktrees)
+and, while a `repolens <path>...` session runs, the paths it watches and the worktrees it finds.
+
+**Snapshot exclusions are filename patterns**, matched case-insensitively (a pattern without `/`
+against the file name, one with `/` against the path inside the checkout), not a content scan. Defaults: `.env`, `.env.*`, `.envrc`, `*.pem`, `*.key`,
+`*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, `*.gpg`, `*.ovpn`, `id_rsa*`, `id_dsa*`,
+`id_ecdsa*`, `id_ed25519*`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.htpasswd`, `kubeconfig`,
+`*credentials*`, `*secret*.{json,yml,yaml,toml,env}`, `*.tfstate`, `*.tfstate.*`, `*.tfvars`,
+`*.tfvars.json`, and anything under `secrets/`, `.secrets/`, `.ssh/`, `.aws/`, `.kube/`,
+`.gnupg/` or `.docker/config.json`. Add patterns with `snapshots.exclude` in the config;
+`snapshots.exclude_defaults: false` drops the defaults. A secret in a file with an ordinary name
+is snapshotted like any other change.
 
 Details in [Agent events: what is stored](#agent-events-what-is-stored) and [Security](#security).
 
@@ -139,8 +160,13 @@ them. Release notes live in `docs/release-notes-<version>.md`.
 
 ## Security
 
-Live mode only reads: every git call uses `--no-optional-locks`, never a pager, never prompts and
-has no network access. A monitored checkout's own configuration (`.git/config`,
+Live mode only reads: every git call uses `--no-optional-locks`, never a pager and never
+prompts. RepoLens makes no network calls, and runs git with `GIT_NO_LAZY_FETCH=1`, so reading a
+partial clone (`--filter=blob:none`) never fetches a missing object from its promisor remote:
+the git call that needs it fails instead. That switch needs git 2.44 or newer: older git
+ignores it and can fetch. A filter or diff driver a checkout defines could contact the network
+if it ran; RepoLens neutralises them, except in the race described below. A monitored
+checkout's own configuration (`.git/config`,
 `config.worktree`, and every file they include, including `includeIf` files that only apply on
 some branch or directory) is **untrusted**, because RepoLens is meant to watch
 agent workspaces and cloned repositories, and git can run programs named there:
@@ -204,9 +230,17 @@ the checkout's own), backing the previous file up to `<file>.repolens.bak`:
 ## Agent events: what is stored
 
 Agent hooks send events to `repolens ingest`, which keeps only events whose working directory is
-inside a checkout you added (`repolens add`). The list lives in `roots.json` next to the
-database; `add`, `hooks install` and the monitor write it. Without a readable `roots.json` every
+inside a monitored checkout: one you added (`repolens add`), or one a running
+`repolens <path>...` session watches (with the worktrees it finds). The list lives in
+`roots.json` next to the database; `add`, `remove`, `agent-text`, `purge --include-registry`,
+`hooks install` and the monitor write it. A session's own entries carry its pid: other writers
+keep them while it runs and drop them once it is gone. Without a readable `roots.json` every
 event is dropped (and counted as a spool drop).
+
+Containment is by resolved path: a path inside a checkout that leads, through a symlink, outside
+every monitored checkout counts as outside. Ingest marks the events it scoped; the monitor scopes
+again only events without that mark (queued by an older build, or written by hand), and while
+`roots.json` cannot be read it leaves those in the spool rather than store them unfiltered.
 
 - **Stored by default (metadata):** provider and session id, working directory, turn and tool
   ids, tool names, subagent ids and types, status, exit codes, timings, the files the agent
@@ -220,8 +254,9 @@ event is dropped (and counted as a spool drop).
   `repolens agent-text <repo> on` (redacted, at most 4 KiB each). Turning it off
   (`agent-text <repo> off`) stops storing new text; text already stored stays until
   `repolens purge`.
-- **Redaction is best effort:** common token shapes, secret-looking names given a value
-  (`API_KEY=…`, `password: …`, `--token …`), `Authorization` headers, URL credentials and private
+- **Redaction is best effort:** common token shapes (the most distinctive ones, such as `ghp_`,
+  `github_pat_`, `sk-ant-`, `xoxb-`, `glpat-` and `AKIA` keys, also when glued to other text),
+  secret-looking names given a value (`API_KEY=…`, `password: …`, `--token …`), `Authorization` headers, URL credentials and private
   key blocks are replaced with `[REDACTED]`, but a secret in an unusual shape can still be kept.
   Avoid putting secrets on command lines.
 - **Where:** `$REPOLENS_DATA_DIR`, else `$XDG_DATA_HOME/repolens` (usually
