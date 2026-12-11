@@ -85,7 +85,10 @@ type Event struct {
 	ToolUseID    string `json:"tool_use_id,omitempty"`
 	AgentID      string `json:"agent_id,omitempty"` // set inside a subagent
 	AgentType    string `json:"agent_type,omitempty"`
-	Status       Status `json:"status,omitempty"`
+	// Launched is the subagent an Agent tool call started (Claude
+	// tool_response.agentId): its later events belong to this turn.
+	Launched string `json:"launched,omitempty"`
+	Status   Status `json:"status,omitempty"`
 	// Summary is short and redacted: a truncated shell command, an end
 	// reason or an error.
 	Summary  string       `json:"summary,omitempty"`

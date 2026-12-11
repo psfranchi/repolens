@@ -152,7 +152,7 @@ func Text(s string) string {
 // and maps an unexpected status to unknown: the event as the spool may
 // carry it.
 func cleanEvent(ev Event) Event {
-	for _, f := range []*string{&ev.SessionID, &ev.TurnKey, &ev.Name, &ev.Tool, &ev.ToolUseID, &ev.AgentID, &ev.AgentType} {
+	for _, f := range []*string{&ev.SessionID, &ev.TurnKey, &ev.Name, &ev.Tool, &ev.ToolUseID, &ev.AgentID, &ev.AgentType, &ev.Launched} {
 		*f = truncateBytes(stripControls(*f, false), maxIdent)
 	}
 	ev.Cwd = stripControls(ev.Cwd, false)

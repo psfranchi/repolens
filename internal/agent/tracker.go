@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -111,6 +112,107 @@ type session struct {
 	cwd     string
 	current string // turn key of the latest user turn
 	exec    bool   // Codex exec stream seen: its lifecycle wins
+	runs    map[string]agentRun
+}
+
+// agentRun is a Claude subagent: the turn that launched it, and whether
+// it stopped since.
+type agentRun struct {
+	turn    string
+	stopped bool
+}
+
+// SessionState is what a Tracker needs to remember of a Claude session
+// across a monitor restart: its latest user turn and the turn that
+// launched each subagent.
+type SessionState struct {
+	Provider  Provider
+	SessionID string
+	Current   string // turn key of the latest user turn
+	Runs      []AgentRun
+}
+
+// AgentRun names the turn that launched a subagent.
+type AgentRun struct {
+	ID      string
+	TurnKey string
+	Stopped bool
+}
+
+// Restore seeds a new Tracker with stored session state, so events of a
+// subagent launched before a restart still go to its launching turn.
+// State the Tracker already has wins.
+func (t *Tracker) Restore(states []SessionState) {
+	for _, st := range states {
+		if st.Provider != Claude || st.SessionID == "" {
+			continue
+		}
+		sk := sessionKey{st.Provider, st.SessionID}
+		s := t.sessions[sk]
+		if s == nil {
+			s = &session{}
+			t.sessions[sk] = s
+		}
+		if s.current == "" {
+			s.current = st.Current
+		}
+		if s.runs == nil {
+			s.runs = map[string]agentRun{}
+		}
+		for _, r := range st.Runs {
+			if _, ok := s.runs[r.ID]; !ok && r.ID != "" && r.TurnKey != "" {
+				s.runs[r.ID] = agentRun{turn: r.TurnKey, stopped: r.Stopped}
+			}
+		}
+	}
+}
+
+// ownTurn files a Claude event under the turn that launched its
+// subagent. Claude gives a background subagent's events (tools,
+// SubagentStop) the session's current prompt_id, so they arrive under
+// whatever turn came since; the launch says where they belong: the Agent
+// tool call naming the subagent (Launched), else its SubagentStart, else
+// the first Stop listing it among background tasks. A subagent seen
+// without a launch belongs to the session's latest user turn (current).
+// A Stop keeps only the background tasks its own turn launched (Claude
+// lists every running one). runs is updated with what the event says.
+func ownTurn(e *Event, current string, runs map[string]agentRun) {
+	switch {
+	case e.AgentID != "":
+		r, ok := runs[e.AgentID]
+		if e.Kind == KindSubagentStart && e.TurnKey != "" && (!ok || r.stopped) {
+			r, ok = agentRun{turn: e.TurnKey}, true // launched, or resumed (SendMessage)
+		}
+		if !ok {
+			r.turn = current
+			if r.turn == "" {
+				r.turn = e.TurnKey
+			}
+		}
+		if r.turn == "" {
+			return
+		}
+		e.TurnKey = r.turn
+		r.stopped = r.stopped || e.Kind == KindSubagentStop
+		runs[e.AgentID] = r
+	case e.Launched != "" && e.TurnKey != "":
+		if r, ok := runs[e.Launched]; !ok || (r.stopped && r.turn != e.TurnKey) {
+			runs[e.Launched] = agentRun{turn: e.TurnKey}
+		}
+	case len(e.Background) > 0 && e.TurnKey != "":
+		var own []string
+		for _, id := range e.Background {
+			r, ok := runs[id]
+			if !ok {
+				r = agentRun{turn: e.TurnKey}
+				runs[id] = r
+			}
+			if r.turn == e.TurnKey {
+				own = append(own, id)
+			}
+		}
+		e.Background = own
+	}
 }
 
 type window struct {
@@ -218,13 +320,19 @@ func (t *Tracker) Add(recs []Record) {
 // current turn. A hook session_id equals the exec thread_id (confirmed
 // with Codex 0.175: testdata/codex-hooks.jsonl and
 // codex-exec-hooks-run.jsonl are one run).
+//
+// Claude subagent events move to the turn that launched the subagent
+// (see ownTurn).
 func (t *Tracker) Normalize(recs []Record) []Record {
 	sorted := slices.Clone(recs)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].RecvNS < sorted[j].RecvNS })
 	exec := map[sessionKey]bool{}
 	current := map[sessionKey]string{}
+	prompt := map[sessionKey]string{}
+	runs := map[sessionKey]map[string]agentRun{}
 	for sk, s := range t.sessions {
-		exec[sk], current[sk] = s.exec, s.current
+		exec[sk], current[sk], prompt[sk] = s.exec, s.current, s.current
+		runs[sk] = maps.Clone(s.runs)
 	}
 	for _, r := range sorted {
 		if r.Client == "codex-exec" && r.Event.Provider == Codex {
@@ -235,6 +343,15 @@ func (t *Tracker) Normalize(recs []Record) []Record {
 	for _, r := range sorted {
 		e := r.Event
 		sk := sessionKey{e.Provider, e.SessionID}
+		if e.Provider == Claude && e.SessionID != "" && e.Kind != KindUnknown {
+			if runs[sk] == nil {
+				runs[sk] = map[string]agentRun{}
+			}
+			ownTurn(&r.Event, prompt[sk], runs[sk])
+			if k := r.Event.TurnKey; k != "" && (e.Kind == KindPrompt || prompt[sk] == "") && e.Kind != KindSessionEnd {
+				prompt[sk] = k // as add sets the session's current turn
+			}
+		}
 		if e.Provider == Codex && e.SessionID != "" && exec[sk] {
 			if r.Client == "codex-exec" {
 				if e.TurnKey != "" && (e.Kind == KindPrompt || current[sk] == "") {
@@ -274,6 +391,12 @@ func (t *Tracker) add(r Record) {
 	}
 	if e.Cwd != "" {
 		s.cwd = filepath.Clean(e.Cwd)
+	}
+	if e.Provider == Claude {
+		if s.runs == nil {
+			s.runs = map[string]agentRun{}
+		}
+		ownTurn(&e, s.current, s.runs) // already normalized: records the owners
 	}
 	turnKey := e.TurnKey
 	// An exec stream owns its thread's lifecycle (see Normalize): drop the

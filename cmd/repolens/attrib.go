@@ -40,6 +40,8 @@ type agentStore interface {
 	RecordIngestProblem(ctx context.Context, client string, drops int64, errMsg string) error
 	AgentTurns(ctx context.Context, refs []store.TurnRef) ([]model.Event, error)
 	AgentHealth(ctx context.Context) (model.AgentHealth, error)
+	AgentSessions(ctx context.Context) ([]agent.SessionState, error)
+	ReconcileTurns(ctx context.Context) ([]store.TurnRef, error)
 }
 
 type attributor struct {
@@ -76,6 +78,7 @@ func (a *attributor) observe(ctx context.Context, o agent.Observation) {
 // monitor ran) is recorded first, without attributing: the observations it
 // could explain were recorded long ago.
 func (a *attributor) run(ctx context.Context) {
+	a.restore(ctx)
 	a.drain(ctx, false)
 	var events <-chan fsnotify.Event
 	var errs <-chan error
@@ -121,6 +124,26 @@ func (a *attributor) run(ctx context.Context) {
 			a.drain(ctx, true)
 		}
 	}
+}
+
+// restore picks up where the previous monitor left: it repairs stored
+// turns left running by subagent events filed under the wrong turn (and
+// shows them again), then tells the tracker which turn launched each
+// subagent of the active sessions, so their later events keep going there.
+func (a *attributor) restore(ctx context.Context) {
+	refs, err := a.store.ReconcileTurns(ctx)
+	if err != nil && ctx.Err() == nil {
+		a.problem("agent turns: " + err.Error())
+	}
+	a.showTurns(ctx, refs, true)
+	states, err := a.store.AgentSessions(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.problem("agent sessions: " + err.Error())
+		}
+		return
+	}
+	a.tracker.Restore(states)
 }
 
 // drain records spooled events, feeds them to the tracker, shows the turns

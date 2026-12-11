@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -153,6 +154,21 @@ func TestParseClaudeText(t *testing.T) {
 	}
 	if evs[13].Prompt != "" {
 		t.Errorf("task-notification kept as prompt text: %q", evs[13].Prompt)
+	}
+}
+
+// The Agent tool's response names the background subagent it launched;
+// only subagent tasks count as background work a turn waits for.
+func TestParseClaudeBackgroundLaunch(t *testing.T) {
+	evs := parseAll(t, "claude-session.jsonl", ParseClaude, Options{})
+	if evs[8].Tool != "Agent" || evs[8].Launched != "ac2e227cc077858e0" {
+		t.Errorf("Agent launch: tool %q launched %q", evs[8].Tool, evs[8].Launched)
+	}
+	raw := `{"session_id":"s","prompt_id":"p","hook_event_name":"Stop","background_tasks":[` +
+		`{"id":"ag1","type":"subagent","status":"running"},{"id":"b5x","type":"local_bash","status":"running"},` +
+		`{"id":"ag2","status":"running"},{"id":"ag3","type":"subagent","status":"completed"}]}`
+	if got := ParseClaude([]byte(raw), t0, Options{}).Background; !reflect.DeepEqual(got, []string{"ag1", "ag2"}) {
+		t.Errorf("background %v, want the running subagents", got)
 	}
 }
 

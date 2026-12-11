@@ -37,7 +37,8 @@ type claudeToolInput struct {
 }
 
 type claudeToolResponse struct {
-	Type string `json:"type"` // Write: "create" or "update"
+	Type    string `json:"type"`    // Write: "create" or "update"
+	AgentID string `json:"agentId"` // Agent: the subagent it started
 }
 
 // taskNotification starts the prompt Claude Code submits itself when a
@@ -130,6 +131,10 @@ func claudeTool(ev *Event, p claudePayload, opt Options) {
 		addPath(ev, in.FilePath, OpUpdate, opt)
 	case "NotebookEdit":
 		addPath(ev, in.NotebookPath, OpUpdate, opt)
+	case "Agent", "Task":
+		var resp claudeToolResponse
+		_ = json.Unmarshal(p.ToolResponse, &resp)
+		ev.Launched = resp.AgentID
 	}
 }
 
@@ -139,17 +144,20 @@ func addPath(ev *Event, p string, op Op, opt Options) {
 	}
 }
 
-// runningTasks lists the ids of background tasks still running; an
-// unreadable list is empty.
+// runningTasks lists the ids of background subagents still running; an
+// unreadable list is empty. Other background work (a shell started in the
+// background) never sends a SubagentStop, so no turn waits for it.
 func runningTasks(raw json.RawMessage) []string {
 	var tasks []struct {
 		ID     string `json:"id"`
+		Type   string `json:"type"`
 		Status string `json:"status"`
 	}
 	_ = json.Unmarshal(raw, &tasks)
 	var ids []string
 	for _, t := range tasks {
-		if t.ID != "" && (t.Status == "running" || t.Status == "") {
+		subagent := t.Type == "" || strings.Contains(t.Type, "agent")
+		if t.ID != "" && subagent && (t.Status == "running" || t.Status == "") {
 			ids = append(ids, t.ID)
 		}
 	}

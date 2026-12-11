@@ -231,6 +231,11 @@ func ingestOne(ctx context.Context, tx *sql.Tx, wts worktreeSet, r agent.Record)
 			turnUnknown, at, sessionID, turnOpen); err != nil {
 			return 0, err
 		}
+		// Background subagents end with their session.
+		if _, err := tx.ExecContext(ctx, `UPDATE turns SET open_tasks = '' WHERE session_id = ? AND open_tasks != ''`,
+			sessionID); err != nil {
+			return 0, err
+		}
 	}
 	var wtID sql.NullInt64
 	if cwdOK {
@@ -367,6 +372,9 @@ func applyTurn(ctx context.Context, tx *sql.Tx, sessionID int64, e agent.Event, 
 		if e.AgentID != "" && openTasks != "" {
 			tasks := slices.DeleteFunc(strings.Fields(openTasks), func(t string) bool { return t == e.AgentID })
 			err = set(`open_tasks = ?`, strings.Join(tasks, " "))
+			if err == nil && len(tasks) == 0 && openTasks != "" {
+				err = set(`ended_at = max(coalesce(ended_at, 0), ?)`, at) // its last background work ended
+			}
 		}
 	}
 	return id, err
@@ -480,7 +488,8 @@ type TurnEnd struct {
 }
 
 // CloseTurns ends the named turns that are still open, state unknown (a
-// turn that stopped meanwhile keeps its state).
+// turn that stopped meanwhile keeps its state), and stops waiting for
+// their background work.
 func (s *Store) CloseTurns(ctx context.Context, ends []TurnEnd) error {
 	if len(ends) == 0 {
 		return nil
@@ -491,6 +500,12 @@ func (s *Store) CloseTurns(ctx context.Context, ends []TurnEnd) error {
 				WHERE state = ? AND provider_turn_key = ? AND session_id =
 					(SELECT id FROM sessions WHERE provider = ? AND provider_session_id = ?)`,
 				turnUnknown, e.At.UnixNano(), turnOpen, e.Ref.TurnKey, e.Ref.Provider, e.Ref.SessionID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE turns SET open_tasks = '', ended_at = max(coalesce(ended_at, 0), ?)
+				WHERE open_tasks != '' AND provider_turn_key = ? AND session_id =
+					(SELECT id FROM sessions WHERE provider = ? AND provider_session_id = ?)`,
+				e.At.UnixNano(), e.Ref.TurnKey, e.Ref.Provider, e.Ref.SessionID); err != nil {
 				return err
 			}
 		}

@@ -27,7 +27,7 @@ func validRecord(r Record) bool {
 	if !validClients[r.Client] || !validProvider[e.Provider] || !validKind[e.Kind] || !validStatus[e.Status] {
 		return false
 	}
-	for _, id := range []string{e.SessionID, e.TurnKey, e.Name, e.Tool, e.ToolUseID, e.AgentID, e.AgentType} {
+	for _, id := range []string{e.SessionID, e.TurnKey, e.Name, e.Tool, e.ToolUseID, e.AgentID, e.AgentType, e.Launched} {
 		if len(id) > maxIdent {
 			return false
 		}

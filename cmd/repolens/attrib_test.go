@@ -29,6 +29,8 @@ type fakeAgentStore struct {
 	got       chan struct{} // signalled on every ingest
 	turns     []store.TurnRef
 	health    model.AgentHealth
+	sessions  []agent.SessionState // AgentSessions answers these
+	stuck     []store.TurnRef      // ReconcileTurns answers these
 }
 
 func newFakeAgentStore() *fakeAgentStore { return &fakeAgentStore{got: make(chan struct{}, 16)} }
@@ -93,6 +95,14 @@ func (f *fakeAgentStore) AgentHealth(context.Context) (model.AgentHealth, error)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.health), nil
+}
+
+func (f *fakeAgentStore) AgentSessions(context.Context) ([]agent.SessionState, error) {
+	return f.sessions, nil
+}
+
+func (f *fakeAgentStore) ReconcileTurns(context.Context) ([]store.TurnRef, error) {
+	return f.stuck, nil
 }
 
 func claudeRecord(kind agent.Kind, at time.Time, paths ...string) agent.Record {
@@ -469,5 +479,33 @@ func TestAttributorSendsTurnsClosedWithoutStop(t *testing.T) {
 	}
 	if !reflect.DeepEqual(fs.turns, []store.TurnRef{ref}) {
 		t.Fatalf("UI not sent the closed turn: asked %+v", fs.turns)
+	}
+}
+
+// At start the attributor repairs stuck turns (shown as restored history)
+// and restores the subagent owners: a subagent launched before the
+// restart keeps its launching turn (D11).
+func TestAttributorRestoresSubagentOwners(t *testing.T) {
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	fs := newFakeAgentStore()
+	fs.health = model.AgentHealth{}
+	fs.stuck = []store.TurnRef{{Provider: "claude", SessionID: "s1", TurnKey: "p0"}}
+	fs.sessions = []agent.SessionState{{Provider: agent.Claude, SessionID: "s1", Current: "p2",
+		Runs: []agent.AgentRun{{ID: "ag1", TurnKey: "p1"}}}}
+	var out sent
+	spool := agent.SpoolIn(t.TempDir())
+	a := newAttributor(fs, spool, out.send)
+	a.now = func() time.Time { return now }
+	ctx := context.Background()
+	a.restore(ctx)
+	if !reflect.DeepEqual(fs.turns, fs.stuck) || len(out.msgs) != 1 || !out.msgs[0].(model.Event).Restored {
+		t.Fatalf("reconciled turns asked %+v, sent %#v", fs.turns, out.msgs)
+	}
+	r := claudeRecord(agent.KindTool, now, "/work/repo/a.txt")
+	r.Event.TurnKey, r.Event.AgentID = "p3", "ag1"
+	spool.Append([]agent.Record{r})
+	a.drain(ctx, false)
+	if len(fs.ingested) != 1 || fs.ingested[0].Event.TurnKey != "p1" {
+		t.Fatalf("stored %+v, want the subagent's tool in its launching turn p1", fs.ingested)
 	}
 }

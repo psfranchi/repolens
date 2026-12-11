@@ -501,3 +501,66 @@ func TestTrackerReportsTurnsClosedWithoutStop(t *testing.T) {
 		t.Fatalf("idle close %+v", got)
 	}
 }
+
+func launched(id string) func(*Event) {
+	return func(e *Event) { e.Tool, e.Status, e.Launched = "Agent", StatusCompleted, id }
+}
+
+// turnKeys lists normalized records as "kind:turn".
+func turnKeys(recs []Record) []string {
+	var out []string
+	for _, r := range recs {
+		out = append(out, string(r.Event.Kind)+":"+r.Event.TurnKey)
+	}
+	return out
+}
+
+// D11/D12: a background subagent's events carry the session's current
+// prompt_id; Normalize files them under the turn that launched it, and
+// that turn's window holds until the subagent stops, whatever came since.
+func TestTrackerBackgroundSubagentOwnsLaunchingTurn(t *testing.T) {
+	tr := NewTracker()
+	recs := []Record{
+		ev("claude", Claude, "s", "p1", KindPrompt, 0),
+		ev("claude", Claude, "s", "p1", KindTool, 1, launched("ag1")),
+		ev("claude", Claude, "s", "p1", KindStop, 2, background("ag1")),
+		ev("claude", Claude, "s", "p2", KindPrompt, 5),
+		ev("claude", Claude, "s", "p2", KindTool, 6, agentID("ag1"), wrote("/work/repo/a.txt")),
+		ev("claude", Claude, "s", "p2", KindStop, 7, background("ag1")),           // session-wide list
+		ev("claude", Claude, "s", "p3", KindTool, 8, agentID("ag9"), shell("ls")), // never launched: the current turn
+	}
+	got := tr.Normalize(recs)
+	want := []string{"prompt:p1", "tool:p1", "stop:p1", "prompt:p2", "tool:p1", "stop:p2", "tool:p2"}
+	if !reflect.DeepEqual(turnKeys(got), want) {
+		t.Fatalf("normalized %v, want %v", turnKeys(got), want)
+	}
+	if bg := got[5].Event.Background; len(bg) != 0 {
+		t.Errorf("turn p2 holds p1's subagent: %v", bg)
+	}
+	tr.Add(got)
+	if v, _ := tr.Observe(saveObs("o1", 30, "b.txt"), at(30)); !reflect.DeepEqual(v.Turns, []TurnRef{claudeTurn("s", "p1")}) {
+		t.Errorf("open window while ag1 runs: %+v, want only p1", v)
+	}
+	// The stop arrives under yet another prompt_id and closes p1.
+	tr.Add([]Record{ev("claude", Claude, "s", "p4", KindSubagentStop, 40, agentID("ag1"))})
+	if v, ok := tr.Observe(saveObs("o2", 60, "c.txt"), at(60)); ok {
+		t.Errorf("p1 still open after its subagent stopped: %+v", v)
+	}
+}
+
+// A restored tracker keeps the owners and the current turn.
+func TestTrackerRestore(t *testing.T) {
+	tr := NewTracker()
+	tr.Restore([]SessionState{{Provider: Claude, SessionID: "s", Current: "p2",
+		Runs: []AgentRun{{ID: "ag1", TurnKey: "p1"}, {ID: "ag2", TurnKey: "p1", Stopped: true}}}})
+	got := tr.Normalize([]Record{
+		ev("claude", Claude, "s", "p3", KindTool, 1, agentID("ag1"), shell("ls")),
+		ev("claude", Claude, "s", "p3", KindSubagentStop, 2, agentID("ag7")),
+		ev("claude", Claude, "s", "p3", KindSubagentStart, 3, agentID("ag2")), // resumed: a new run
+		ev("claude", Claude, "s", "p4", KindTool, 4, agentID("ag2"), shell("ls")),
+	})
+	want := []string{"tool:p1", "subagent_stop:p2", "subagent_start:p3", "tool:p3"}
+	if !reflect.DeepEqual(turnKeys(got), want) {
+		t.Fatalf("normalized %v, want %v", turnKeys(got), want)
+	}
+}
