@@ -128,14 +128,21 @@ a change, `f` follow/pause/catch up (moving the cursor pauses following; `f` res
 `n`/`p` next/previous file, `+`/`-` context, `r` mark reviewed, `v` newest version of the file,
 `c` compare with the reviewed or prior version, `t` commit → timeline, `?` help, `q` quit.
 
+Colours only speed scanning; text labels carry every meaning. Agent turns are violet, commits
+and git operations that add or share history amber (`↑` push, `↓` pull), failures and git
+operations that change commits or can lose work red (tagged `[rewrite]` / `[discard]`).
+`NO_COLOR=1` renders plain text.
+
 ## Privacy
 
 | | |
 |---|---|
-| **Stored** | File versions and diffs of the changes RepoLens observes in monitored checkouts (bounded snapshots; files whose name matches the snapshot exclusions are not snapshotted, see below), commits, review marks, and agent metadata: session and turn ids, tool names, status, timings, reported paths inside monitored checkouts, a short redacted summary per tool call |
+| **Stored** | File versions and diffs of the changes RepoLens observes in monitored checkouts (bounded snapshots; files whose name matches the snapshot exclusions are not snapshotted, see below), commits, review marks, and agent metadata: session and turn ids, tool names, status, timings, reported paths inside monitored checkouts, a short redacted summary per tool call and its git operation (subcommand from a fixed list, and class) |
 | **Not stored** | Agent file contents, edit strings, patch bodies, command output, reported paths outside monitored checkouts, anything from checkouts that are not monitored |
 | **Opt-in** | Prompt and response text, per repository: `repolens add --agent-text <path>` or `repolens agent-text <path> on` (redacted, at most 4 KiB each) |
 | **Purge** | `repolens purge --older-than 30d`, `--repo <path\|name>` or `--all` (dry run unless `--yes`); `repolens remove --purge --yes <path>`. `--all` also deletes agent events still queued in the spool and its quarantine; `--older-than` and `--repo` cover the database only (queued events are stored at the next monitor start and can be purged then). History older than 30 days is pruned automatically |
+
+**Shell directories** (`cd` / `pushd` targets, `git -C` directories, worktrees `git worktree add` creates) stay in the spool only inside a monitored checkout (a new worktree: when created from one), never other paths; the database stores none (they tie a session's turns to those checkouts).
 
 *Monitored* checkouts are the ones you registered (`repolens add`, with their linked worktrees)
 and, while a `repolens <path>...` session runs, the paths it watches and the worktrees it finds.
