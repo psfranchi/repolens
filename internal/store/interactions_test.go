@@ -192,3 +192,48 @@ func TestInteractionSubagentRuns(t *testing.T) {
 		t.Errorf("run a2 %+v", r2)
 	}
 }
+
+// A tool call's git operation is stored with its event and restored; an
+// event recorded before (NULL) gets its stored summary classified.
+func TestToolGitOpRestored(t *testing.T) {
+	a := newAgentDB(t)
+	recs := claudeRecords(t, "claude-session.jsonl", false)
+	bash := -1
+	for i, r := range recs {
+		if r.Event.Kind == agent.KindTool && r.Event.Tool == "Bash" && r.Event.AgentID == "" {
+			bash = i
+			break
+		}
+	}
+	if bash < 0 {
+		t.Fatal("fixture has no main-agent Bash call")
+	}
+	recs[bash].Event.GitOp = model.GitOp{Verb: "push", Class: model.GitHistory}
+	a.ingest(recs)
+	if n := a.count(`SELECT count(*) FROM agent_events WHERE git_verb = 'push' AND git_class = 'history'`); n != 1 {
+		t.Fatalf("%d events store the push", n)
+	}
+	// The subagent's Bash call, as recorded before git operations were.
+	if _, err := a.s.w.ExecContext(a.ctx, `UPDATE agent_events SET git_verb = NULL, git_class = NULL, summary = 'git reset --hard'
+		WHERE kind = 'tool' AND tool = 'Bash' AND agent_id != ''`); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := a.s.LoadState(a.ctx, LoadOptions{Window: 24 * time.Hour, MaxActivities: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ops []string
+	for _, u := range loaded.Updates {
+		for _, e := range u.Events {
+			if e.Interaction == nil || e.Interaction.ID != model.InteractionID(model.SourceClaude, fixtureSession, fixtureTurn1) {
+				continue
+			}
+			for _, tc := range e.Interaction.Tools {
+				ops = append(ops, tc.Tool+":"+tc.GitOp.Verb+":"+string(tc.GitOp.Class))
+			}
+		}
+	}
+	if got := strings.Join(ops, " "); got != "Write:: Bash:push:history Agent:: Bash:reset:discard" {
+		t.Errorf("tool git ops %q", got)
+	}
+}

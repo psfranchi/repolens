@@ -86,6 +86,7 @@ func codexTool(ev *Event, p codexPayload, opt Options) {
 	} else if cmd != "" {
 		ev.Summary, ev.GitCommit = ShellSummary(cmd, ev.Cwd), gitCommit.MatchString(scanPrefix(cmd))
 		ev.Dirs, ev.NewWorktrees = ShellDirs(cmd, ev.Cwd)
+		ev.GitOp = GitOps(cmd)
 	}
 	if code, ok := codexExitCode(p.ToolResponse); ok {
 		ev.ExitCode = &code

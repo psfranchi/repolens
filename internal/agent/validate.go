@@ -41,6 +41,9 @@ func validRecord(r Record) bool {
 			return false
 		}
 	}
+	if !ValidGitOp(e.GitOp) {
+		return false
+	}
 	if len(e.Dirs)+len(e.NewWorktrees) > maxDirs {
 		return false
 	}

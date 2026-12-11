@@ -67,7 +67,8 @@ func (s *Store) interaction(ctx context.Context, id int64) (model.Interaction, b
 	}
 
 	rows, err := s.r.QueryContext(ctx, `
-		SELECT e.id, e.kind, e.tool, e.summary, e.status, e.recv_at, e.exit_code, e.agent_id, e.agent_type
+		SELECT e.id, e.kind, e.tool, e.summary, e.status, e.recv_at, e.exit_code, e.agent_id, e.agent_type,
+			e.git_verb, e.git_class
 		FROM agent_events e WHERE e.turn_id = ? ORDER BY e.recv_at, e.id`, id)
 	if err != nil {
 		return it, false, err
@@ -77,8 +78,10 @@ func (s *Store) interaction(ctx context.Context, id int64) (model.Interaction, b
 		var eid, at int64
 		var ekind, agentID, agentType string
 		var exit sql.NullInt64
+		var gitVerb, gitClass sql.NullString
 		var tc model.ToolCall
-		if err := rows.Scan(&eid, &ekind, &tc.Tool, &tc.Summary, &tc.Status, &at, &exit, &agentID, &agentType); err != nil {
+		if err := rows.Scan(&eid, &ekind, &tc.Tool, &tc.Summary, &tc.Status, &at, &exit, &agentID, &agentType,
+			&gitVerb, &gitClass); err != nil {
 			rows.Close()
 			return it, false, err
 		}
@@ -102,6 +105,7 @@ func (s *Store) interaction(ctx context.Context, id int64) (model.Interaction, b
 			n := int(exit.Int64)
 			tc.ExitCode = &n
 		}
+		tc.GitOp = toolGitOp(tc.Summary, gitVerb, gitClass)
 		it.Tools = append(it.Tools, tc)
 		toolIDs = append(toolIDs, eid)
 	}
@@ -315,4 +319,18 @@ func (s *Store) linkTurns(ctx context.Context, w loadWT, cutoff int64, obs map[i
 		}
 	}
 	return out, nil
+}
+
+// toolGitOp is a tool call's stored git operation. An event recorded
+// before git operations were (NULL) gets its summary classified: a
+// command summary names the operation, a description names none.
+func toolGitOp(summary string, verb, class sql.NullString) model.GitOp {
+	if !verb.Valid || !class.Valid {
+		return agent.GitOps(summary)
+	}
+	op := model.GitOp{Verb: verb.String, Class: model.GitClass(class.String)}
+	if !agent.ValidGitOp(op) {
+		return model.GitOp{}
+	}
+	return op
 }

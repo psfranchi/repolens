@@ -120,6 +120,7 @@ func claudeTool(ev *Event, p claudePayload, opt Options) {
 	if in.Command != "" {
 		ev.Summary, ev.GitCommit = ShellSummary(in.Command, ev.Cwd), gitCommit.MatchString(scanPrefix(in.Command))
 		ev.Dirs, ev.NewWorktrees = ShellDirs(in.Command, ev.Cwd)
+		ev.GitOp = GitOps(in.Command)
 	}
 	if in.Description != "" {
 		ev.Summary = Description(in.Description, ev.Cwd)

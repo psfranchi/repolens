@@ -76,7 +76,7 @@ CREATE TABLE agent_events (
 	recv_at     INTEGER NOT NULL,
 	duration_ms INTEGER NOT NULL DEFAULT 0,
 	exit_code   INTEGER
-) STRICT;
+, git_verb TEXT, git_class TEXT) STRICT;
 
 -- table blobs
 CREATE TABLE blobs (

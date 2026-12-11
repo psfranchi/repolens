@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/psfranchi/repolens/internal/model"
 	"github.com/psfranchi/repolens/internal/snapshot"
 )
 
@@ -24,25 +25,30 @@ func TestCodexExecFixtures(t *testing.T) {
 		return Event{Kind: KindTool, Name: "item.completed", Tool: "Bash", ToolUseID: id,
 			Summary: command, ExitCode: &code, Status: status}
 	}
+	// gitPlain marks a command's plain git operation.
+	gitPlain := func(e Event, verb string) Event {
+		e.GitOp = model.GitOp{Verb: verb, Class: model.GitPlain}
+		return e
+	}
 	stop := Event{Kind: KindStop, Name: "turn.completed", Status: StatusCompleted}
 	for _, tc := range []struct {
 		name, session string
 		events        []Event
 	}{
 		{"readonly", "01a26146-cf1c-7a43-af62-b273918c6f33", []Event{
-			bash("item_1", "/usr/bin/zsh -lc 'git log --oneline'", 0),
-			bash("item_2", "/usr/bin/zsh -lc 'GIT_OPTIONAL_LOCKS=0 git status'", 0),
+			gitPlain(bash("item_1", "/usr/bin/zsh -lc 'git log --oneline'", 0), "log"),
+			gitPlain(bash("item_2", "/usr/bin/zsh -lc 'GIT_OPTIONAL_LOCKS=0 git status'", 0), "status"),
 			bash("item_3", "/usr/bin/zsh -lc 'cat calc.go'", 0),
 			stop,
 		}},
 		{"write", "01a2615a-f2c1-7941-875d-db98b22204fb", []Event{
-			bash("item_1", `/usr/bin/zsh -lc "git status --short && rg --files -g 'AGENTS.md' -g '*.go' -g 'go.mod' -g 'notes.txt' && cat calc.go"`, 0),
+			gitPlain(bash("item_1", `/usr/bin/zsh -lc "git status --short && rg --files -g 'AGENTS.md' -g '*.go' -g 'go.mod' -g 'notes.txt' && cat calc.go"`, 0), "status"),
 			{Kind: KindTool, Name: "item.completed", Tool: "apply_patch", ToolUseID: "item_2", Status: StatusCompleted, Paths: []PathChange{
 				{Path: "/work/repo/calc.go", Op: OpUpdate},
 				{Path: "/work/repo/calc_test.go", Op: OpAdd},
 			}},
 			bash("item_3", "/usr/bin/zsh -lc 'rm -- notes.txt'", 0),
-			bash("item_4", "/usr/bin/zsh -lc 'git status --short && git diff --check'", 0),
+			gitPlain(bash("item_4", "/usr/bin/zsh -lc 'git status --short && git diff --check'", 0), "status"),
 			bash("item_5", "/usr/bin/zsh -lc false", 1),
 			bash("item_6", "/usr/bin/zsh -lc 'go test calc.go calc_test.go'", 1),
 			bash("item_7", "/usr/bin/bash -lc 'command -v go; ls /usr/local/go/bin/go /snap/go/current/bin/go /usr/lib/go*/bin/go 2>/dev/null'", 2),

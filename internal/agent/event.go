@@ -12,7 +12,11 @@
 // The package imports only model, snapshot and the standard library.
 package agent
 
-import "time"
+import (
+	"time"
+
+	"github.com/psfranchi/repolens/internal/model"
+)
 
 // Provider is the agent that produced an event.
 type Provider string
@@ -105,6 +109,9 @@ type Event struct {
 	// GitCommit: the shell command runs `git … commit` (read before the
 	// summary, which may be the agent's description instead).
 	GitCommit bool `json:"git_commit,omitempty"`
+	// GitOp is the shell command's most severe git operation (see GitOps),
+	// read from the raw command; zero when it runs none.
+	GitOp model.GitOp `json:"git_op,omitzero"`
 	// Background lists subagents/tasks still running at a Stop: the turn's
 	// window stays open until they stop.
 	Background []string `json:"background,omitempty"`

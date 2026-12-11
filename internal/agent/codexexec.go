@@ -145,6 +145,7 @@ func (s *codexExecStream) tool(ev Event, item execItem) Event {
 	switch item.Type {
 	case "command_execution":
 		ev.Tool, ev.Summary, ev.ExitCode = "Bash", Command(item.Command), item.ExitCode
+		ev.GitOp = GitOps(item.Command)
 	case "file_change":
 		ev.Tool = "apply_patch"
 		for _, c := range item.Changes {

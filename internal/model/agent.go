@@ -71,6 +71,40 @@ type ToolCall struct {
 	Agent    string // subagent type when a subagent ran it
 	AgentID  string // subagent id when a subagent ran it (Interaction.Runs)
 	Paths    []ReportedFile
+	GitOp    GitOp // the most severe git operation of a shell command; zero for none
+}
+
+// GitClass is what a git operation does to work and history, by effect:
+// can it lose work or change existing commits (rewrite, discard), else
+// does it add or share commits (history), else plain.
+type GitClass string
+
+// Git operation classes, least severe first.
+const (
+	GitPlain   GitClass = "plain"   // stages, switches, fetches, stashes, reads
+	GitHistory GitClass = "history" // adds or shares commits: commit, merge, tag, push, pull
+	GitRewrite GitClass = "rewrite" // changes existing commits: amend, rebase, reset, force push
+	GitDiscard GitClass = "discard" // can lose work: reset --hard, checkout/restore of paths, clean, stash drop, branch -d
+)
+
+// Severity orders classes: 0 none, 1 plain, 2 history, 3 rewrite or discard.
+func (c GitClass) Severity() int {
+	switch c {
+	case GitPlain:
+		return 1
+	case GitHistory:
+		return 2
+	case GitRewrite, GitDiscard:
+		return 3
+	}
+	return 0
+}
+
+// GitOp is a git operation a shell command runs: its subcommand ("push",
+// "reset", "pr merge" for gh) from a fixed vocabulary, and its class.
+type GitOp struct {
+	Verb  string   `json:"verb"`
+	Class GitClass `json:"class"`
 }
 
 // ReportedFile is one file an agent reported changing. Worktree is empty

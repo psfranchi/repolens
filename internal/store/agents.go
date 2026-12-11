@@ -248,10 +248,11 @@ func ingestOne(ctx context.Context, tx *sql.Tx, wts worktreeSet, r agent.Record)
 	var eventID int64
 	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO agent_events(dedupe_key, session_id, turn_id, worktree_id, client, kind, name, tool, tool_use_id,
-			agent_id, agent_type, status, summary, recv_at, duration_ms, exit_code)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+			agent_id, agent_type, status, summary, recv_at, duration_ms, exit_code, git_verb, git_class)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		key, sessionID, nullID(turnID), wtID, r.Client, string(e.Kind), e.Name, e.Tool, e.ToolUseID,
-		e.AgentID, e.AgentType, string(e.Status), e.Summary, at, e.Duration, exit).Scan(&eventID); err != nil {
+		e.AgentID, e.AgentType, string(e.Status), e.Summary, at, e.Duration, exit,
+		e.GitOp.Verb, string(e.GitOp.Class)).Scan(&eventID); err != nil {
 		return 0, err
 	}
 	touched := map[int64]bool{}
