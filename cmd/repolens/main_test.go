@@ -331,3 +331,24 @@ func TestSameOrBelowByIdentity(t *testing.T) {
 		t.Error("unrelated dir reported inside")
 	}
 }
+
+func TestVersion(t *testing.T) {
+	old := version
+	version = "v9.8.7"
+	t.Cleanup(func() { version = old })
+	for _, args := range [][]string{{"--version"}, {"-version"}, {"version"}} {
+		h := newHarness(t)
+		if code := h.run(args...); code != 0 || h.stdout.String() != "repolens v9.8.7\n" || h.stderr.Len() != 0 {
+			t.Errorf("%v: code %d stdout %q stderr %q", args, code, h.stdout.String(), h.stderr.String())
+		}
+		if len(h.fixtures)+len(h.lives) != 0 {
+			t.Errorf("%v started a session", args)
+		}
+	}
+	for _, args := range [][]string{{"--version", "."}, {"--version", "--speed", "0"}, {"version", "x"}} {
+		h := newHarness(t)
+		if code := h.run(args...); code != 2 {
+			t.Errorf("%v: code %d, want 2", args, code)
+		}
+	}
+}

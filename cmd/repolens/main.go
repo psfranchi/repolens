@@ -83,6 +83,12 @@ var subcommands = map[string]func(c cli, db string, args []string) int{
 	"purge":      cli.purge,
 	"hooks":      cli.hooks,
 	"agent-text": cli.agentText,
+	"version": func(c cli, _ string, args []string) int {
+		if len(args) > 0 {
+			return c.fail(fmt.Errorf("version takes no arguments"))
+		}
+		return c.printVersion()
+	},
 	"ingest": func(c cli, db string, args []string) int {
 		if db != "" {
 			args = append([]string{"--db", db}, args...)
@@ -111,6 +117,7 @@ func (c cli) run(args []string) int {
                                        store agent prompt/response text for a repository (off by default)
        repolens ingest --client claude|codex|codex-exec [--db file] [--cwd dir] [--tee]
                                        agent hook command: spool one event (always exits 0)
+       repolens version                print the version (same as --version)
 
 Without paths, watch the registered repositories (or play a demo when none
 are registered); with paths, watch those repositories now without
@@ -124,12 +131,19 @@ registering them.
 	speed := fs.Float64("speed", 1, "fixture: playback speed of scripted events (0 = only the '.' key steps them)")
 	interval := fs.Duration("interval", time.Second, "live: how often each checkout is polled when filesystem events are off or unavailable")
 	db := fs.String("db", "", "history database file (default $REPOLENS_DATA_DIR/repolens.db, else $XDG_DATA_HOME/repolens/repolens.db)")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		return parseStatus(err)
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	rest := fs.Args()
+	if *showVersion {
+		if len(set) > 1 || len(rest) > 0 {
+			return c.fail(fmt.Errorf("--version takes no other flags or arguments"))
+		}
+		return c.printVersion()
+	}
 
 	if len(rest) > 0 {
 		if sub, ok := subcommands[rest[0]]; ok {
@@ -167,6 +181,11 @@ func parseStatus(err error) int {
 		return 0
 	}
 	return 2
+}
+
+func (c cli) printVersion() int {
+	fmt.Fprintln(c.stdout, "repolens", version)
+	return 0
 }
 
 func (c cli) fail(err error) int {
@@ -311,8 +330,9 @@ func runFixture(r fixtureRun) error {
 	return err
 }
 
-// version is recorded with each monitor run.
-const version = "m3"
+// version is printed by --version and recorded with each monitor run. Release
+// builds set it with -ldflags "-X main.version=vX.Y.Z".
+var version = "dev"
 
 // maintainEvery is how often a live session applies retention and the
 // snapshot budget.
