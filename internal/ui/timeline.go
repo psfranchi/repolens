@@ -279,7 +279,7 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 	}
 	for _, id := range a.VersionIDs {
 		v := m.st.Versions[id]
-		kids = append(kids, child{"version", v.Label() + " of " + path.Base(v.Path)})
+		kids = append(kids, child{"version", v.Label() + " of " + displayPath(path.Base(v.Path))})
 	}
 	if a.Type == model.ActivityCommit {
 		c := m.st.Commits[a.CommitSHA]
@@ -344,7 +344,7 @@ func (m *Model) activityWhat(a model.Activity, room int) string {
 		span := first.Label() + "–" + last.Label()
 		return shortenPath(a.Files[0], max(room-ansi.StringWidth(span)-1, 8)) + " " + span
 	}
-	what := strings.Join(a.Files, ", ")
+	what := displayPath(strings.Join(a.Files, ", "))
 	if len(a.Files) == 1 {
 		what = shortenPath(a.Files[0], max(room-4, 8))
 	}

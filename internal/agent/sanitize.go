@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/psfranchi/repolens/internal/model"
@@ -131,7 +132,7 @@ func commandLine(s string) (line string, cut bool) {
 		line, cut = line[:i], false
 	}
 	if cut {
-		line = line[:max(strings.LastIndexAny(line, " \t"), 0)]
+		line = dropTail(line)
 	}
 	return line, cut
 }
@@ -178,8 +179,22 @@ func dropPartialWord(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	s = truncateBytes(s, n)
-	return s[:max(strings.LastIndexAny(s, " \t\n"), 0)] + " …"
+	return dropTail(truncateBytes(s, n)) + " …"
+}
+
+// tailBytes bounds the partial word dropTail drops: longer than any token
+// shape it must not leave in part, short enough to keep text without
+// spaces (Chinese, Japanese) readable.
+const tailBytes = 256
+
+// dropTail is s (cut by a byte limit) without its last word, which the
+// cut may have split: up to the last space when there is one within
+// tailBytes, else without the last tailBytes.
+func dropTail(s string) string {
+	if i := strings.LastIndexAny(s, " \t\n"); i >= len(s)-tailBytes {
+		return s[:max(i, 0)]
+	}
+	return truncateBytes(s, len(s)-tailBytes)
 }
 
 // relative drops cwd + "/" from paths in s (the checkout reads as relative
@@ -201,9 +216,10 @@ func relative(s, cwd string) string {
 
 // Text is prompt or response text as an event keeps it: without control
 // characters other than newline and tab, redacted, at most MaxText bytes
-// (on a rune boundary).
+// (cut at a character boundary). Only its first MaxText+tailBytes bytes
+// are looked at.
 func Text(s string) string {
-	s = Redact(stripControls(dropPartialWord(s, 2*MaxText), true))
+	s = Redact(stripControls(dropPartialWord(s, MaxText+tailBytes), true))
 	if len(s) <= MaxText {
 		return s
 	}
@@ -211,24 +227,21 @@ func Text(s string) string {
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut] + "…"
+	return s[:graphemeCut(s, cut)] + "…"
 }
 
 // cleanEvent strips control characters from every string field of a
-// parsed event (summary and text are already clean), bounds identifiers
-// and maps an unexpected status to unknown: the event as the spool may
-// carry it.
+// parsed event (summary and text are already clean) but the cwd and file
+// paths, bounds identifiers and maps an unexpected status to unknown: the
+// event as the spool may carry it. Paths keep their identity (`a\nb.go`
+// is not `ab.go`) for matching and storage; the UI escapes them when it
+// shows them.
 func cleanEvent(ev Event) Event {
 	for _, f := range []*string{&ev.SessionID, &ev.TurnKey, &ev.Name, &ev.Tool, &ev.ToolUseID, &ev.AgentID, &ev.AgentType} {
 		*f = truncateBytes(stripControls(*f, false), maxIdent)
 	}
-	ev.Cwd = stripControls(ev.Cwd, false)
 	for i := range ev.Background {
 		ev.Background[i] = truncateBytes(stripControls(ev.Background[i], false), maxIdent)
-	}
-	for i := range ev.Paths {
-		ev.Paths[i].Path = stripControls(ev.Paths[i].Path, false)
-		ev.Paths[i].From = stripControls(ev.Paths[i].From, false)
 	}
 	if !validStatus[ev.Status] {
 		ev.Status = StatusUnknown
@@ -254,8 +267,9 @@ func truncateBytes(s string, n int) string {
 	return s[:n]
 }
 
-// truncateRunes cuts s to at most n runes, the last one "…", without
-// converting all of s.
+// truncateRunes cuts s to at most n runes, the last one "…", at a
+// grapheme cluster boundary (an accent or a joined emoji is never split),
+// without converting all of s.
 func truncateRunes(s string, n int) string {
 	i, count := 0, 0
 	for i < len(s) && count < n {
@@ -271,8 +285,48 @@ func truncateRunes(s string, n int) string {
 		_, size := utf8.DecodeRuneInString(s[i:])
 		i += size
 	}
-	return s[:i] + "…"
+	return s[:graphemeCut(s, i)] + "…"
 }
+
+// graphemeCut moves the cut i in s back to a boundary between visible
+// characters: never before a combining mark, variation selector, emoji
+// modifier or joiner, never after a joiner, never inside a flag (a pair of
+// regional indicators). Stdlib only, an approximation of UAX #29.
+func graphemeCut(s string, i int) int {
+	for i > 0 {
+		next, _ := utf8.DecodeRuneInString(s[i:])
+		prev, _ := utf8.DecodeLastRuneInString(s[:i])
+		if !(i < len(s) && extends(next)) && prev != zwj {
+			break
+		}
+		i -= utf8.RuneLen(prev)
+	}
+	if i < len(s) {
+		if next, _ := utf8.DecodeRuneInString(s[i:]); isRegional(next) {
+			k := 0
+			for j := i; j > 0; k++ {
+				r, size := utf8.DecodeLastRuneInString(s[:j])
+				if !isRegional(r) {
+					break
+				}
+				j -= size
+			}
+			if k%2 == 1 {
+				i -= utf8.RuneLen('\U0001F1E6')
+			}
+		}
+	}
+	return i
+}
+
+const zwj = '\u200d'
+
+// extends: r belongs to the character before it.
+func extends(r rune) bool {
+	return r == zwj || unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc) || r >= 0x1f3fb && r <= 0x1f3ff
+}
+
+func isRegional(r rune) bool { return r >= 0x1f1e6 && r <= 0x1f1ff }
 
 // absPath makes p absolute against cwd and cleans it ("" stays "").
 func absPath(p, cwd string) string {

@@ -231,6 +231,9 @@ func redactWord(val, owner string) (masked string, ok bool, next int) {
 	if out := redactKV(val); out != val {
 		return out, true, 0
 	}
+	if !strings.Contains(strings.ToLower(val), "bearer") { // cheap checks first: words can be long
+		return "", false, 0
+	}
 	if out := bearer.ReplaceAllString(val, "${1}"+redacted); out != val {
 		return out, true, 0
 	}
@@ -255,6 +258,9 @@ func isCluster(val, letters string) bool {
 // with a value glued to the colon (`token:x`, often a path) counts only
 // when the value is token shaped.
 func redactHeader(val string) (string, bool) {
+	if !strings.Contains(val, ":") {
+		return "", false
+	}
 	m := headerWord.FindStringSubmatch(val)
 	if m == nil {
 		return "", false
@@ -278,6 +284,9 @@ func tokenLike(v string) bool {
 // redactKV masks secret-looking key/value pairs inside a word; a `:` pair
 // needs a space or a token-shaped value, as in redactHeader.
 func redactKV(val string) string {
+	if !strings.ContainsAny(val, "=:") {
+		return val
+	}
 	return wordKV.ReplaceAllStringFunc(val, func(m string) string {
 		s := wordKV.FindStringSubmatch(m)
 		if s[3] == ":" && s[4] == "" && !tokenLike(strings.Trim(s[5], `"'`)) {

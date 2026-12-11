@@ -76,3 +76,36 @@ func TestStoredAgentTextCannotDriveTerminal(t *testing.T) {
 	press(m, "enter")
 	assertNoControls(t, "live interaction", m.View().Content)
 }
+
+// TestFileNamesKeepIdentity: a reported file name with a newline keeps it
+// in the state (it is not the same file as the name without it) and shows
+// it escaped (security review round 2 #7).
+func TestFileNamesKeepIdentity(t *testing.T) {
+	sc := scenario.Agents(fixedNow)
+	var id string
+	for k, it := range sc.State.Interactions {
+		if len(it.Reported) > 0 {
+			id = k
+			break
+		}
+	}
+	if id == "" {
+		t.Fatal("scenario has no reported files")
+	}
+	it := sc.State.Interactions[id]
+	rep := append([]model.ReportedFile(nil), it.Reported...)
+	rep[0].Path = "a\nb\x1b[2J.go"
+	it.Reported = rep
+	sc.State.Interactions[id] = it
+	m := New(Config{State: sc.State, Script: sc.Script, Now: sc.Now, Name: sc.Name})
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	if got := m.st.Interactions[id].Reported[0].Path; got != "a\nb\x1b[2J.go" {
+		t.Errorf("state path = %q", got)
+	}
+	m.stack = append(m.stack, screen{kind: screenInteraction, files: []string{id}})
+	view := m.View().Content
+	assertNoControls(t, "interaction", view)
+	if !strings.Contains(view, `a\x0ab\x1b[2J.go`) {
+		t.Errorf("escaped name missing from view:\n%s", view)
+	}
+}
