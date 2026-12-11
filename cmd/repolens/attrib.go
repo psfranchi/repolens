@@ -51,7 +51,8 @@ type attributor struct {
 	now     func() time.Time
 	send    func(msg any) // to the UI: model events and notices
 	obs     chan agent.Observation
-	onPoll  func() // nil, or run at every fallback poll (retries)
+	onPoll  func()                     // nil, or run at every fallback poll (retries)
+	roots   func() (agent.Roots, bool) // nil, or the current roots: drained paths outside them are dropped
 
 	debounce, poll time.Duration
 	drops          int64             // spool drops already recorded
@@ -151,6 +152,23 @@ func (a *attributor) restore(ctx context.Context) {
 	a.tracker.Restore(states)
 }
 
+// scope drops reported paths outside the current roots, as ingest does:
+// lines spooled before ingest scoped paths, or by hand, must not store
+// them either. Without readable roots the lines are kept as ingest wrote
+// them.
+func (a *attributor) scope(recs []agent.Record) {
+	if a.roots == nil {
+		return
+	}
+	roots, ok := a.roots()
+	if !ok {
+		return
+	}
+	for i := range recs {
+		scopeEvent(roots, &recs[i].Event)
+	}
+}
+
 // drain records spooled events, feeds them to the tracker, shows the turns
 // they touched and the adapter health and, when attribute is set, applies
 // what recent observations gained. Backlog turns (attribute unset) arrive
@@ -158,6 +176,7 @@ func (a *attributor) restore(ctx context.Context) {
 func (a *attributor) drain(ctx context.Context, attribute bool) {
 	var refs []store.TurnRef
 	st, err := a.spool.Drain(a.now(), func(recs []agent.Record) error {
+		a.scope(recs)
 		recs = a.tracker.Normalize(recs) // store and tracker agree on turns
 		if _, err := a.store.IngestEvents(ctx, recs); err != nil {
 			if store.IsDataError(err) { // only the batch's own fault counts toward quarantine

@@ -509,3 +509,29 @@ func TestAttributorRestoresSubagentOwners(t *testing.T) {
 		t.Fatalf("stored %+v, want the subagent's tool in its launching turn p1", fs.ingested)
 	}
 }
+
+// Spool lines written before ingest scoped paths (or by hand) can still
+// carry paths outside every checkout: the drain drops them too, so they are
+// never stored (security review F5, defence in depth).
+func TestAttributorDropsPathsOutsideRoots(t *testing.T) {
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	fs := newFakeAgentStore()
+	spool := agent.SpoolIn(t.TempDir())
+	a := newAttributor(fs, spool, func(any) {})
+	a.now = func() time.Time { return now }
+	a.roots = func() (agent.Roots, bool) { return agent.Roots{{Path: "/work/repo"}}, true }
+	spool.Append([]agent.Record{agent.NewRecord("claude", agent.Event{Provider: agent.Claude, SessionID: "s", TurnKey: "t",
+		Kind: agent.KindTool, Cwd: "/work/repo", RecvAt: now, Paths: []agent.PathChange{
+			{Path: "/work/repo/a.go", Op: agent.OpUpdate},
+			{Path: "/tmp/scratch/e2.py", Op: agent.OpAdd},
+			{Path: "/work/repo/b.go", Op: agent.OpRename, From: "/elsewhere/b.go"},
+		}})})
+	a.drain(context.Background(), true)
+	if len(fs.ingested) != 1 {
+		t.Fatalf("ingested %d records", len(fs.ingested))
+	}
+	want := []agent.PathChange{{Path: "/work/repo/a.go", Op: agent.OpUpdate}, {Path: "/work/repo/b.go", Op: agent.OpAdd}}
+	if got := fs.ingested[0].Event.Paths; !reflect.DeepEqual(got, want) {
+		t.Fatalf("paths %+v, want %+v", got, want)
+	}
+}

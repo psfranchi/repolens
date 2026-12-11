@@ -359,6 +359,11 @@ func runLive(r liveRun) error {
 	attrib := newAttributor(r.Store, agent.SpoolIn(r.DataDir), func(msg any) { out.send(ctx, msg) })
 	roots := newRootsRefresher(r.Store, r.Watched, notice)
 	attrib.onPoll = roots.retry
+	rootsFile := filepath.Join(filepath.Dir(r.Store.Path()), agent.RootsFile)
+	attrib.roots = func() (agent.Roots, bool) {
+		rs, err := agent.LoadRoots(rootsFile)
+		return rs, err == nil
+	}
 	var agents sync.WaitGroup
 	agents.Add(1)
 	go func() {

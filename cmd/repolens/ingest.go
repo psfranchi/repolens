@@ -227,20 +227,23 @@ func (in ingestInput) countUnrooted(n int) {
 // keeps its new path, as an add. The cwd and kept paths are spelled under
 // their checkout's registered path (a symlinked alias becomes the path the
 // monitor knows). Returns how many paths it dropped.
-func (in ingestInput) scope(ev *agent.Event) int {
-	if _, cwd, ok := in.roots.Resolve(ev.Cwd); ok {
+func (in ingestInput) scope(ev *agent.Event) int { return scopeEvent(in.roots, ev) }
+
+// scopeEvent is scope against roots.
+func scopeEvent(roots agent.Roots, ev *agent.Event) int {
+	if _, cwd, ok := roots.Resolve(ev.Cwd); ok {
 		ev.Cwd = cwd
 	}
 	kept, dropped := ev.Paths[:0], 0
 	for _, p := range ev.Paths {
-		_, path, ok := in.roots.Resolve(p.Path)
+		_, path, ok := roots.Resolve(p.Path)
 		if !ok {
 			dropped++
 			continue
 		}
 		p.Path = path
 		if p.From != "" {
-			if _, from, ok := in.roots.Resolve(p.From); ok {
+			if _, from, ok := roots.Resolve(p.From); ok {
 				p.From = from
 			} else {
 				p.From, p.Op = "", agent.OpAdd
