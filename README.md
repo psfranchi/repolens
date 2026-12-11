@@ -1,28 +1,141 @@
 # RepoLens
 
-A local-first terminal monitor for Git repositories, worktrees and coding-agent activity: see what
-changed while you were away, open the exact hunk, and tell whether it was committed.
+Watch what your coding agents change, across all your repositories, from one terminal.
 
-**Status: milestone 1 — UI prototype.** It runs on fixed scenario data only; there is no Git
-collection, storage or agent integration yet. See [`docs/execution-plan.md`](docs/execution-plan.md).
+RepoLens is a local-first terminal monitor for Git repositories, worktrees and coding-agent
+activity (Claude Code, Codex). Leave it running in a pane while agents work: it shows which
+checkout changed, which files and versions, which agent turn reported each change and which
+changes nobody reported, opens the exact hunk, and tells whether it was committed. Everything
+stays on your machine; it makes no network calls.
 
-## Run
+## Install
 
-Requires Go 1.27+.
+Linux (amd64, arm64) release binaries are on the GitHub releases page. Download the binary for
+your machine and `SHA256SUMS`, check it, and install it **as `repolens`** (hook entries are only
+recognised under that name):
 
 ```bash
-go run ./cmd/repolens                  # journey scenario, scripted events play in real time
-go run ./cmd/repolens --speed 0        # events only when you press "."
-go build -o bin/repolens ./cmd/repolens
+sha256sum --check --ignore-missing SHA256SUMS
+install -m 755 repolens_v0.1.0_linux_amd64 ~/.local/bin/repolens
+repolens --version
 ```
 
-Flags: `--scenario journey|agents`, `--clock 2026-12-10T14:20` (fixed "now"), `--speed N`
-(playback speed of scripted events; `0` = manual).
+Or build from source (Go 1.27+; macOS and Windows build too, untested):
 
-Keys: `↑↓`/`jk` move, `g`/`home` newest row, `tab` switch pane, `enter` open, `esc` back,
-`space` expand, `1`–`4` timeline filters, `i` agent turn of a change, `f` follow/pause/catch up
-(moving the cursor pauses following; `f` resumes), `n`/`p` next/previous file, `+`/`-` context,
-`r` mark reviewed, `t` commit → timeline, `.` next scripted event, `?` help, `q` quit.
+```bash
+go install github.com/psfranchi/repolens/cmd/repolens@latest
+```
+
+## Quick start
+
+```bash
+cd ~/src/myproject
+repolens add .        # register a checkout (its linked worktrees come along)
+repolens              # watch every registered checkout; q quits
+```
+
+`repolens` with no checkouts registered plays a demo. `repolens <path>...` watches paths now
+without registering them. `repolens list` shows what is registered; `repolens remove <path|name>`
+stops monitoring (history is kept).
+
+The overview lists projects and worktrees with labels such as `[2 modified]`, `[unseen commit]`
+or `[active]`; `enter` opens a worktree's timeline of saves, stages, commits and agent turns;
+`enter` on a change opens its diff, frozen at the version RepoLens saw (`v1`, `v2`, ...), with
+whether it is staged, committed or gone. If RepoLens was not running, the timeline says so
+(`RepoLens was not running 14:02–15:40`), and what changed meanwhile is shown at the time it was
+found.
+
+## Agent setup
+
+RepoLens learns about agent turns from the clients' hooks. Install them once per client:
+
+```bash
+repolens hooks install --client claude    # ~/.claude/settings.json
+repolens hooks install --client codex     # $CODEX_HOME/hooks.json or ~/.codex/hooks.json
+repolens hooks status                     # both clients, both scopes, and event health
+```
+
+- `--user` (default) edits your user config; `--project` edits the current checkout's own
+  (`.claude/settings.local.json`, personal, keep it out of commits; or `.codex/hooks.json`).
+  `--dry-run` shows the change without writing it.
+- **Codex trust step:** Codex runs new or changed hooks only once you trust them. Start Codex,
+  run `/hooks` and trust the RepoLens entries. `codex exec` cannot ask, so do this before
+  scripted runs. `repolens hooks status` reports what it can see of the trust.
+- Scripted `codex exec` runs can also be piped in: `codex exec --json "..." | repolens ingest
+  --client codex-exec --tee` (`--tee` passes the stream through).
+- Hooks only queue events (about 2 ms per call, always exit 0); the running monitor records
+  them. Events received while no monitor runs wait in the spool.
+- In the status bar, `agents: claude 12s · codex —` is the time since each client's last event
+  (`—` none yet, `!` dropped events or errors).
+- Remove: `repolens hooks remove --client claude` (and `--client codex`). Only RepoLens's own
+  entries are removed; the previous file is kept as `<file>.repolens.bak`.
+
+In the timeline, changes carry their source: `(reported·claude)` the agent reported the change,
+`(during claude)` it happened while a Claude turn ran but no agent reported it, `(observed)` git
+only. Press `4` for agent work only, `enter` on an agent row for the turn (tools, reported files,
+what else changed during it), `i` on a change for the turn it happened during.
+
+## Keys
+
+`↑↓`/`jk` move, `g`/`home` newest row, `tab` switch pane, `enter` open, `esc` back,
+`space` expand, `1`–`4` timeline filters (all / files / commits / agent work), `i` agent turn of
+a change, `f` follow/pause/catch up (moving the cursor pauses following; `f` resumes),
+`n`/`p` next/previous file, `+`/`-` context, `r` mark reviewed, `v` newest version of the file,
+`c` compare with the reviewed or prior version, `t` commit → timeline, `?` help, `q` quit.
+
+## Privacy
+
+| | |
+|---|---|
+| **Stored** | File versions and diffs of the changes RepoLens observes in your checkouts (bounded snapshots; secret-looking files such as `.env`, keys and credentials are never snapshotted), commits, review marks, and agent metadata: session and turn ids, tool names, status, timings, reported paths inside your checkouts, a short redacted summary per tool call |
+| **Not stored** | Agent file contents, edit strings, patch bodies, command output, paths outside your checkouts, anything from repositories you did not add |
+| **Opt-in** | Prompt and response text, per repository: `repolens add --agent-text <path>` or `repolens agent-text <path> on` (redacted, at most 4 KiB each) |
+| **Purge** | `repolens purge --older-than 30d`, `--repo <path\|name>` or `--all` (dry run unless `--yes`); `repolens remove --purge --yes <path>`. History older than 30 days is pruned automatically |
+
+Details in [Agent events: what is stored](#agent-events-what-is-stored) and [Security](#security).
+
+## Data location
+
+- Data: `$REPOLENS_DATA_DIR`, else `$XDG_DATA_HOME/repolens` (usually `~/.local/share/repolens`):
+  `repolens.db`, the agent spool `spool/`, `roots.json`, `ingest.log`. `--db <file>` uses
+  another database (its directory holds the rest).
+- Config (optional): `$XDG_CONFIG_HOME/repolens/config.json`, else
+  `~/.config/repolens/config.json`; never read from a monitored repository. Keys:
+  `snapshots.{max_file_bytes,budget_bytes,exclude,exclude_defaults}`, `retention_days`,
+  `backfill_commits`, `watch.{enabled,rescan,max_watches}`.
+
+## Uninstall
+
+```bash
+repolens hooks remove --client claude
+repolens hooks remove --client codex
+repolens purge --all --include-registry --yes
+rm -rf ~/.local/share/repolens ~/.config/repolens   # or your $REPOLENS_DATA_DIR / $XDG_* dirs
+rm ~/.local/bin/repolens
+```
+
+## Troubleshooting
+
+- **`[polling: inotify limit]`** on a checkout: it has more directories than the inotify watches
+  RepoLens allows itself (a quarter of `fs.inotify.max_user_watches`), so it polls every
+  `--interval` (default 1 s) instead. Raise the limit
+  (`sudo sysctl fs.inotify.max_user_watches=524288`, persist it in `/etc/sysctl.d/`) and restart
+  RepoLens. `[polling: watcher unavailable]` means inotify could not start at all.
+- **No agent events** (`agents: claude —`): run `repolens hooks status`. It shows whether every
+  event is installed, whether the hook binary still exists (`MISSING: reinstall the hooks` after
+  moving it), the spool backlog and drops, and when each client last sent an event. For Codex,
+  trust the entries with `/hooks`. Events come only from checkouts you added; others are
+  dropped. Problems (never payloads) are logged to `ingest.log` in the data directory.
+- **`already running (pid N)`**: one monitor per history database. Quit the other one, or use a
+  different `--db`.
+- **`[helpers disabled]`** on a checkout: see [Security](#security).
+
+## Release
+
+Maintainers: `scripts/release-build.sh vX.Y.Z` (clean tree required) builds the static Linux
+binaries into `dist/` with the version stamped in (`-ldflags "-X main.version=vX.Y.Z"`), writes
+`dist/SHA256SUMS`, and prints the `git tag` and `gh release create` commands. It does not run
+them. Release notes live in `docs/release-notes-<version>.md`.
 
 ## Security
 
@@ -124,9 +237,11 @@ gofmt -l .            # must print nothing
 go vet ./...
 go test -race ./...
 go test ./internal/ui -update   # regenerate golden views after an intended UI change
+go run ./cmd/repolens --scenario journey   # fixture data; --scenario agents, --speed 0 (step with "."), --clock
 ```
 
-Usability test script: [`docs/m1-usability-test.md`](docs/m1-usability-test.md).
+Product plan: [`docs/execution-plan.md`](docs/execution-plan.md). Usability test script:
+[`docs/m1-usability-test.md`](docs/m1-usability-test.md).
 
 ## License
 
