@@ -397,6 +397,60 @@ func TestGateBackfill(t *testing.T) {
 	}
 }
 
+// Backfilled commits are listed by their (old) commit date but were
+// enrolled now: they survive restarts past the restore window and
+// retention, while ordinary history older than retention still goes.
+func TestGateBackfillOlderThanWindowAndRetention(t *testing.T) {
+	old := time.Date(2026, 10, 11, 12, 0, 0, 0, time.Local).Format(time.RFC3339) // 60 days before the gate clock
+	t.Setenv("GIT_AUTHOR_DATE", old)
+	t.Setenv("GIT_COMMITTER_DATE", old)
+	dir := newRepo(t, map[string]string{"a.txt": "a\n"})
+	for i, s := range []string{"two", "three"} {
+		writeFile(t, dir, "a.txt", strings.Repeat("a\n", i+2))
+		gitIn(t, dir, "commit", "-qam", s)
+	}
+	g := newGate(t, dir)
+	g.cfg.BackfillCommits = 3
+	backfilled := func(when string) {
+		t.Helper()
+		var subjects []string
+		for _, a := range g.st.Timeline(g.id) {
+			if a.Type == model.ActivityCommit {
+				if c := g.st.Commits[a.CommitSHA]; !c.Backfilled {
+					t.Fatalf("%s: %s not marked backfilled", when, a.Summary)
+				}
+				subjects = append(subjects, a.Summary)
+			}
+		}
+		if strings.Join(subjects, "|") != "three|two|init" {
+			t.Fatalf("%s: commits %q, want three|two|init", when, subjects)
+		}
+	}
+	g.start()
+	backfilled("first run")
+	g.stop()
+
+	g.clk.advance(time.Hour)
+	g.start() // records a gap ending now
+	backfilled("restart")
+	g.stop()
+
+	g.clk.advance(40 * 24 * time.Hour)
+	g.start()
+	if n := g.count(`SELECT count(*) FROM observations WHERE kind = 'gap'`); n != 2 {
+		t.Fatalf("%d gaps before retention, want 2", n)
+	}
+	if _, err := g.s.Retention(context.Background(), g.clk.now(), 30); err != nil {
+		t.Fatal(err)
+	}
+	if n := g.count(`SELECT count(*) FROM observations WHERE kind = 'gap'`); n != 1 {
+		t.Fatalf("%d gaps after retention, want the 40-day-old one purged", n)
+	}
+	g.stop()
+	g.start()
+	backfilled("restart after retention")
+}
+
 // Gate (3): two commits between polls are two entries, each path
 // attributed to the commit that changed it.
 func TestGateCommitsBetweenPolls(t *testing.T) {

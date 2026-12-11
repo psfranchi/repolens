@@ -80,7 +80,8 @@ type loadWT struct {
 }
 
 // LoadState restores the recent history of the live worktrees: their
-// activities within the window, the versions those name, the latest
+// activities within the window, the enrollment backfill whatever its
+// age, the versions those name, the latest
 // version of each dirty path, the commits and unseen commits, and the
 // review pointers.
 func (s *Store) LoadState(ctx context.Context, opt LoadOptions) (Loaded, error) {
@@ -176,41 +177,57 @@ func (s *Store) loadWorktree(ctx context.Context, w loadWT, cutoff int64, max in
 		a         model.Activity
 		commitOID string
 	}
-	rows, err := s.r.QueryContext(ctx, `
-		SELECT id, key, kind, source, start, "end", summary, coalesce(head_kind, ''), coalesce(commit_oid, ''), attribution
-		FROM observations WHERE worktree_id = ? AND "end" >= ? ORDER BY "end" DESC, id DESC LIMIT ?`, w.id, cutoff, max)
-	if err != nil {
-		return model.Update{}, nil, err
-	}
 	var list []obs
-	for rows.Next() {
-		var o obs
-		var kind, source, attribution string
-		var start, end int64
-		if err := rows.Scan(&o.id, &o.a.ID, &kind, &source, &start, &end, &o.a.Summary, &o.a.HeadKind, &o.commitOID, &attribution); err != nil {
-			rows.Close()
-			return model.Update{}, nil, err
+	loaded := map[int64]bool{}
+	scanObs := func(query string, args ...any) error {
+		rows, err := s.r.QueryContext(ctx, `
+		SELECT id, key, kind, source, start, "end", summary, coalesce(head_kind, ''), coalesce(commit_oid, ''), attribution
+		FROM observations `+query, args...)
+		if err != nil {
+			return err
 		}
-		o.a.Worktree, o.a.Type, o.a.Source = w.key, kindTypes[kind], sourceOf(source)
-		o.a.Start, o.a.End = time.Unix(0, start), time.Unix(0, end)
-		if o.a.Type != model.ActivityGap && o.a.Type != model.ActivityHead {
-			o.a.Attribution = model.Attribution(attribution)
+		defer rows.Close()
+		for rows.Next() {
+			var o obs
+			var kind, source, attribution string
+			var start, end int64
+			if err := rows.Scan(&o.id, &o.a.ID, &kind, &source, &start, &end, &o.a.Summary, &o.a.HeadKind, &o.commitOID, &attribution); err != nil {
+				return err
+			}
+			if loaded[o.id] {
+				continue
+			}
+			loaded[o.id] = true
+			o.a.Worktree, o.a.Type, o.a.Source = w.key, kindTypes[kind], sourceOf(source)
+			o.a.Start, o.a.End = time.Unix(0, start), time.Unix(0, end)
+			if o.a.Type != model.ActivityGap && o.a.Type != model.ActivityHead {
+				o.a.Attribution = model.Attribution(attribution)
+			}
+			if o.a.Type == model.ActivitySave || o.a.Type == model.ActivityStage {
+				o.a.Saves = []time.Time{o.a.End}
+			}
+			if o.a.Type == model.ActivityCommit {
+				o.a.CommitSHA = short(o.commitOID)
+			}
+			list = append(list, o)
 		}
-		if o.a.Type == model.ActivitySave || o.a.Type == model.ActivityStage {
-			o.a.Saves = []time.Time{o.a.End}
-		}
-		if o.a.Type == model.ActivityCommit {
-			o.a.CommitSHA = short(o.commitOID)
-		}
-		list = append(list, o)
+		return rows.Err()
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	if err := scanObs(`WHERE worktree_id = ? AND "end" >= ? ORDER BY "end" DESC, id DESC LIMIT ?`, w.id, cutoff, max); err != nil {
 		return model.Update{}, nil, err
 	}
-	for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 { // oldest first
-		list[i], list[j] = list[j], list[i]
+	// The enrollment backfill is listed at commit dates but was observed at
+	// enrollment: it comes back whatever its age and the window's cap.
+	if err := scanObs(`WHERE worktree_id = ? AND id IN (SELECT observation_id FROM worktree_commits
+		WHERE worktree_id = ? AND backfilled = 1 AND observation_id IS NOT NULL)`, w.id, w.id); err != nil {
+		return model.Update{}, nil, err
 	}
+	sort.SliceStable(list, func(i, j int) bool { // oldest first
+		if !list[i].a.End.Equal(list[j].a.End) {
+			return list[i].a.End.Before(list[j].a.End)
+		}
+		return list[i].id < list[j].id
+	})
 	byID := make(map[int64]*model.Activity, len(list))
 	for i := range list {
 		byID[list[i].id] = &list[i].a
