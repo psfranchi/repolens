@@ -5,6 +5,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/psfranchi/repolens/internal/model"
 )
 
 // Styles only add emphasis. Every colored element also carries a text label
@@ -64,6 +66,7 @@ func spread(left, right string, w int) string {
 // ones ("…/x.tsx"), then drops them ("x.tsx"); only a base name that
 // alone does not fit is truncated, at its end.
 func shortenPath(p string, w int) string {
+	p = displayPath(p)
 	if ansi.StringWidth(p) <= w {
 		return p
 	}
@@ -85,12 +88,18 @@ func shortenPath(p string, w int) string {
 	return ansi.Truncate(base, w, "…")
 }
 
+// displayPath is a file name as shown: control characters escaped, not
+// dropped. File names stay as they are in the state, so a name with a
+// newline still matches its versions.
+func displayPath(p string) string { return model.EscapeControls(p) }
+
 // wrapPath wraps a path over lines of width w, breaking after "/" where
 // possible and inside a segment only when it alone is too long.
 func wrapPath(p string, w int) []string {
 	if w <= 0 {
 		return nil
 	}
+	p = displayPath(p)
 	var lines []string
 	cur := ""
 	parts := strings.SplitAfter(p, "/")

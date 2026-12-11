@@ -40,8 +40,8 @@ func TestRedactShapes(t *testing.T) {
 		{"mariadb -p" + pass, "mariadb -p[REDACTED]"},
 		{"mysql -P 3306 -p db", "mysql -P 3306 -p db"}, // port, and -p alone prompts
 		{"docker login -u bob -p " + pass + " reg", "docker login -u bob -p [REDACTED] reg"},
-		{"curl -u admin:" + pass + " https://x", "curl -u admin:[REDACTED] https://x"},
-		{"curl --user admin:" + pass + " x", "curl --user admin:[REDACTED] x"},
+		{"curl -u admin:" + pass + " https://x", "curl -u [REDACTED] https://x"}, // the whole value
+		{"curl --user admin:" + pass + " x", "curl --user [REDACTED] x"},
 		// Headers and token shapes.
 		{"curl -H 'Authorization: Basic " + b64 + "' x", "curl -H 'Authorization: Basic [REDACTED]' x"},
 		{"curl -H 'authorization: token " + b64 + "' x", "curl -H 'authorization: token [REDACTED]' x"},
@@ -109,14 +109,16 @@ func TestControlCharsStripped(t *testing.T) {
 		"tool_input": map[string]any{"file_path": "/w/f" + esc + ".go"},
 	})
 	ev := ParseClaude(raw, time.Unix(0, 0), Options{})
-	for name, v := range map[string]string{"session": ev.SessionID, "cwd": ev.Cwd, "turn": ev.TurnKey,
+	for name, v := range map[string]string{"session": ev.SessionID, "turn": ev.TurnKey,
 		"agent": ev.AgentID, "type": ev.AgentType, "use": ev.ToolUseID, "name": ev.Name} {
 		if strings.ContainsAny(v, "\x1b‮⁦") {
 			t.Errorf("%s = %q", name, v)
 		}
 	}
-	if len(ev.Paths) != 1 || strings.Contains(ev.Paths[0].Path, "\x1b") {
-		t.Errorf("paths %+v", ev.Paths)
+	// The cwd and file paths keep their identity (review round 2 #7): the
+	// UI escapes them when it shows them.
+	if ev.Cwd != "/w"+esc || len(ev.Paths) != 1 || ev.Paths[0].Path != "/w/f"+esc+".go" {
+		t.Errorf("cwd %q paths %#v", ev.Cwd, ev.Paths)
 	}
 	hook, _ := json.Marshal(map[string]any{"session_id": "s", "cwd": "/w", "hook_event_name": "PostToolUse",
 		"turn_id": "t", "tool_name": "shell" + esc, "tool_use_id": "u", "tool_input": map[string]any{"command": "ls " + osc52}})

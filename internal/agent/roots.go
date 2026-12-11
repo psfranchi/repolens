@@ -36,23 +36,86 @@ func LoadRoots(file string) (Roots, error) {
 }
 
 // Match returns the root containing dir (the longest one when roots
-// nest).
+// nest); see Resolve.
 func (r Roots) Match(dir string) (Root, bool) {
-	if dir == "" {
-		return Root{}, false
+	root, _, ok := r.Resolve(dir)
+	return root, ok
+}
+
+// Resolve returns the root containing p and p spelled under that root's
+// path. p may name the root through another path: a symlink (on either
+// side; both are resolved with EvalSymlinks as far as they exist) or a
+// different case on a case-insensitive file system (an ancestor of p is
+// the root's directory, by file identity).
+func (r Roots) Resolve(p string) (Root, string, bool) {
+	if p == "" {
+		return Root{}, "", false
 	}
-	dir = filepath.Clean(dir)
-	best, found := Root{}, false
+	p = filepath.Clean(p)
+	if root, _, ok := r.longest(p, func(root Root) string { return filepath.Clean(root.Path) }); ok {
+		return root, p, true
+	}
+	cp := canonical(p)
+	if root, rp, ok := r.longest(cp, func(root Root) string { return canonical(root.Path) }); ok {
+		return root, under(root.Path, cp[len(rp):]), true
+	}
+	return r.sameDir(cp)
+}
+
+// longest is the longest root whose path, as spell spells it (rp), holds p.
+func (r Roots) longest(p string, spell func(Root) string) (best Root, rp string, found bool) {
 	for _, root := range r {
-		p := filepath.Clean(root.Path)
-		if !inside(p, dir) {
+		if root.Path == "" {
 			continue
 		}
-		if !found || len(p) > len(best.Path) {
-			best, found = Root{Path: p, AgentText: root.AgentText}, true
+		if sp := spell(root); inside(sp, p) && (!found || len(sp) > len(rp)) {
+			best, rp, found = Root{Path: filepath.Clean(root.Path), AgentText: root.AgentText}, sp, true
 		}
 	}
-	return best, found
+	return best, rp, found
+}
+
+// sameDir finds the deepest existing ancestor of p (p included) that is a
+// root's directory by file identity.
+func (r Roots) sameDir(p string) (Root, string, bool) {
+	stats := make([]os.FileInfo, len(r))
+	for i, root := range r {
+		if root.Path != "" {
+			stats[i], _ = os.Stat(root.Path)
+		}
+	}
+	for a := p; ; a = filepath.Dir(a) {
+		if fi, err := os.Stat(a); err == nil {
+			for i, root := range r {
+				if stats[i] != nil && os.SameFile(fi, stats[i]) {
+					return Root{Path: filepath.Clean(root.Path), AgentText: root.AgentText}, under(root.Path, p[len(a):]), true
+				}
+			}
+		}
+		if filepath.Dir(a) == a {
+			return Root{}, "", false
+		}
+	}
+}
+
+// under is rest (empty or starting with a separator) below root.
+func under(root, rest string) string {
+	return filepath.Clean(root + string(filepath.Separator) + rest)
+}
+
+// canonical is p with symlinks resolved as far as it exists: its longest
+// existing ancestor resolved, the rest appended (a deleted file's path
+// still resolves).
+func canonical(p string) string {
+	p = filepath.Clean(p)
+	for a := p; ; a = filepath.Dir(a) {
+		if real, err := filepath.EvalSymlinks(a); err == nil {
+			return filepath.Clean(real + string(filepath.Separator) + p[len(a):])
+		}
+		if filepath.Dir(a) == a {
+			return p
+		}
+	}
 }
 
 // inside reports whether dir is root or below it.

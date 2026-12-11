@@ -234,7 +234,7 @@ func (m *Model) activityBrief(a model.Activity) string {
 	}
 	files := make([]string, len(a.Files))
 	for i, f := range a.Files {
-		files[i] = path.Base(f)
+		files[i] = displayPath(path.Base(f))
 	}
 	verb := string(a.Type)
 	if n := len(a.Saves); n > 1 {

@@ -114,14 +114,22 @@ the main checkout are trusted, never the raw cwd. The sandbox is unchanged (neve
 `--dangerously-bypass-approvals-and-sandbox`). `--dry-run` shows the flags. Opt out with
 `AGENTIC_CODEX_TRUST=off`. Re-apply after an adopt-base upgrade.
 
-`--dangerously-bypass-hook-trust` is added only while the hook files are pristine: no change
-(modified, staged or untracked) under `.codex/` or `.agents/hooks/` against HEAD, and HEAD's
-versions equal `main`'s. Otherwise spawn prints a warning naming the changed files and leaves
-Codex's own hook trust review on (the folder trust and `-a never` stay). This stops an agent that
-can only edit files from planting a hook that the next spawned Codex would run unreviewed, outside
-its sandbox. A crew spawn with trust flags always opens a new pane with `--cwd` instead of reusing
-an idle shell, so Codex starts in the directory the guard checked.
+`--dangerously-bypass-hook-trust` is added only while the hook files are pristine: every file on
+disk under `.codex/` and `.agents/hooks/` (ignored ones included) is a regular file whose bytes equal
+`main`'s version, and no file is missing or extra. Index flags (`skip-worktree`,
+`assume-unchanged`) and `.gitignore` hide nothing; links and `__pycache__/` directories (Python
+imports bytecode from them) always count as changes, and herdr-crew writes no bytecode there itself.
+Otherwise spawn prints a warning naming the changed paths and leaves Codex's own hook trust review
+on (the folder trust and `-a never` stay). This stops an agent that can only edit files from
+planting a hook that the next spawned Codex would run unreviewed, outside its sandbox.
+
+Codex starts where the guard looked: `agent-run` runs it in the verified toplevel with every `GIT_*`
+variable removed (the hook commands locate their scripts with `git rev-parse`); a crew spawn with
+trust flags always opens a new pane in the verified toplevel instead of reusing an idle shell. A
+pane inherits herdr's environment, which crew cannot clean, so any `GIT_*` in the caller's
+environment withholds the bypass there.
 
 Residual risk: the bypass also covers the user-level `~/.codex/hooks.json` (anything that can write
-it runs code on every spawn), hooks committed to `main` itself are trusted as they are, and ignored
-files such as `.agents/hooks/__pycache__/` are not checked.
+it runs code on every spawn) and hooks committed to `main` itself are trusted as they are. A hook
+run by Claude Code may leave `.agents/hooks/__pycache__/` behind, which withholds the bypass until
+it is removed.

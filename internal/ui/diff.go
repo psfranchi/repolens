@@ -30,7 +30,7 @@ func (m *Model) diffKey(s *screen, msg tea.KeyPressMsg) {
 		if m.onReview != nil {
 			m.onReview(v.ID)
 		}
-		s.note = fmt.Sprintf("marked %s %s reviewed", v.Path, v.Label())
+		s.note = fmt.Sprintf("marked %s %s reviewed", displayPath(v.Path), v.Label())
 	case m.live && key.Matches(msg, k.Newer):
 		if id := m.newerOf(*s); id != "" {
 			s.files[s.idx], s.scroll = id, 0

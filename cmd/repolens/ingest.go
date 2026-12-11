@@ -215,16 +215,25 @@ func (in ingestInput) countUnrooted(n int) {
 
 // scope drops the reported paths that lie in no monitored checkout
 // (~/.ssh/config, /tmp/x): they are never stored. A rename from outside
-// keeps its new path, as an add. Returns how many paths it dropped.
+// keeps its new path, as an add. The cwd and kept paths are spelled under
+// their checkout's registered path (a symlinked alias becomes the path the
+// monitor knows). Returns how many paths it dropped.
 func (in ingestInput) scope(ev *agent.Event) int {
+	if _, cwd, ok := in.roots.Resolve(ev.Cwd); ok {
+		ev.Cwd = cwd
+	}
 	kept, dropped := ev.Paths[:0], 0
 	for _, p := range ev.Paths {
-		if _, ok := in.roots.Match(p.Path); !ok {
+		_, path, ok := in.roots.Resolve(p.Path)
+		if !ok {
 			dropped++
 			continue
 		}
+		p.Path = path
 		if p.From != "" {
-			if _, ok := in.roots.Match(p.From); !ok {
+			if _, from, ok := in.roots.Resolve(p.From); ok {
+				p.From = from
+			} else {
 				p.From, p.Op = "", agent.OpAdd
 			}
 		}
@@ -287,11 +296,13 @@ func (in ingestInput) hook(stdin io.Reader, client string) {
 //
 // The stream can run for long: roots.json is reread when it changes, so
 // events stop (repository removed) and text is dropped (agent-text off)
-// from then on.
+// from then on, and a stream started before its checkout was monitored (a
+// new linked worktree) starts keeping events once it is: its parser is
+// made at the first line admitted.
 func (in ingestInput) execStream(stdin io.Reader, stdout io.Writer, tee bool, cwd string) {
 	keep, text := in.admit(cwd)
 	checked := time.Now()
-	emit := func(evs []agent.Event) {
+	recheck := func() {
 		if now := time.Now(); now.Sub(checked) >= rootsRecheck {
 			checked = now
 			if in.reloadRoots() {
@@ -300,6 +311,9 @@ func (in ingestInput) execStream(stdin io.Reader, stdout io.Writer, tee bool, cw
 				text = text && nowText // turning text on mid-stream does not apply
 			}
 		}
+	}
+	emit := func(evs []agent.Event) {
+		recheck()
 		if !keep {
 			in.countUnrooted(len(evs))
 			return
@@ -312,19 +326,28 @@ func (in ingestInput) execStream(stdin io.Reader, stdout io.Writer, tee bool, cw
 		in.append(in.scoped(evs))
 	}
 	var parser agent.StreamParser
-	if keep && newExecStream != nil {
-		parser = newExecStream(cwd, agent.Options{Text: text, Policy: in.policy})
-	} else if keep {
-		in.log.printf("codex-exec events not parsed by this build")
-	}
-	if !tee && parser == nil {
-		io.Copy(io.Discard, stdin)
-		return
+	if newExecStream == nil {
+		if keep {
+			in.log.printf("codex-exec events not parsed by this build")
+		}
+		if !tee {
+			io.Copy(io.Discard, stdin)
+			return
+		}
 	}
 	br := bufio.NewReaderSize(stdin, 64<<10)
 	var line []byte
-	for {
+	for lineStart := true; ; {
 		chunk, err := br.ReadSlice('\n')
+		if parser == nil && newExecStream != nil && lineStart {
+			if !keep {
+				recheck()
+			}
+			if keep {
+				parser = newExecStream(cwd, agent.Options{Text: text, Policy: in.policy})
+			}
+		}
+		lineStart = !errors.Is(err, bufio.ErrBufferFull)
 		if tee {
 			if _, werr := stdout.Write(chunk); werr != nil {
 				tee = false // the reader went away; keep ingesting

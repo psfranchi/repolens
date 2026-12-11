@@ -167,7 +167,7 @@ func toolText(tc model.ToolCall) string {
 	case len(tc.Paths) > 0:
 		var ps []string
 		for _, p := range tc.Paths {
-			ps = append(ps, p.Path)
+			ps = append(ps, displayPath(p.Path))
 		}
 		t += " " + strings.Join(ps, ", ")
 	}
@@ -258,7 +258,7 @@ func reportedOrder(it model.Interaction, worktree string) []int {
 // turn ended (the newest observed during it), else its newest version.
 func (m *Model) openReported(s *screen, it model.Interaction, f model.ReportedFile) {
 	if f.Worktree == "" {
-		s.note = f.Path + " is not in a monitored checkout"
+		s.note = displayPath(f.Path) + " is not in a monitored checkout"
 		return
 	}
 	end := it.End
@@ -279,7 +279,7 @@ func (m *Model) openReported(s *screen, it model.Interaction, f model.ReportedFi
 		best, found = m.st.LatestVersion(f.Worktree, f.Path)
 	}
 	if !found {
-		s.note = "no version of " + f.Path + " was observed"
+		s.note = "no version of " + displayPath(f.Path) + " was observed"
 		return
 	}
 	s.note = ""

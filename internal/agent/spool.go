@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -190,18 +191,32 @@ func (s Spool) pending() []string {
 type DrainStats struct {
 	Records   int // handed to the callback
 	Malformed int // lines that were not a readable record of this version
-	// Quarantined drain files: not regular files, refused DrainAttempts
-	// times in a row, or beyond the pending cap.
+	// Quarantined drain files (moved to QuarantineDir): not regular files,
+	// failed DrainAttempts times in a row, or beyond the pending cap.
 	Quarantined int
+	// Deleted drain files: they had to leave the spool but could not be
+	// moved to QuarantineDir. Their lines count as drops.
+	Deleted int
 }
+
+// ErrBadBatch marks a callback error caused by the batch itself (a value
+// the store refuses, a record it cannot decode): only those, and drain
+// files that cannot be read, count toward quarantine.
+var ErrBadBatch = errors.New("bad spool batch")
+
+// BadBatch marks err as caused by the batch (see ErrBadBatch).
+func BadBatch(err error) error { return fmt.Errorf("%w: %w", ErrBadBatch, err) }
 
 // Drain hands every spooled record to fn, oldest first, one batch per
 // spool file. A batch fn accepts (nil error) is deleted; on an error the
-// file stays for the next drain and Drain stops, unless that file has now
+// file stays for the next drain and Drain stops, unless the file is to
+// blame (it cannot be read, or fn's error is ErrBadBatch) and has now
 // failed DrainAttempts drains in a row: then it is quarantined and the
-// drain goes on. now names the drain file.
-func (s Spool) Drain(now time.Time, fn func([]Record) error) (DrainStats, error) {
-	var st DrainStats
+// drain goes on. Other errors (a busy database, a canceled context) never
+// count against the file. Pending files beyond maxPending are quarantined
+// only after the drain, oldest first, so healthy batches go in first.
+// now names the drain file.
+func (s Spool) Drain(now time.Time, fn func([]Record) error) (st DrainStats, err error) {
 	if _, err := os.Lstat(s.file()); err == nil {
 		ns := now.UnixNano()
 		aside := ""
@@ -218,17 +233,20 @@ func (s Spool) Drain(now time.Time, fn func([]Record) error) (DrainStats, error)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return st, err
 	}
-	files, n := s.capPending(s.pending())
-	st.Quarantined += n
-	defer s.trimQuarantine()
-	for _, file := range files {
+	defer func() {
+		s.capPending(s.pending(), &st)
+		s.trimQuarantine()
+	}()
+	for _, file := range s.pending() {
 		recs, bad, err := readDrainFile(file)
+		blame := err != nil // a file that cannot be read is to blame
 		if err == nil && len(recs) > 0 {
 			err = fn(recs)
+			blame = errors.Is(err, ErrBadBatch) && !errors.Is(err, context.Canceled) &&
+				!errors.Is(err, context.DeadlineExceeded)
 		}
 		if err != nil {
-			if s.failed(file, err) {
-				st.Quarantined++
+			if blame && s.failed(file, err, &st) {
 				continue
 			}
 			return st, err
@@ -246,10 +264,10 @@ func (s Spool) Drain(now time.Time, fn func([]Record) error) (DrainStats, error)
 // errNotRegular: a drain file that is a symlink, directory or device.
 var errNotRegular = errors.New("not a regular file")
 
-// failed counts a failed drain of file and reports whether it was
-// quarantined: at once when it is not a regular file, else at the
-// DrainAttempts-th failure in a row.
-func (s Spool) failed(file string, err error) bool {
+// failed counts a failed drain of file and reports whether it left the
+// spool (counted in st): at once when it is not a regular file, else at
+// the DrainAttempts-th failure in a row.
+func (s Spool) failed(file string, err error, st *DrainStats) bool {
 	n := DrainAttempts
 	if !errors.Is(err, errNotRegular) {
 		b, _ := os.ReadFile(file + failsSuffix)
@@ -260,31 +278,70 @@ func (s Spool) failed(file string, err error) bool {
 		writeAtomic(file+failsSuffix, []byte(strconv.Itoa(n)+"\n"))
 		return false
 	}
-	s.quarantine(file)
+	s.evict(file, st)
 	return true
 }
 
-// quarantine moves file into QuarantineDir, or removes it when that is
-// not possible (the spool must not stay blocked).
-func (s Spool) quarantine(file string) {
+// evict takes file out of the spool and counts it in st: moved to
+// QuarantineDir, or deleted when that is not possible (the spool must not
+// stay blocked), its lines then counted as drops. It holds the file's
+// lock meanwhile, so an append that opened the file before the drain
+// renamed it ends first.
+func (s Spool) evict(file string, st *DrainStats) {
 	os.Remove(file + failsSuffix)
-	dir := filepath.Join(s.Dir, QuarantineDir)
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		os.Remove(file)
+	if f, err := openLocked(file); err == nil { // a link or directory has no appender
+		defer closeLocked(f)
+	}
+	if s.quarantine(file) {
+		st.Quarantined++
 		return
 	}
-	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
-		os.Remove(file)
-		return
-	}
-	if os.Rename(file, filepath.Join(dir, filepath.Base(file))) != nil {
-		os.Remove(file)
+	lines := countLines(file)
+	if os.RemoveAll(file) == nil {
+		st.Deleted++
+		s.addDrops(lines)
 	}
 }
 
-// capPending quarantines the oldest drain files while they hold more than
-// maxPending bytes; it returns the files left and how many it moved.
-func (s Spool) capPending(files []string) ([]string, int) {
+// quarantine moves file into QuarantineDir and reports whether it did.
+func (s Spool) quarantine(file string) bool {
+	dir := filepath.Join(s.Dir, QuarantineDir)
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return false
+	}
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return false
+	}
+	return os.Rename(file, filepath.Join(dir, filepath.Base(file))) == nil
+}
+
+// countLines is how many lines (records) a regular file holds; 0 for
+// anything else.
+func countLines(file string) int {
+	if fi, err := os.Lstat(file); err != nil || !fi.Mode().IsRegular() {
+		return 0
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	n := 0
+	br := bufio.NewReaderSize(f, 64<<10)
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(chunk) > 0 && chunk[len(chunk)-1] == '\n' {
+			n++
+		}
+		if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
+			return n
+		}
+	}
+}
+
+// capPending evicts the oldest drain files while they hold more than
+// maxPending bytes.
+func (s Spool) capPending(files []string, st *DrainStats) {
 	var total int64
 	sizes := make([]int64, len(files))
 	for i, f := range files {
@@ -293,18 +350,15 @@ func (s Spool) capPending(files []string) ([]string, int) {
 			total += sizes[i]
 		}
 	}
-	n := 0
 	for len(files) > 0 && total > maxPending {
-		s.quarantine(files[0])
+		s.evict(files[0], st)
 		total -= sizes[0]
 		files, sizes = files[1:], sizes[1:]
-		n++
 	}
-	return files, n
 }
 
 // trimQuarantine removes the oldest quarantined files while they hold
-// more than maxQuarantine bytes.
+// more than maxQuarantine bytes; their lines count as drops.
 func (s Spool) trimQuarantine() {
 	dir := filepath.Join(s.Dir, QuarantineDir)
 	entries, err := os.ReadDir(dir) // sorted by name: drain names sort by time
@@ -319,11 +373,16 @@ func (s Spool) trimQuarantine() {
 			total += sizes[i]
 		}
 	}
+	dropped := 0
 	for i := 0; i < len(entries) && total > maxQuarantine; i++ {
-		if os.RemoveAll(filepath.Join(dir, entries[i].Name())) == nil {
+		file := filepath.Join(dir, entries[i].Name())
+		lines := countLines(file)
+		if os.RemoveAll(file) == nil {
 			total -= sizes[i]
+			dropped += lines
 		}
 	}
+	s.addDrops(dropped)
 }
 
 // readDrainFile reads a renamed spool file under its lock, so a writer

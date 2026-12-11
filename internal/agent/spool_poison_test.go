@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -62,7 +63,7 @@ func TestSpoolQuarantinesPoisonedFile(t *testing.T) {
 	fn := func(r []Record) error {
 		for _, x := range r {
 			if x.Event.SessionID == "poison" {
-				return boom
+				return BadBatch(boom)
 			}
 		}
 		return nil
@@ -120,36 +121,138 @@ func TestSpoolQuarantinesSymlinkDrainFile(t *testing.T) {
 	}
 }
 
-// TestSpoolCapsPendingDrainFiles: pending drain files beyond maxPending
-// are quarantined oldest first, and the quarantine keeps at most
-// maxQuarantine bytes.
+// pendingFile writes a drain file of n records named by i.
+func pendingFile(t *testing.T, s Spool, i, n int) string {
+	t.Helper()
+	os.MkdirAll(s.Dir, 0o700)
+	var b strings.Builder
+	for j := range n {
+		line, _ := encodeRecord(rec(fmt.Sprintf("s%d", i), j))
+		b.Write(line)
+	}
+	name := filepath.Join(s.Dir, fmt.Sprintf("%s%020d.jsonl", drainPrefix, i))
+	if err := os.WriteFile(name, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+// TestSpoolTransientErrorsNeverQuarantine: a busy database or a canceled
+// drain is not the batch's fault, however often it happens (security
+// review round 2 #4).
+func TestSpoolTransientErrorsNeverQuarantine(t *testing.T) {
+	s := SpoolIn(t.TempDir())
+	s.Append([]Record{rec("good", 1)})
+	for i, fail := range []error{
+		errors.New("database is locked (5) (SQLITE_BUSY)"), errors.New("database table is locked (6)"),
+		context.Canceled, fmt.Errorf("ingest: %w", context.DeadlineExceeded), BadBatch(context.Canceled),
+		errors.New("disk I/O error"),
+	} {
+		st, err := s.Drain(time.Unix(0, int64(10+i)), func([]Record) error { return fail })
+		if !errors.Is(err, fail) || st.Quarantined+st.Deleted != 0 {
+			t.Fatalf("drain %d (%v): %+v, %v", i, fail, st, err)
+		}
+	}
+	if q, _ := filepath.Glob(filepath.Join(s.Dir, QuarantineDir, "*")); len(q) != 0 {
+		t.Fatalf("quarantined %v", q)
+	}
+	if got, _ := drainAll(t, s); len(got) != 1 {
+		t.Fatalf("drained %d records after recovery, want 1", len(got))
+	}
+}
+
+// TestSpoolDrainsBeforeCapping: healthy batches over the pending cap are
+// drained, not evicted (security review round 2 #5).
+func TestSpoolDrainsBeforeCapping(t *testing.T) {
+	defer func(p int64) { maxPending = p }(maxPending)
+	maxPending = 1000
+	s := SpoolIn(t.TempDir())
+	for i := 1; i <= 3; i++ {
+		pendingFile(t, s, i, 8) // well over 1000 bytes together
+	}
+	got, st := drainAll(t, s)
+	if len(got) != 24 || st.Quarantined+st.Deleted != 0 {
+		t.Fatalf("drained %d, %+v; want all 24, nothing evicted", len(got), st)
+	}
+}
+
+// TestSpoolCapsPendingDrainFiles: when batches cannot be drained, pending
+// drain files beyond maxPending are quarantined oldest first, and the
+// quarantine keeps at most maxQuarantine bytes; what it deletes counts as
+// drops.
 func TestSpoolCapsPendingDrainFiles(t *testing.T) {
 	defer func(p, q int64) { maxPending, maxQuarantine = p, q }(maxPending, maxQuarantine)
-	maxPending, maxQuarantine = 1000, 500
 	s := SpoolIn(t.TempDir())
-	os.MkdirAll(s.Dir, 0o700)
-	name := func(i int) string { return fmt.Sprintf("%s%020d.jsonl", drainPrefix, i) }
-	for i := 1; i <= 3; i++ { // 1200 bytes of junk lines
-		os.WriteFile(filepath.Join(s.Dir, name(i)), []byte(strings.Repeat("x", 399)+"\n"), 0o600)
+	var names []string
+	for i := 1; i <= 3; i++ {
+		names = append(names, pendingFile(t, s, i, 4))
 	}
-	s.Append([]Record{rec("good", 1)})
-	var seen int
-	st, err := s.Drain(time.Now(), func(r []Record) error { seen += len(r); return nil })
-	if err != nil || seen != 1 || st.Quarantined != 1 {
-		t.Fatalf("seen %d, %+v, %v; want 1 record, oldest file quarantined", seen, st, err)
+	fi, _ := os.Stat(names[0])
+	maxPending, maxQuarantine = 2*fi.Size(), fi.Size()+1 // room for two pending files, one quarantined
+	busy := errors.New("database is locked")
+	st, err := s.Drain(time.Now(), func([]Record) error { return busy })
+	if !errors.Is(err, busy) || st.Quarantined != 1 {
+		t.Fatalf("%+v, %v; want the oldest file quarantined", st, err)
 	}
-	if _, err := os.Stat(filepath.Join(s.Dir, QuarantineDir, name(1))); err != nil {
+	if _, err := os.Stat(filepath.Join(s.Dir, QuarantineDir, filepath.Base(names[0]))); err != nil {
 		t.Errorf("oldest not quarantined: %v", err)
 	}
-	// Quarantine over maxQuarantine: the oldest files go.
-	for i := 4; i <= 7; i++ { // 1600 bytes: 4 and 5 go to quarantine
-		os.WriteFile(filepath.Join(s.Dir, name(i)), []byte(strings.Repeat("x", 399)+"\n"), 0o600)
+	for i := 4; i <= 6; i++ {
+		pendingFile(t, s, i, 4)
 	}
-	if st, _ := s.Drain(time.Now(), func([]Record) error { return nil }); st.Quarantined != 2 {
+	drops := s.Drops()
+	if st, _ := s.Drain(time.Now(), func([]Record) error { return busy }); st.Quarantined != 3 {
 		t.Fatalf("second drain %+v", st)
 	}
 	q, _ := filepath.Glob(filepath.Join(s.Dir, QuarantineDir, "*"))
-	if len(q) != 1 || filepath.Base(q[0]) != name(5) {
-		t.Errorf("quarantine holds %v, want only %s", q, name(5))
+	if len(q) != 1 {
+		t.Errorf("quarantine holds %v, want one file", q)
+	}
+	if got := s.Drops() - drops; got != 12 { // three trimmed files of 4 records
+		t.Errorf("trim counted %d drops, want 12", got)
+	}
+}
+
+// TestSpoolEvictionDeletesWhenQuarantineFails: a file that cannot be
+// moved is deleted, reported as deleted, and its records count as drops.
+func TestSpoolEvictionDeletesWhenQuarantineFails(t *testing.T) {
+	defer func(p int64) { maxPending = p }(maxPending)
+	maxPending = 1
+	s := SpoolIn(t.TempDir())
+	pendingFile(t, s, 1, 5)
+	os.WriteFile(filepath.Join(s.Dir, QuarantineDir), []byte("not a dir"), 0o600)
+	st, _ := s.Drain(time.Now(), func([]Record) error { return errors.New("database is locked") })
+	if st.Quarantined != 0 || st.Deleted != 1 || s.Drops() != 5 {
+		t.Fatalf("%+v, %d drops; want 1 deleted, 5 drops", st, s.Drops())
+	}
+}
+
+// TestSpoolEvictionWaitsForAppender: an append holding a drain file's
+// lock finishes before the file is evicted (security review round 2 #5).
+func TestSpoolEvictionWaitsForAppender(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no flock")
+	}
+	defer func(p int64) { maxPending = p }(maxPending)
+	maxPending = 1
+	s := SpoolIn(t.TempDir())
+	name := pendingFile(t, s, 1, 1)
+	f, err := openLocked(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan DrainStats)
+	go func() {
+		st, _ := s.Drain(time.Now(), func([]Record) error { return nil })
+		done <- st
+	}()
+	select {
+	case st := <-done:
+		t.Fatalf("drain ran past a held lock: %+v", st)
+	case <-time.After(50 * time.Millisecond):
+	}
+	closeLocked(f)
+	if st := <-done; st.Records != 1 {
+		t.Fatalf("%+v", st)
 	}
 }
