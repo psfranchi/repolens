@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -142,7 +143,7 @@ func TestLock(t *testing.T) {
 	if !errors.As(err, &le) || le.PID != os.Getpid() {
 		t.Fatalf("second lock = %v, want LockedError with our pid", err)
 	}
-	if want := "already running (pid "; len(err.Error()) < len(want) || err.Error()[:len(want)] != want {
+	if want := "already running (pid "; len(err.Error()) < len(want) || err.Error()[:len(want)] != want || !strings.Contains(err.Error(), "a different --db") {
 		t.Errorf("message = %q", err)
 	}
 	if pid, held, err := Held(db); err != nil || !held || pid != os.Getpid() {
