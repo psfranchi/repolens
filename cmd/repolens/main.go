@@ -65,6 +65,15 @@ type cli struct {
 	env            func(string) string
 	fixture        func(fixtureRun) error
 	live           func(liveRun) error
+	now            func() time.Time // when ingest receives events; nil means time.Now
+}
+
+// clock is when ingest receives an event.
+func (c cli) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
 }
 
 var subcommands = map[string]func(c cli, db string, args []string) int{

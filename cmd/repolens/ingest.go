@@ -74,7 +74,7 @@ func parseIngestArgs(args []string) ingestArgs {
 
 // ingest always returns 0.
 func (c cli) ingest(args []string) (code int) {
-	recv := time.Now() // first: the event's time
+	recv := c.clock() // first: the event's time
 	a := parseIngestArgs(args)
 	var log ingestLog
 	defer func() {
@@ -98,7 +98,7 @@ func (c cli) ingest(args []string) (code int) {
 	if len(a.unknown) > 0 {
 		log.printf("ignored arguments %q", a.unknown)
 	}
-	in := ingestInput{client: a.client, recv: recv, spool: agent.SpoolIn(dataDir), log: &log,
+	in := ingestInput{client: a.client, recv: recv, now: c.clock, spool: agent.SpoolIn(dataDir), log: &log,
 		rootsFile: filepath.Join(dataDir, agent.RootsFile)}
 	in.loadRoots()
 	in.policy = c.ingestPolicy(&log)
@@ -181,6 +181,7 @@ func (c cli) ingestPolicy(log *ingestLog) snapshot.Policy {
 type ingestInput struct {
 	client     string
 	recv       time.Time
+	now        func() time.Time // exec stream lines: when each arrives
 	spool      agent.Spool
 	log        *ingestLog
 	roots      agent.Roots
@@ -188,6 +189,14 @@ type ingestInput struct {
 	rootsFile  string
 	rootsStamp os.FileInfo
 	policy     snapshot.Policy
+}
+
+// clock is when an exec stream line arrives.
+func (in ingestInput) clock() time.Time {
+	if in.now != nil {
+		return in.now()
+	}
+	return time.Now()
 }
 
 // admit decides whether events from dir are kept and with text: outside
@@ -363,7 +372,7 @@ func (in ingestInput) execStream(stdin io.Reader, stdout io.Writer, tee bool, cw
 			if len(line) > maxHookPayload {
 				line = nil // over the cap: parsed as unreadable
 			}
-			emit(parser.Line(line, time.Now()))
+			emit(parser.Line(line, in.clock()))
 		}
 		line = nil
 		if err != nil {
@@ -374,7 +383,7 @@ func (in ingestInput) execStream(stdin io.Reader, stdout io.Writer, tee bool, cw
 		}
 	}
 	if parser != nil {
-		emit(parser.End(time.Now()))
+		emit(parser.End(in.clock()))
 	}
 }
 

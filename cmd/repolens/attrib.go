@@ -100,9 +100,7 @@ func (a *attributor) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case o := <-a.obs:
-			if v, ok := a.tracker.Observe(o, a.now()); ok {
-				a.apply(ctx, []agent.Verdict{v})
-			}
+			a.observed(ctx, o)
 		case ev, ok := <-events:
 			if !ok {
 				events = nil
@@ -123,6 +121,13 @@ func (a *attributor) run(ctx context.Context) {
 			}
 			a.drain(ctx, true)
 		}
+	}
+}
+
+// observed attributes one git observation as soon as it is recorded.
+func (a *attributor) observed(ctx context.Context, o agent.Observation) {
+	if v, ok := a.tracker.Observe(o, a.now()); ok {
+		a.apply(ctx, []agent.Verdict{v})
 	}
 }
 
