@@ -58,9 +58,12 @@ func TestRedactShapes(t *testing.T) {
 		// Prefixes inside a word are not tokens.
 		{"<task-notification> ask-for-approval", "<task-notification> ask-for-approval"},
 		{"desk-reservations-2026 kiosk-maintenance", "desk-reservations-2026 kiosk-maintenance"},
-		{"bash_ghp_" + fake("", 20) + " xnpm_" + fake("", 24), "bash_ghp_" + fake("", 20) + " xnpm_" + fake("", 24)},
-		{"mygithub_pat_" + fake("", 20) + " slackxoxb-1234", "mygithub_pat_" + fake("", 20) + " slackxoxb-1234"},
-		{"xglpat-" + fake("", 20) + " xAI" + "za" + fake("", 35), "xglpat-" + fake("", 20) + " xAI" + "za" + fake("", 35)},
+		{"bash_ghp_" + fake("", 19) + " xnpm_" + fake("", 24), "bash_ghp_" + fake("", 19) + " xnpm_" + fake("", 24)},
+		{"mygithub_pat_" + fake("", 19) + " slackxoxb-1234", "mygithub_pat_" + fake("", 19) + " slackxoxb-1234"},
+		{"xglpat-" + fake("", 19) + " xAI" + "za" + fake("", 35), "xglpat-" + fake("", 19) + " xAI" + "za" + fake("", 35)},
+		// ... unless the token is long enough to be unambiguous (see TestRedactSeparators).
+		{"bash_ghp_" + fake("", 20), "bash_[REDACTED]"},
+		{"xglpat-" + fake("", 20), "x[REDACTED]"},
 		{"x=" + fake("sk-", 24) + " (" + fake("gh"+"p_", 24) + ")", "x=[REDACTED] ([REDACTED])"},
 		// URL userinfo up to the last @ before the path.
 		{"psql postgresql://user:p@ss@db/x", "psql postgresql://[REDACTED]@db/x"},
@@ -155,5 +158,44 @@ func TestToolFailureErrorSummary(t *testing.T) {
 	}
 	if !strings.HasPrefix(ev.Summary, "cannot read TOKEN=[REDACTED]") {
 		t.Errorf("summary %q", ev.Summary)
+	}
+}
+
+// TestRedactSeparators: a distinctive token shape is masked whatever
+// precedes it: a separator, an underscore, a letter or a digit (security
+// review: an in-word prefix suppressed the match). Word parts that merely
+// contain a prefix stay.
+func TestRedactSeparators(t *testing.T) {
+	tokens := map[string]string{
+		"ghp":        fake("gh"+"p_", 36),
+		"github_pat": fake("github"+"_pat_", 40),
+		"sk-ant":     fake("sk-"+"ant-", 40),
+		"xoxb":       fake("xo"+"xb-", 30),
+		"xoxp":       fake("xo"+"xp-", 30),
+		"glpat":      fake("gl"+"pat-", 20),
+		"akia":       "AK" + "IA" + strings.Repeat("Z7", 8),
+	}
+	for name, tok := range tokens {
+		for _, sep := range []string{"", " ", `"`, "'", "=", ":", "/", "@", "(", "_", "a", "Q", "7", "MY_TOKEN_"} {
+			in := "x" + sep + tok + " end"
+			for _, got := range []string{Redact(in), Command(in)} {
+				if strings.Contains(got, tok[len(tok)-8:]) || !strings.Contains(got, "[REDACTED]") || !strings.HasSuffix(got, " end") {
+					t.Errorf("%s after %q: %q", name, sep, got)
+				}
+			}
+		}
+	}
+	for _, keep := range []string{
+		"<task-notification> ask-for-approval",
+		"desk-reservations kiosk-maintenance",
+		"mask-anthology-notes",
+		"BACKIAX MAKIAZZ",
+		"CONSTAKIA" + strings.Repeat("Z", 20) + "_NAME",
+		"x_ghp_" + fake("", 12),
+		"slackxoxb-1234",
+	} {
+		if got := Redact(keep); got != keep {
+			t.Errorf("Redact(%q) = %q, want unchanged", keep, got)
+		}
 	}
 }

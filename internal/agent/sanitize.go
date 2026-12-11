@@ -53,6 +53,15 @@ var shapePatterns = []secretPattern{
 	{regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{30,}`), redacted},
 	{regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}`), redacted},
 	{regexp.MustCompile(`\bxox[bpas]-[A-Za-z0-9\-]+`), redacted},
+	// The most distinctive prefixes also inside a word (after `_`, a letter
+	// or a digit: MY_TOKEN_ghp_…), with a token body long enough (20+) to be
+	// unambiguous; word parts such as task-notification never match.
+	{regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`), redacted},
+	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`), redacted},
+	{regexp.MustCompile(`sk-ant-[A-Za-z0-9_\-]{20,}`), redacted},
+	{regexp.MustCompile(`xox[bp]-[A-Za-z0-9\-]{20,}`), redacted},
+	{regexp.MustCompile(`glpat-[A-Za-z0-9_\-]{20,}`), redacted},
+	{regexp.MustCompile(`(?:AKIA|ASIA)[0-9A-Z]{16}([^0-9A-Z]|$)`), redacted + "${1}"},
 	// URL userinfo, up to the last @ before the path.
 	{regexp.MustCompile(`(://)[^/\s@]*:[^/\s]*@`), "${1}" + redacted + "@"},
 }
