@@ -255,7 +255,9 @@ func reportedOrder(it model.Interaction, worktree string) []int {
 }
 
 // openReported shows the diff of the version a reported file had when the
-// turn ended (the newest observed during it), else its newest version.
+// turn ended: the newest observed during it, else the newest observed
+// before it ended, else (only later ones exist) the newest. A note under
+// the diff heading says which of these it is.
 func (m *Model) openReported(s *screen, it model.Interaction, f model.ReportedFile) {
 	if f.Worktree == "" {
 		s.note = displayPath(f.Path) + " is not in a monitored checkout"
@@ -265,25 +267,38 @@ func (m *Model) openReported(s *screen, it model.Interaction, f model.ReportedFi
 	if end.IsZero() {
 		end = m.now
 	}
-	var best model.FileVersion
-	found := false
+	from, to := it.Start.Add(-turnSlack), end.Add(turnSlack)
+	var during, before model.FileVersion
+	var inTurn, upToEnd bool
 	for _, v := range m.st.Versions {
-		if v.Worktree != f.Worktree || v.Path != f.Path || v.ObservedAt.Before(it.Start.Add(-turnSlack)) || v.ObservedAt.After(end.Add(turnSlack)) {
+		if v.Worktree != f.Worktree || v.Path != f.Path || v.ObservedAt.After(to) {
 			continue
 		}
-		if !found || v.Seq > best.Seq {
-			best, found = v, true
+		if !v.ObservedAt.Before(from) && (!inTurn || v.Seq > during.Seq) {
+			during, inTurn = v, true
+		}
+		if !upToEnd || v.Seq > before.Seq {
+			before, upToEnd = v, true
 		}
 	}
-	if !found {
-		best, found = m.st.LatestVersion(f.Worktree, f.Path)
-	}
-	if !found {
-		s.note = "no version of " + displayPath(f.Path) + " was observed"
-		return
+	var best model.FileVersion
+	var why string
+	switch {
+	case inTurn:
+		best, why = during, "newest version during this turn"
+	case upToEnd:
+		best, why = before, "none observed during this turn; version before it"
+	default:
+		v, ok := m.st.LatestVersion(f.Worktree, f.Path)
+		if !ok {
+			s.note = "no version of " + displayPath(f.Path) + " was observed"
+			return
+		}
+		best, why = v, "none up to this turn's end; newest, observed later"
 	}
 	s.note = ""
-	m.stack = append(m.stack, screen{kind: screenDiff, worktree: f.Worktree, files: []string{best.ID}, context: defaultContext})
+	m.stack = append(m.stack, screen{kind: screenDiff, worktree: f.Worktree, files: []string{best.ID}, context: defaultContext,
+		note: best.Label() + ": " + why})
 }
 
 // turnSlack is how far around a turn a version still counts as its result.

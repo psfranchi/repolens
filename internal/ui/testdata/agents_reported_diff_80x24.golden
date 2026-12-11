@@ -3,6 +3,7 @@ DIFF  shop / feat/cart · file 1/1
 cart/cart.go                                                                    
 HEAD → observed 14:12:51                                                        
 [v1] [unread] [committed in c0ffee1] context 3                                  
+v1: newest version during this turn                                             
 ────────────────────────────────────────────────────────────────────────────────
 @@ -12,9 +12,5 @@ type Cart struct {                                            
   func (c *Cart) Checkout() Receipt {                                           
@@ -13,7 +14,6 @@ HEAD → observed 14:12:51
 -     return Receipt{Total: sum}                                                
 +     return Receipt{Total: Total(c.Lines)}                                     
   }                                                                             
-                                                                                
                                                                                 
                                                                                 
                                                                                 

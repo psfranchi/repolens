@@ -166,3 +166,68 @@ func TestSourceTags(t *testing.T) {
 		}
 	}
 }
+
+// A reported file opens the version it had when the turn ended, never a
+// later one silently, and the diff says which version that is. A save row
+// in the timeline opens its own version.
+func TestReportedFileOpensTheTurnsVersion(t *testing.T) {
+	setup := func(t *testing.T, edit func(m *Model, v1 model.FileVersion)) *Model {
+		t.Helper()
+		m := newAgents(t, 80, 24)
+		v1, ok := m.st.LatestVersion(scenario.ShopCart, scenario.TotalPath)
+		if !ok || v1.Seq != 1 {
+			t.Fatalf("scenario: %+v", v1)
+		}
+		later := v1
+		later.ID, later.Seq, later.ObservedAt = v1.ID+"-later", 2, v1.ObservedAt.Add(time.Hour)
+		m.st.Versions[later.ID] = later
+		edit(m, v1)
+		press(m, "j", "enter", "j", "j", "j", "j", "j", "i", "enter") // the Claude turn's first reported file
+		return m
+	}
+	opened := func(m *Model) model.FileVersion {
+		top := m.stack[len(m.stack)-1]
+		if top.kind != screenDiff {
+			t.Fatalf("top screen %+v", top)
+		}
+		return m.st.Versions[top.files[top.idx]]
+	}
+
+	m := setup(t, func(*Model, model.FileVersion) {})
+	if v := opened(m); v.Seq != 1 {
+		t.Fatalf("opened %s, want v1 (the version at the end of the turn)", v.Label())
+	}
+	mustContain(t, m, "v1: newest version during this turn")
+
+	m = setup(t, func(m *Model, v1 model.FileVersion) { // observed before the turn only
+		v1.ObservedAt = v1.ObservedAt.Add(-time.Hour)
+		m.st.Versions[v1.ID] = v1
+	})
+	if v := opened(m); v.Seq != 1 {
+		t.Fatalf("opened %s, want v1 (the newest before the turn ended)", v.Label())
+	}
+	mustContain(t, m, "v1: none observed during this turn; version before it")
+
+	m = setup(t, func(m *Model, v1 model.FileVersion) { delete(m.st.Versions, v1.ID) }) // only a later one
+	if v := opened(m); v.Seq != 2 {
+		t.Fatalf("opened %s, want v2", v.Label())
+	}
+	mustContain(t, m, "v2: none up to this turn's end; newest, observed later")
+
+	// The timeline row of total.go v1 opens v1 although v2 exists.
+	m = newAgents(t, 80, 24)
+	v1, _ := m.st.LatestVersion(scenario.ShopCart, scenario.TotalPath)
+	later := v1
+	later.ID, later.Seq, later.ObservedAt = v1.ID+"-later", 2, v1.ObservedAt.Add(time.Hour)
+	m.st.Versions[later.ID] = later
+	for _, a := range m.st.Timeline(scenario.ShopCart) {
+		if a.Type == model.ActivitySave && len(a.VersionIDs) == 1 && a.VersionIDs[0] == v1.ID {
+			m.open(a)
+			if v := opened(m); v.ID != v1.ID {
+				t.Fatalf("save row of v1 opened %s", v.Label())
+			}
+			return
+		}
+	}
+	t.Fatal("no save row for total.go v1")
+}
