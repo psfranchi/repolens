@@ -256,8 +256,9 @@ func reportedOrder(it model.Interaction, worktree string) []int {
 
 // openReported shows the diff of the version a reported file had when the
 // turn ended: the newest observed during it, else the newest observed
-// before it ended, else (only later ones exist) the newest. A note under
-// the diff heading says which of these it is.
+// within turnSlack of it (labelled with how far outside), else the newest
+// observed before it, else (only later ones exist) the newest. A note
+// under the diff heading says which of these it is.
 func (m *Model) openReported(s *screen, it model.Interaction, f model.ReportedFile) {
 	if f.Worktree == "" {
 		s.note = displayPath(f.Path) + " is not in a monitored checkout"
@@ -268,14 +269,18 @@ func (m *Model) openReported(s *screen, it model.Interaction, f model.ReportedFi
 		end = m.now
 	}
 	from, to := it.Start.Add(-turnSlack), end.Add(turnSlack)
-	var during, before model.FileVersion
-	var inTurn, upToEnd bool
+	var during, near, before model.FileVersion
+	var inTurn, nearTurn, upToEnd bool
 	for _, v := range m.st.Versions {
 		if v.Worktree != f.Worktree || v.Path != f.Path || v.ObservedAt.After(to) {
 			continue
 		}
-		if !v.ObservedAt.Before(from) && (!inTurn || v.Seq > during.Seq) {
+		strict := !v.ObservedAt.Before(it.Start) && !v.ObservedAt.After(end)
+		if strict && (!inTurn || v.Seq > during.Seq) {
 			during, inTurn = v, true
+		}
+		if !strict && !v.ObservedAt.Before(from) && (!nearTurn || v.Seq > near.Seq) {
+			near, nearTurn = v, true
 		}
 		if !upToEnd || v.Seq > before.Seq {
 			before, upToEnd = v, true
@@ -286,6 +291,10 @@ func (m *Model) openReported(s *screen, it model.Interaction, f model.ReportedFi
 	switch {
 	case inTurn:
 		best, why = during, "newest version during this turn"
+	case nearTurn && near.ObservedAt.After(end):
+		best, why = near, "observed "+ceilSeconds(near.ObservedAt.Sub(end))+" after the turn ended"
+	case nearTurn:
+		best, why = near, "observed "+ceilSeconds(it.Start.Sub(near.ObservedAt))+" before the turn started"
 	case upToEnd:
 		best, why = before, "none observed during this turn; version before it"
 	default:
@@ -299,6 +308,11 @@ func (m *Model) openReported(s *screen, it model.Interaction, f model.ReportedFi
 	s.note = ""
 	m.stack = append(m.stack, screen{kind: screenDiff, worktree: f.Worktree, files: []string{best.ID}, context: defaultContext,
 		note: best.Label() + ": " + why})
+}
+
+// ceilSeconds is d in whole seconds, rounded up ("1s").
+func ceilSeconds(d time.Duration) string {
+	return (d + time.Second - 1).Truncate(time.Second).String()
 }
 
 // turnSlack is how far around a turn a version still counts as its result.

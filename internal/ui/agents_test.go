@@ -214,6 +214,39 @@ func TestReportedFileOpensTheTurnsVersion(t *testing.T) {
 	}
 	mustContain(t, m, "v2: none up to this turn's end; newest, observed later")
 
+	// A save seen within the timing tolerance after the turn ended never
+	// beats one seen during it, and is labelled when it is the pick.
+	turnEnd := func(m *Model, v1 model.FileVersion) time.Time {
+		t.Helper()
+		for _, it := range m.st.Interactions {
+			for _, f := range it.Reported {
+				if f.Worktree == v1.Worktree && f.Path == v1.Path && !it.End.IsZero() &&
+					!v1.ObservedAt.Before(it.Start) && !v1.ObservedAt.After(it.End) {
+					return it.End
+				}
+			}
+		}
+		t.Fatal("no finished turn reports total.go v1")
+		return time.Time{}
+	}
+	m = setup(t, func(m *Model, v1 model.FileVersion) {
+		slack := v1
+		slack.ID, slack.Seq, slack.ObservedAt = v1.ID+"-slack", 3, turnEnd(m, v1).Add(time.Second)
+		m.st.Versions[slack.ID] = slack
+	})
+	if v := opened(m); v.Seq != 1 {
+		t.Fatalf("opened %s, want v1 (seen during the turn) over v3 (1s after it)", v.Label())
+	}
+	mustContain(t, m, "v1: newest version during this turn")
+	m = setup(t, func(m *Model, v1 model.FileVersion) {
+		v1.ObservedAt = turnEnd(m, v1).Add(time.Second)
+		m.st.Versions[v1.ID] = v1
+	})
+	if v := opened(m); v.Seq != 1 {
+		t.Fatalf("opened %s, want v1 (within the tolerance)", v.Label())
+	}
+	mustContain(t, m, "v1: observed 1s after the turn ended")
+
 	// The timeline row of total.go v1 opens v1 although v2 exists.
 	m = newAgents(t, 80, 24)
 	v1, _ := m.st.LatestVersion(scenario.ShopCart, scenario.TotalPath)
