@@ -132,22 +132,34 @@ func (a *attributor) drain(ctx context.Context, attribute bool) {
 	st, err := a.spool.Drain(a.now(), func(recs []agent.Record) error {
 		recs = a.tracker.Normalize(recs) // store and tracker agree on turns
 		if _, err := a.store.IngestEvents(ctx, recs); err != nil {
+			if store.IsDataError(err) { // only the batch's own fault counts toward quarantine
+				return agent.BadBatch(err)
+			}
 			return err
 		}
 		a.tracker.Add(recs)
 		refs = append(refs, turnRefs(recs)...)
 		return nil
 	})
-	if ctx.Err() != nil {
+	stopping := ctx.Err() != nil
+	if stopping && st.Quarantined+st.Deleted == 0 {
 		return
+	}
+	if stopping { // shutting down: still report the files that left the spool
+		ctx, err = context.WithoutCancel(ctx), nil
 	}
 	msg := ""
 	switch {
 	case err != nil:
 		msg = "agent events: " + err.Error()
-	case st.Quarantined > 0:
-		msg = fmt.Sprintf("agent events: %d spool files could not be drained; moved to %s",
-			st.Quarantined, filepath.Join(a.spool.Dir, agent.QuarantineDir))
+	case st.Quarantined+st.Deleted > 0:
+		msg = fmt.Sprintf("agent events: %d spool files could not be drained", st.Quarantined+st.Deleted)
+		if st.Quarantined > 0 {
+			msg += fmt.Sprintf("; %d moved to %s", st.Quarantined, filepath.Join(a.spool.Dir, agent.QuarantineDir))
+		}
+		if st.Deleted > 0 {
+			msg += fmt.Sprintf("; %d deleted (their events counted as dropped)", st.Deleted)
+		}
 	case st.Malformed > 0:
 		msg = fmt.Sprintf("agent events: %d unreadable spool lines skipped", st.Malformed)
 	}
@@ -157,6 +169,9 @@ func (a *attributor) drain(ctx context.Context, attribute bool) {
 		}
 	}
 	a.problem(msg)
+	if stopping {
+		return
+	}
 	if attribute {
 		a.apply(ctx, a.tracker.Recheck(a.now()))
 	}
