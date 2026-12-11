@@ -420,3 +420,65 @@ func TestIngestCodexExecFollowsRootsChanges(t *testing.T) {
 		t.Fatalf("spooled %+v, want text only before agent-text off, nothing after removal", recs)
 	}
 }
+
+// An exec pipeline started in a checkout before it was monitored (a new
+// linked worktree) keeps its events once roots.json lists the checkout
+// (security review round 2 #6).
+func TestIngestCodexExecAdmitsAfterRootsRefresh(t *testing.T) {
+	original, recheck := newExecStream, rootsRecheck
+	t.Cleanup(func() { newExecStream, rootsRecheck = original, recheck })
+	newExecStream = func(string, agent.Options) agent.StreamParser { return textStream{} }
+	rootsRecheck = 0
+	dir := t.TempDir()
+	rootsFile := filepath.Join(dir, agent.RootsFile)
+	setRoots := func(roots agent.Roots, age time.Duration) {
+		if err := agent.WriteRoots(rootsFile, roots); err != nil {
+			t.Fatal(err)
+		}
+		mt := time.Now().Add(age)
+		os.Chtimes(rootsFile, mt, mt)
+	}
+	setRoots(agent.Roots{{Path: "/other"}}, -time.Hour)
+	in := ingestInput{client: "codex-exec", spool: agent.SpoolIn(dir), log: &ingestLog{}, rootsFile: rootsFile}
+	in.loadRoots()
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	go func() { in.execStream(pr, io.Discard, false, "/w"); close(done) }()
+	fmt.Fprintln(pw, `{"n":1}`) // not monitored yet: dropped
+	fmt.Fprint(pw, `{"n":`)     // returns once line 1 is handled
+	setRoots(agent.Roots{{Path: "/other"}, {Path: "/w"}}, 0)
+	fmt.Fprintln(pw, `2}`)
+	fmt.Fprintln(pw, `{"n":3}`)
+	pw.Close()
+	<-done
+	raw, _ := os.ReadFile(filepath.Join(agent.SpoolIn(dir).Dir, agent.SpoolFile))
+	if n := len(bytes.Split(bytes.TrimSpace(raw), []byte("\n"))); len(raw) == 0 || n != 2 {
+		t.Fatalf("spool %q, want the 2 events after the refresh", raw)
+	}
+}
+
+// A hook reporting a checkout through a symlinked path is kept, spelled
+// under the registered path (security review round 2 #6).
+func TestIngestAdmitsSymlinkedCheckout(t *testing.T) {
+	tmp := t.TempDir()
+	real := filepath.Join(tmp, "real")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(tmp, "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	h := newHarness(t)
+	h.writeRoots(agent.Roots{{Path: real}})
+	b, _ := json.Marshal(map[string]any{
+		"session_id": "s1", "cwd": alias, "hook_event_name": "PostToolUse", "prompt_id": "p1",
+		"tool_name": "Write", "tool_use_id": "u1", "tool_input": map[string]any{"file_path": filepath.Join(alias, "a.go"), "content": "x"},
+	})
+	h.stdin = string(b)
+	h.run("ingest", "--client", "claude")
+	recs := h.spooled()
+	if len(recs) != 1 || recs[0].Event.Cwd != real || len(recs[0].Event.Paths) != 1 || recs[0].Event.Paths[0].Path != filepath.Join(real, "a.go") {
+		t.Fatalf("spooled %+v", recs)
+	}
+}
