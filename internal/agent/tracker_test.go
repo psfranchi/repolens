@@ -581,3 +581,83 @@ func TestTrackerRestore(t *testing.T) {
 		t.Fatalf("normalized %v, want %v", turnKeys(got), want)
 	}
 }
+
+func inDirs(dirs ...string) func(*Event) { return func(e *Event) { e.Dirs = dirs } }
+func addsWorktree(path string) func(*Event) {
+	return func(e *Event) { e.NewWorktrees = []WorktreeAdd{{Path: path, From: "/work/repo"}} }
+}
+func wtObs(id string, sec float64, checkout string, files ...string) Observation {
+	o := saveObs(id, sec, files...)
+	o.Checkout = checkout
+	return o
+}
+
+// A session started in one checkout that cd's into another (or creates it
+// with `git worktree add`) and changes files there with shell commands:
+// changes in that checkout are during its turns, never reported. A checkout
+// no command of the session targeted stays observed.
+func TestTrackerShellDirsTieSessionToCheckout(t *testing.T) {
+	turn := claudeTurn("s", "p1")
+	during := func(id string) Verdict {
+		return Verdict{ID: id, Attribution: AttrDuringTurn, Source: "claude", Turns: []TurnRef{turn}}
+	}
+	for _, tc := range []struct {
+		name string
+		mod  func(*Event)
+	}{
+		{"cd", inDirs("/work/repo.wt")},
+		{"cd below", inDirs("/work/repo.wt/sub")},
+		{"worktree add", addsWorktree("/work/repo.wt")},
+	} {
+		tr := NewTracker()
+		tr.Add([]Record{
+			ev("claude", Claude, "s", "p1", KindPrompt, 0),
+			ev("claude", Claude, "s", "p1", KindTool, 5, shell("make"), tc.mod),
+		})
+		if v, ok := tr.Observe(wtObs("o1", 5.3, "/work/repo.wt", "a.txt"), at(5.3)); !ok || !reflect.DeepEqual(v, during("o1")) {
+			t.Errorf("%s: %+v, want during the turn", tc.name, v)
+		}
+		if v, ok := tr.Observe(wtObs("o2", 5.3, "/work/other", "a.txt"), at(5.3)); ok {
+			t.Errorf("%s: untargeted checkout: %+v", tc.name, v)
+		}
+		// Later turns of the session keep working there (the shell's cwd
+		// persists); earlier ones never did.
+		tr.Add([]Record{
+			ev("claude", Claude, "s", "p1", KindStop, 6),
+			ev("claude", Claude, "s", "p2", KindPrompt, 20),
+			ev("claude", Claude, "s", "p2", KindTool, 22, shell("sed -i s/a/b/ a.txt")),
+		})
+		if v, ok := tr.Observe(wtObs("o3", 22.2, "/work/repo.wt", "a.txt"), at(22.2)); !ok || !reflect.DeepEqual(v.Turns, []TurnRef{claudeTurn("s", "p2")}) {
+			t.Errorf("%s: next turn: %+v", tc.name, v)
+		}
+	}
+}
+
+// A command that runs long reports its directories only when it ends:
+// the checkout's observations since its turn started are re-checked then,
+// whatever their age (upgraded to during the turn, never reported); those
+// before the turn stay observed.
+func TestTrackerShellDirsRecheckFromTurnStart(t *testing.T) {
+	tr := NewTracker()
+	tr.Add([]Record{
+		ev("claude", Claude, "s", "p0", KindPrompt, 0),
+		ev("claude", Claude, "s", "p0", KindStop, 2),
+		ev("claude", Claude, "s", "p1", KindPrompt, 10),
+	})
+	for _, o := range []Observation{wtObs("before", 1, "/work/repo.wt", "x.txt"), wtObs("o1", 20, "/work/repo.wt", "a.txt"),
+		wtObs("o2", 40, "/work/repo.wt", "r.txt"), wtObs("other", 40, "/work/other", "a.txt")} {
+		if v, ok := tr.Observe(o, o.End); ok {
+			tr.Ack([]Verdict{v})
+		}
+	}
+	tr.Recheck(at(45))
+	tr.Add([]Record{ev("claude", Claude, "s", "p1", KindTool, 90, shell("./migrate.sh"), inDirs("/work/repo.wt"), took(80_000))})
+	got := tr.Recheck(at(90))
+	ids := map[string]Attribution{}
+	for _, v := range got {
+		ids[v.ID] = v.Attribution
+	}
+	if !reflect.DeepEqual(ids, map[string]Attribution{"o1": AttrDuringTurn, "o2": AttrDuringTurn}) {
+		t.Fatalf("recheck: %+v", got)
+	}
+}

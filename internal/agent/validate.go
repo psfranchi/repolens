@@ -41,6 +41,19 @@ func validRecord(r Record) bool {
 			return false
 		}
 	}
+	if len(e.Dirs)+len(e.NewWorktrees) > maxDirs {
+		return false
+	}
+	for _, d := range e.Dirs {
+		if d == "" || len(d) > maxPath {
+			return false
+		}
+	}
+	for _, a := range e.NewWorktrees {
+		if a.Path == "" || len(a.Path) > maxPath || len(a.From) > maxPath {
+			return false
+		}
+	}
 	for _, p := range e.Paths {
 		if !validOp[p.Op] || p.Path == "" || len(p.Path) > maxPath || len(p.From) > maxPath {
 			return false

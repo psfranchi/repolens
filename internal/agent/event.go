@@ -91,12 +91,17 @@ type Event struct {
 	Status   Status `json:"status,omitempty"`
 	// Summary is short and redacted: a truncated shell command, an end
 	// reason or an error.
-	Summary  string       `json:"summary,omitempty"`
-	Paths    []PathChange `json:"paths,omitempty"`
-	Cwd      string       `json:"cwd,omitempty"`
-	RecvAt   time.Time    `json:"recv_at"`
-	Duration int64        `json:"duration_ms,omitempty"` // provider-reported; start ≈ RecvAt − Duration
-	ExitCode *int         `json:"exit_code,omitempty"`   // shell commands, when known
+	Summary string       `json:"summary,omitempty"`
+	Paths   []PathChange `json:"paths,omitempty"`
+	// Dirs and NewWorktrees are the directories a shell command worked in
+	// and the checkouts it created (see ShellDirs), read from the raw
+	// command; absolute. They tie the session to those checkouts.
+	Dirs         []string      `json:"dirs,omitempty"`
+	NewWorktrees []WorktreeAdd `json:"new_worktrees,omitempty"`
+	Cwd          string        `json:"cwd,omitempty"`
+	RecvAt       time.Time     `json:"recv_at"`
+	Duration     int64         `json:"duration_ms,omitempty"` // provider-reported; start ≈ RecvAt − Duration
+	ExitCode     *int          `json:"exit_code,omitempty"`   // shell commands, when known
 	// GitCommit: the shell command runs `git … commit` (read before the
 	// summary, which may be the agent's description instead).
 	GitCommit bool `json:"git_commit,omitempty"`

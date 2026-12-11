@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -124,5 +125,20 @@ func TestCodexHooksAndExecShareThread(t *testing.T) {
 	// Each call once: the two patches and the rm, from the stream.
 	if !slices.Equal(tools, []string{"apply_patch", "apply_patch", "Bash"}) {
 		t.Fatalf("tool calls %q", tools)
+	}
+}
+
+// The directories a Bash call works in come from the raw command, before
+// the summary drops its leading cd or a description replaces it.
+func TestClaudeBashDirs(t *testing.T) {
+	e := ParseClaude(claudeBash(t, map[string]string{
+		"command":     "git worktree add ../repo.feat -b feat && cd ../repo.feat && sed -i s/a/b/ README.md",
+		"description": "Create the worktree and edit"}), recv, Options{})
+	if !reflect.DeepEqual(e.Dirs, []string{"/work/repo.feat"}) ||
+		!reflect.DeepEqual(e.NewWorktrees, []WorktreeAdd{{Path: "/work/repo.feat", From: "/work/repo"}}) {
+		t.Errorf("dirs %q worktrees %+v", e.Dirs, e.NewWorktrees)
+	}
+	if e.Summary != "Create the worktree and edit" {
+		t.Errorf("summary %q", e.Summary)
 	}
 }

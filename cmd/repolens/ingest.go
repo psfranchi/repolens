@@ -255,7 +255,31 @@ func scopeEvent(roots agent.Roots, ev *agent.Event) int {
 		kept = nil
 	}
 	ev.Paths = kept
+	scopeDirs(roots, ev)
 	return dropped
+}
+
+// scopeDirs keeps the shell directories inside a monitored checkout, and
+// the worktrees a command created from one (`git worktree add` in a
+// monitored checkout makes a worktree of its repository, monitored once
+// listed); the rest are dropped. Kept ones are spelled under their root.
+func scopeDirs(roots agent.Roots, ev *agent.Event) {
+	var dirs []string
+	for _, d := range ev.Dirs {
+		if _, p, ok := roots.Resolve(d); ok {
+			dirs = append(dirs, p)
+		}
+	}
+	ev.Dirs = dirs
+	var adds []agent.WorktreeAdd
+	for _, a := range ev.NewWorktrees {
+		if _, p, ok := roots.Resolve(a.Path); ok {
+			adds = append(adds, agent.WorktreeAdd{Path: p})
+		} else if _, from, ok := roots.Resolve(a.From); ok {
+			adds = append(adds, agent.WorktreeAdd{Path: a.Path, From: from})
+		}
+	}
+	ev.NewWorktrees = adds
 }
 
 // scoped applies scope to evs and logs the count (never the paths).

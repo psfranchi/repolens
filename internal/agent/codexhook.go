@@ -85,6 +85,7 @@ func codexTool(ev *Event, p codexPayload, opt Options) {
 		ev.Paths = PatchPaths(cmd, ev.Cwd, opt)
 	} else if cmd != "" {
 		ev.Summary, ev.GitCommit = ShellSummary(cmd, ev.Cwd), gitCommit.MatchString(scanPrefix(cmd))
+		ev.Dirs, ev.NewWorktrees = ShellDirs(cmd, ev.Cwd)
 	}
 	if code, ok := codexExitCode(p.ToolResponse); ok {
 		ev.ExitCode = &code
