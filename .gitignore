@@ -3,3 +3,4 @@ __pycache__/
 bin/
 .claude/settings.local.json
 /repolens
+dist/
