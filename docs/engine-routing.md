@@ -131,8 +131,14 @@ planting a hook that the next spawned Codex would run unreviewed, outside its sa
 Codex starts where the guard looked: `agent-run` runs it in the verified toplevel with every `GIT_*`
 variable removed (the hook commands locate their scripts with `git rev-parse`); a crew spawn with
 trust flags always opens a new pane in the verified toplevel instead of reusing an idle shell. A
-pane inherits herdr's environment, which crew cannot clean, so any `GIT_*` in the caller's
-environment withholds the bypass there.
+pane inherits herdr's environment, which crew cannot clean, so a `GIT_*` variable there that can
+change which repository, worktree, config, objects or git binary git resolves (`GIT_DIR`,
+`GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
+`GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM`,
+`GIT_NAMESPACE`, `GIT_CONFIG*` incl. `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*` /
+`GIT_CONFIG_PARAMETERS`, `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`; `REPO_LOCATING_GIT_VARS` in
+`scripts/herdr_crew.py`) withholds the bypass there. Others such as `GIT_EDITOR` (set by Claude
+Code), `GIT_PAGER`, `GIT_ASKPASS` or `GIT_SSH*` do not.
 
 Residual risk: the bypass also covers the user-level `~/.codex/hooks.json` (anything that can write
 it runs code on every spawn) and hooks committed to `main` itself are trusted as they are. The

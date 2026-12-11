@@ -234,6 +234,24 @@ class TrustGuard(unittest.TestCase):
         self.assertTrue(args)
         self.assertIn("GIT_WORK_TREE", self.warnings[0])
 
+    def test_unscrubbable_repo_locating_git_env_drops_bypass(self):
+        for var in ("GIT_DIR", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_KEY_0"):
+            with self.subTest(var=var):
+                warnings = []
+                args, _ = h.codex_trust(self.main, {var: "x"}, warnings.append,
+                                        anchor=self.anchor, env_scrubbed=False)
+                self.assertNotIn(BYPASS, args)
+                self.assertIn(var, warnings[0])
+
+    def test_unscrubbable_harmless_git_env_keeps_bypass(self):
+        # Claude Code sets GIT_EDITOR; it cannot change which repository git resolves.
+        env = {"GIT_EDITOR": "true", "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"}
+        args, top = h.codex_trust(self.main, env, self.warnings.append,
+                                  anchor=self.anchor, env_scrubbed=False)
+        self.assertIn(BYPASS, args)
+        self.assertEqual(top, self.main)
+        self.assertEqual(self.warnings, [])
+
     # --- round 2 #10: paths git prints are taken verbatim ------------------------
 
     def test_worktree_path_with_trailing_space_and_newline(self):

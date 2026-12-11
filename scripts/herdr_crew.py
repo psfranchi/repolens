@@ -427,6 +427,23 @@ def attention(ctx: Ctx, name: str, what: str) -> CrewError:
     )
 
 
+# GIT_* variables that can change which repository, worktree, config, objects or git binary the
+# hooks' ``git rev-parse --show-toplevel`` (and any git they run) resolves. A herdr pane inherits
+# the caller's environment uncleaned, so any of these there withholds the Codex hook bypass.
+# Other GIT_* (GIT_EDITOR, GIT_PAGER, GIT_TERMINAL_PROMPT, GIT_ASKPASS, GIT_SSH*, ...) cannot.
+REPO_LOCATING_GIT_VARS = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_NAMESPACE", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
+    "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR",
+})
+REPO_LOCATING_GIT_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+
+
+def is_repo_locating_git_var(name: str) -> bool:
+    return name in REPO_LOCATING_GIT_VARS or name.startswith(REPO_LOCATING_GIT_PREFIXES)
+
+
 def git_free_env(env: dict) -> dict:
     """``env`` without any ``GIT_*`` variable: the environment of the guard's git calls and of
     the Codex it approves, so an inherited ``GIT_DIR`` / ``GIT_WORK_TREE`` cannot make the
@@ -618,7 +635,8 @@ def codex_trust(cwd: Path, env: dict, warn: "Callable[[str], None] | None" = Non
 
     The caller must launch Codex in ``top`` with ``git_free_env(env)`` (the environment the
     guard's own git calls use). ``env_scrubbed=False`` says it cannot (a herdr pane inherits
-    the server's environment): then any ``GIT_*`` in ``env`` withholds the hook bypass.
+    the server's environment): then any repo-locating ``GIT_*`` in ``env``
+    (``REPO_LOCATING_GIT_VARS``) withholds the hook bypass.
 
     Only when ``cwd``'s git toplevel is this template's repository or one of its registered
     worktrees (``trusted_toplevel``; ``anchor`` defaults to this script's checkout), and
@@ -642,7 +660,7 @@ def codex_trust(cwd: Path, env: dict, warn: "Callable[[str], None] | None" = Non
     table = ",".join(f'{json.dumps(p)}={{trust_level="trusted"}}' for p in seen)
     args = ["-c", f"projects={{{table}}}"]
     say = warn or (lambda m: print(m, file=sys.stderr))
-    inherited = sorted(k for k in env if k.startswith("GIT_")) if not env_scrubbed else []
+    inherited = sorted(k for k in env if is_repo_locating_git_var(k)) if not env_scrubbed else []
     if inherited:
         say(f"codex trust: the agent inherits {', '.join(inherited)}, which can point its hooks at "
             f"another checkout; not bypassing Codex hook trust, review the hooks in Codex if it asks")
