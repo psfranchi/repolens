@@ -23,7 +23,7 @@ Linux, amd64 or arm64 (detected below). Downloads the release binary and `SHA256
 the checksum, and installs only if it matches:
 
 ```bash
-VERSION=v0.1.0
+VERSION=v0.1.1
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 BASE=https://github.com/psfranchi/repolens/releases/download/$VERSION
 cd "$(mktemp -d)" &&
@@ -32,7 +32,7 @@ cd "$(mktemp -d)" &&
   sha256sum --check --ignore-missing SHA256SUMS &&
   install -D -m 0755 "repolens_${VERSION}_linux_${ARCH}" ~/.local/bin/repolens &&
   cd - >/dev/null
-repolens --version    # repolens v0.1.0
+repolens --version    # repolens v0.1.1
 ```
 
 If `repolens` is not found, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile.
@@ -40,7 +40,7 @@ If `repolens` is not found, add `export PATH="$HOME/.local/bin:$PATH"` to your s
 > **The binary must be named `repolens`** (or be a symlink named `repolens`): the hook entries
 > it writes into your agent configs are recognised by that name, so `hooks install` refuses any
 > other. A symlink to a versioned file works too
-> (`ln -s repolens_v0.1.0_linux_amd64 ~/.local/bin/repolens`); upgrades then only move the link.
+> (`ln -s repolens_v0.1.1_linux_amd64 ~/.local/bin/repolens`); upgrades then only move the link.
 
 From source instead (Go 1.27.4 or newer, as `go.mod` requires; `go install` names the binary
 `repolens`; macOS and Windows build but are untested):
