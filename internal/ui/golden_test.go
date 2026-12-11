@@ -23,7 +23,7 @@ func TestGoldenViews(t *testing.T) {
 		{"commit", []string{".", ".", "j", "j", "enter", "enter"}},
 		{"help", []string{"?"}},
 	}
-	sizes := [][2]int{{80, 24}, {60, 20}, {140, 40}}
+	sizes := [][2]int{{80, 24}, {60, 20}, {140, 40}, {230, 40}}
 	for _, sc := range screens {
 		for _, sz := range sizes {
 			name := fmt.Sprintf("%s_%dx%d", sc.name, sz[0], sz[1])

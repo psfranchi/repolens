@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -264,9 +265,9 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 	}
 	var kids []child
 	for _, f := range a.Files {
-		mark := ""
+		mark := m.versionsOf(a, f)
 		if m.st.Reported(a, f) {
-			mark = " " + styleGood.Render("reported")
+			mark += " " + styleGood.Render("reported")
 		}
 		kids = append(kids, child{"file", shortenPath(f, textRoom-ansi.StringWidth(mark)) + mark})
 	}
@@ -277,9 +278,12 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 		}
 		kids = append(kids, child{"saves", strings.Join(ts, " ")})
 	}
+	// Each version of its own when a file has several (or is not listed
+	// above); a file's only version is on its file line.
 	for _, id := range a.VersionIDs {
-		v := m.st.Versions[id]
-		kids = append(kids, child{"version", v.Label() + " of " + displayPath(path.Base(v.Path))})
+		if v := m.st.Versions[id]; !slices.Contains(a.Files, v.Path) || strings.Contains(m.versionsOf(a, v.Path), "–") {
+			kids = append(kids, child{"version", v.Label() + " of " + displayPath(path.Base(v.Path))})
+		}
 	}
 	if a.Type == model.ActivityCommit {
 		c := m.st.Commits[a.CommitSHA]
@@ -344,14 +348,52 @@ func (m *Model) activityWhat(a model.Activity, room int) string {
 		span := first.Label() + "–" + last.Label()
 		return shortenPath(a.Files[0], max(room-ansi.StringWidth(span)-1, 8)) + " " + span
 	}
-	what := displayPath(strings.Join(a.Files, ", "))
+	if len(a.Files) > 1 {
+		return m.filesWhat(a, room)
+	}
+	what := ""
 	if len(a.Files) == 1 {
 		what = shortenPath(a.Files[0], max(room-4, 8))
 	}
 	for _, id := range a.VersionIDs {
 		what += " " + m.st.Versions[id].Label()
 	}
-	return what
+	return strings.TrimPrefix(what, " ")
+}
+
+// filesWhat describes an activity of several files, each with the
+// versions it produced: "2 files: docs/a.md v1, docs/b.md v3", with base
+// names when the paths do not fit room.
+func (m *Model) filesWhat(a model.Activity, room int) string {
+	join := func(name func(string) string) string {
+		parts := make([]string, len(a.Files))
+		for i, f := range a.Files {
+			parts[i] = name(f) + m.versionsOf(a, f)
+		}
+		return fmt.Sprintf("%d files: %s", len(a.Files), strings.Join(parts, ", "))
+	}
+	if s := join(displayPath); ansi.StringWidth(s) <= room {
+		return s
+	}
+	return join(func(f string) string { return displayPath(path.Base(f)) })
+}
+
+// versionsOf is " v3" (" v3–v5" for several) for the versions an activity
+// produced of file f, empty when it produced none.
+func (m *Model) versionsOf(a model.Activity, f string) string {
+	var labels []string
+	for _, id := range a.VersionIDs {
+		if v := m.st.Versions[id]; v.Path == f {
+			labels = append(labels, v.Label())
+		}
+	}
+	switch len(labels) {
+	case 0:
+		return ""
+	case 1:
+		return " " + labels[0]
+	}
+	return " " + labels[0] + "–" + labels[len(labels)-1]
 }
 
 // legacyBackfill prefixed backfilled commit summaries recorded before the

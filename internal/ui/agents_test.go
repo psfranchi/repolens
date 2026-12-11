@@ -36,7 +36,7 @@ func TestAgentsGoldenViews(t *testing.T) {
 		{"agents_reported_diff", []string{"j", "enter", "j", "enter", "j", "enter"}},
 	}
 	for _, sc := range screens {
-		for _, sz := range [][2]int{{80, 24}, {140, 40}} {
+		for _, sz := range [][2]int{{80, 24}, {140, 40}, {230, 40}} {
 			name := fmt.Sprintf("%s_%dx%d", sc.name, sz[0], sz[1])
 			t.Run(name, func(t *testing.T) {
 				m := newAgents(t, sz[0], sz[1])
