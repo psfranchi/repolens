@@ -109,6 +109,9 @@ func (c cli) hooks(db string, args []string) int {
 		if err != nil {
 			return c.fail(err)
 		}
+		if action == "install" && !hookcfg.Named(exe) {
+			return c.fail(fmt.Errorf("hooks install: %s is not named repolens: its hook entries would not be recognised later (status, remove); rename it to repolens (for example ~/.local/bin/repolens) and run this again", exe))
+		}
 		for _, t := range targets {
 			if code := c.changeHooks(t, action, exe, dbArg, dry, follow); code != 0 {
 				return code

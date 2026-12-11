@@ -76,7 +76,12 @@ func ours(command string, client Client) bool {
 	if m == nil || m[2] != string(client) {
 		return false
 	}
-	exe := strings.ReplaceAll(m[1], `'\''`, "'")
+	return Named(strings.ReplaceAll(m[1], `'\''`, "'"))
+}
+
+// Named reports whether exe is a binary named repolens (or repolens.exe),
+// the only name whose hook entries count as RepoLens's own.
+func Named(exe string) bool {
 	base := exe[strings.LastIndexAny(exe, `/\`)+1:]
 	return base == "repolens" || base == "repolens.exe"
 }

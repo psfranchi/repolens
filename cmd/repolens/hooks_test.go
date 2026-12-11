@@ -362,3 +362,28 @@ func TestHooksCodexRemoveWarnsAboutTrustShifts(t *testing.T) {
 		t.Fatalf("remove result:\n%s", got)
 	}
 }
+
+// A binary not named repolens (a release download used as is) would write
+// entries that status, a later install and remove do not recognise as ours.
+func TestHooksInstallRefusesBinaryNotNamedRepolens(t *testing.T) {
+	h := newHarness(t)
+	exe := filepath.Join(h.env["HOME"], "Downloads", "repolens_v0.1.0_linux_amd64")
+	writeFile(t, exe, "#!/bin/sh\n")
+	original := ingestExecutable
+	t.Cleanup(func() { ingestExecutable = original })
+	ingestExecutable = func() (string, error) { return exe, nil }
+	file := filepath.Join(h.env["HOME"], ".claude", "settings.json")
+
+	for _, args := range [][]string{{"hooks", "install", "--client", "claude"}, {"hooks", "install", "--client", "codex", "--dry-run"}} {
+		if code := h.run(args...); code != 2 || !strings.Contains(h.stderr.String(), "rename it to repolens") {
+			t.Fatalf("%v: code %d stderr %q", args, code, h.stderr.String())
+		}
+	}
+	if exists(file) {
+		t.Fatal("install wrote a config")
+	}
+	// remove and status do not run the binary's name: still allowed.
+	if code := h.run("hooks", "remove", "--client", "claude"); code != 0 {
+		t.Fatalf("remove: %d %s", code, h.stderr.String())
+	}
+}
