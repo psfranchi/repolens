@@ -43,16 +43,16 @@ type secretPattern struct {
 var shapePatterns = []secretPattern{
 	// Private key blocks: the rest of the text after BEGIN when no END.
 	{regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`), redacted},
-	{regexp.MustCompile(`eyJ[A-Za-z0-9_\-]{5,}\.eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]*`), redacted}, // JWT
-	{regexp.MustCompile(`sk-[A-Za-z0-9_\-]{8,}`), redacted},
+	{regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{5,}\.eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]*`), redacted}, // JWT
+	{regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{8,}`), redacted},
 	{regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{8,}`), redacted},
-	{regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{16,}`), redacted},
-	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{16,}`), redacted},
+	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{16,}`), redacted},
+	{regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{16,}`), redacted},
 	{regexp.MustCompile(`\bglpat-[A-Za-z0-9_\-]{16,}`), redacted},
 	{regexp.MustCompile(`\bnpm_[A-Za-z0-9]{20,}`), redacted},
 	{regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{30,}`), redacted},
 	{regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}`), redacted},
-	{regexp.MustCompile(`xox[bpas]-[A-Za-z0-9\-]+`), redacted},
+	{regexp.MustCompile(`\bxox[bpas]-[A-Za-z0-9\-]+`), redacted},
 	// URL userinfo, up to the last @ before the path.
 	{regexp.MustCompile(`(://)[^/\s@]*:[^/\s]*@`), "${1}" + redacted + "@"},
 }

@@ -55,6 +55,13 @@ func TestRedactShapes(t *testing.T) {
 		{"x " + fake("sk_"+"live_", 24), "x [REDACTED]"},
 		{"x " + fake("sk_"+"test_", 24), "x [REDACTED]"},
 		{"x " + fake("rk_"+"live_", 24), "x [REDACTED]"},
+		// Prefixes inside a word are not tokens.
+		{"<task-notification> ask-for-approval", "<task-notification> ask-for-approval"},
+		{"desk-reservations-2026 kiosk-maintenance", "desk-reservations-2026 kiosk-maintenance"},
+		{"bash_ghp_" + fake("", 20) + " xnpm_" + fake("", 24), "bash_ghp_" + fake("", 20) + " xnpm_" + fake("", 24)},
+		{"mygithub_pat_" + fake("", 20) + " slackxoxb-1234", "mygithub_pat_" + fake("", 20) + " slackxoxb-1234"},
+		{"xglpat-" + fake("", 20) + " xAI" + "za" + fake("", 35), "xglpat-" + fake("", 20) + " xAI" + "za" + fake("", 35)},
+		{"x=" + fake("sk-", 24) + " (" + fake("gh"+"p_", 24) + ")", "x=[REDACTED] ([REDACTED])"},
 		// URL userinfo up to the last @ before the path.
 		{"psql postgresql://user:p@ss@db/x", "psql postgresql://[REDACTED]@db/x"},
 		{"git clone https://u:" + b64 + "@h.example/r.git", "git clone https://[REDACTED]@h.example/r.git"},
