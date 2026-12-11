@@ -45,6 +45,7 @@ type fixtureRun struct {
 	Scenario scenario.Scenario
 	Speed    float64
 	Demo     bool // shown because nothing is registered: header says how to start
+	NoColor  bool // NO_COLOR is set: no escape sequences in the view
 }
 
 // liveRun is what a live session needs.
@@ -55,6 +56,7 @@ type liveRun struct {
 	Config   snapshot.Config
 	DataDir  string   // private (0700), outside every checkout: frozen diff files and the agent spool
 	Watched  []string // checkout paths listed in roots.json at startup
+	NoColor  bool     // NO_COLOR is set: no escape sequences in the view
 }
 
 // cli carries run's environment; tests replace fixture and live so no
@@ -67,6 +69,9 @@ type cli struct {
 	live           func(liveRun) error
 	now            func() time.Time // when ingest receives events; nil means time.Now
 }
+
+// noColor reports NO_COLOR set to a non-empty value (no-color.org).
+func (c cli) noColor() bool { return c.env("NO_COLOR") != "" }
 
 // clock is when ingest receives an event.
 func (c cli) clock() time.Time {
@@ -205,7 +210,7 @@ func (c cli) playFixture(name, clock string, speed float64, demo bool) int {
 	if err != nil {
 		return c.fail(err)
 	}
-	if err := c.fixture(fixtureRun{Scenario: sc, Speed: speed, Demo: demo}); err != nil {
+	if err := c.fixture(fixtureRun{Scenario: sc, Speed: speed, Demo: demo, NoColor: c.noColor()}); err != nil {
 		fmt.Fprintln(c.stderr, "repolens:", err)
 		return 1
 	}
@@ -313,7 +318,8 @@ func (c cli) watch(dbPath string, paths []string, interval time.Duration, record
 		watched = append(watched, paths...)
 	}
 	c.writeRoots(ctx, s, watched)
-	if err := c.live(liveRun{Repos: repos, Interval: interval, Store: s, Config: cfg, DataDir: filepath.Dir(dbPath), Watched: watched}); err != nil {
+	if err := c.live(liveRun{Repos: repos, Interval: interval, Store: s, Config: cfg, DataDir: filepath.Dir(dbPath), Watched: watched,
+		NoColor: c.noColor()}); err != nil {
 		fmt.Fprintln(c.stderr, "repolens:", err)
 		return 1
 	}
@@ -322,7 +328,7 @@ func (c cli) watch(dbPath string, paths []string, interval time.Duration, record
 
 func runFixture(r fixtureRun) error {
 	sc := r.Scenario
-	cfg := ui.Config{State: sc.State, Script: sc.Script, Now: sc.Now, Speed: r.Speed, Name: sc.Name}
+	cfg := ui.Config{State: sc.State, Script: sc.Script, Now: sc.Now, Speed: r.Speed, Name: sc.Name, NoColor: r.NoColor}
 	if r.Demo {
 		cfg.Name, cfg.Source = "", demoHeader
 	}
@@ -414,7 +420,7 @@ func runLive(r liveRun) error {
 		source += "s"
 	}
 	m := ui.New(ui.Config{State: st, Now: time.Now(), Live: true, LoadDiff: c.LoadDiff, Source: source, Interval: r.Interval,
-		OnReviewed: onReviewed, OnCommitSeen: onSeen})
+		OnReviewed: onReviewed, OnCommitSeen: onSeen, NoColor: r.NoColor})
 	p := tea.NewProgram(m)
 	out.attach(p)
 	c.Start(ctx)

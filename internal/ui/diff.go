@@ -71,7 +71,7 @@ func (m *Model) diffLayout(s screen, w int) (header, body []string) {
 	wt, _ := m.st.Worktree(v.Worktree)
 	title := fmt.Sprintf("DIFF  %s / %s · file %d/%d", wt.Project, wt.Branch, s.idx+1, len(s.files))
 	header = append(header, styleTitle.Render(title))
-	header = append(header, wrapPath(v.Path, w)...)
+	header = append(header, stylePathLines(wrapPath(v.Path, w))...)
 
 	from, to := m.st.Comparison(v)
 	base, baseLabel := m.compareBase(v)

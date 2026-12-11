@@ -91,7 +91,7 @@ func TestMultiFileSaveRow(t *testing.T) {
 	}
 	// Narrower: base names, then cut at the end; the count stays.
 	for room, want := range map[int]string{45: "2 files: chat-handoff.md v1, workflow.md v2", 30: "2 files: chat-handoff.md v1, …"} {
-		if got := ansi.Truncate(m.activityWhat(m.visible()[0], room), room, "…"); got != want {
+		if got := ansi.Strip(ansi.Truncate(m.activityWhat(m.visible()[0], room), room, "…")); got != want {
 			t.Errorf("room %d: %q, want %q", room, got, want)
 		}
 	}

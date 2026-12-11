@@ -1,0 +1,24 @@
+\e[1mRepoLens\e[m  Thu 14:20:00\e[2m  scenario: agents\e[m                                  ? help
+\e[1m● TIMELINE\e[m shop / feat/cart                                                     
+\e[2mHEAD c0ffee1 · ~/src/shop-cart · filter: all\e[m                                    
+      14:14:10  \e[38;5;98magent\e[m   codex · turn 1 · 2 tools · 1 file reported · \e[38;5;28mrunning\e[m    
+\e[7m▸     14:13:40  agent   claude · turn 3 · 7 tools · +1 subagent · done          \e[m
+      \e[2m├── prompt   \e[mAdd a cart total helper with tests, remove the old legacy ut…
+      \e[2m├── reported \e[m\e[2mcart/\e[mtotal.go \e[2madd\e[m                                            
+      \e[2m├── reported \e[m\e[2mcart/\e[mcart.go \e[2mupdate\e[m                                          
+      \e[2m├── tool     \e[mRead                                                         
+      \e[2m├── tool     \e[mWrite \e[2mcart/\e[mtotal.go                                          
+      \e[2m├── tool     \e[mBash git \e[1mstatus\e[m --short · exit 0                             
+      \e[2m├── tool     \e[mBash git \e[1;38;5;136mcommit\e[m -am "feat: cart total" · exit 0              
+      \e[2m├── tool     \e[mBash \e[1;38;5;167m[rewrite] ↑\e[m git \e[1;38;5;167mpush\e[m -f · \e[38;5;167mexit 1\e[m · \e[38;5;167mfailed\e[m               
+      \e[2m└── tool     \e[m\e[2m… 2 more (enter: details)\e[m                                    
+      14:13:30  \e[38;5;98magent\e[m   claude · turn 3 · reviewer (a7f3c21…) · 2 tools · done  
+      14:13:36  \e[38;5;136mcommit\e[m  \e[38;5;136mc0ffee1\e[m feat: cart total                 \e[38;5;31m(during claude)\e[m
+      14:13:25  save    go.sum \e[2mv1\e[m                            \e[38;5;31m(during 2 sessions)\e[m
+      14:13:06  save    \e[2mutil/\e[mlegacy.go \e[2mv1\e[m                        \e[38;5;31m(during claude)\e[m
+      14:12:51  save    \e[2mcart/\e[mcart.go \e[2mv1\e[m                        \e[1;38;5;31m(reported·claude)\e[m
+      14:12:41  save    \e[2mcart/\e[mdiscount.go \e[2mv1\e[m                     \e[1;38;5;31m(reported·codex)\e[m
+      14:12:31  save    \e[2mcart/\e[mtotal.go \e[2mv1\e[m                       \e[1;38;5;31m(reported·claude)\e[m
+                                                                                
+\e[1;33mPAUSED\e[m · filter: all                                                            
+\e[2menter open  esc back  f follow  space expand  1 all in worktree  2 files  ? help\e[m

@@ -8,6 +8,7 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/psfranchi/repolens/internal/model"
@@ -236,7 +237,7 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 	if n := len(a.Saves); n > 1 {
 		kind = fmt.Sprintf("save×%d", n)
 	}
-	head := fmt.Sprintf("%s%s%s  %-7s ", marker, tag, m.clock(a.End), kind)
+	head := fmt.Sprintf("%s%s%s  %s%s ", marker, tag, m.clock(a.End), kindStyle(a).Render(kind), strings.Repeat(" ", max(7-ansi.StringWidth(kind), 0)))
 	srcText, srcStyle := m.sourceTag(a)
 	src, room := "", w-ansi.StringWidth(head)
 	if srcText != "" {
@@ -265,24 +266,24 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 	}
 	var kids []child
 	for _, f := range a.Files {
-		mark := m.versionsOf(a, f)
+		mark := styleDim.Render(m.versionsOf(a, f))
 		if m.st.Reported(a, f) {
-			mark += " " + styleGood.Render("reported")
+			mark += " " + styleReported.Render("reported")
 		}
-		kids = append(kids, child{"file", shortenPath(f, textRoom-ansi.StringWidth(mark)) + mark})
+		kids = append(kids, child{"file", stylePath(shortenPath(f, textRoom-ansi.StringWidth(mark))) + mark})
 	}
 	if len(a.Saves) > 1 {
 		var ts []string
 		for _, t := range a.Saves {
 			ts = append(ts, t.Format("15:04:05"))
 		}
-		kids = append(kids, child{"saves", strings.Join(ts, " ")})
+		kids = append(kids, child{"saves", styleDim.Render(strings.Join(ts, " "))})
 	}
 	// Each version of its own when a file has several (or is not listed
 	// above); a file's only version is on its file line.
 	for _, id := range a.VersionIDs {
 		if v := m.st.Versions[id]; !slices.Contains(a.Files, v.Path) || strings.Contains(m.versionsOf(a, v.Path), "–") {
-			kids = append(kids, child{"version", v.Label() + " of " + displayPath(path.Base(v.Path))})
+			kids = append(kids, child{"version", styleDim.Render(v.Label()+" of ") + displayPath(path.Base(v.Path))})
 		}
 	}
 	if a.Type == model.ActivityCommit {
@@ -327,7 +328,7 @@ func childLines(kids []child, w int) []string {
 func (m *Model) activityWhat(a model.Activity, room int) string {
 	kind := ""
 	if a.HeadKind != "" {
-		kind = "[" + a.HeadKind + "] "
+		kind = gitStyle(headClass(a.HeadKind)).Render("["+a.HeadKind+"]") + " "
 	}
 	if its := m.st.ActivityInteractions(a); a.Type == model.ActivityAgent && len(its) > 0 {
 		if _, sub, ok := subagentOf(a.ID); ok {
@@ -338,7 +339,7 @@ func (m *Model) activityWhat(a model.Activity, room int) string {
 	}
 	switch a.Type {
 	case model.ActivityCommit:
-		return kind + a.CommitSHA + " " + commitSummary(a)
+		return kind + styleHistory.Render(a.CommitSHA) + " " + commitSummary(a)
 	case model.ActivityAgent, model.ActivityHead:
 		return kind + a.Summary
 	}
@@ -346,19 +347,19 @@ func (m *Model) activityWhat(a model.Activity, room int) string {
 		// A run of saves of one file: "attrib.go v8–v10".
 		first, last := m.st.Versions[a.VersionIDs[0]], m.st.Versions[a.VersionIDs[len(a.VersionIDs)-1]]
 		span := first.Label() + "–" + last.Label()
-		return shortenPath(a.Files[0], max(room-ansi.StringWidth(span)-1, 8)) + " " + span
+		return stylePath(shortenPath(a.Files[0], max(room-ansi.StringWidth(span)-1, 8))) + " " + styleDim.Render(span)
 	}
 	if len(a.Files) > 1 {
 		return m.filesWhat(a, room)
 	}
-	what := ""
+	var parts []string
 	if len(a.Files) == 1 {
-		what = shortenPath(a.Files[0], max(room-4, 8))
+		parts = append(parts, stylePath(shortenPath(a.Files[0], max(room-4, 8))))
 	}
 	for _, id := range a.VersionIDs {
-		what += " " + m.st.Versions[id].Label()
+		parts = append(parts, styleDim.Render(m.st.Versions[id].Label()))
 	}
-	return strings.TrimPrefix(what, " ")
+	return strings.Join(parts, " ")
 }
 
 // filesWhat describes an activity of several files, each with the
@@ -368,7 +369,7 @@ func (m *Model) filesWhat(a model.Activity, room int) string {
 	join := func(name func(string) string) string {
 		parts := make([]string, len(a.Files))
 		for i, f := range a.Files {
-			parts[i] = name(f) + m.versionsOf(a, f)
+			parts[i] = stylePath(name(f)) + styleDim.Render(m.versionsOf(a, f))
 		}
 		return fmt.Sprintf("%d files: %s", len(a.Files), strings.Join(parts, ", "))
 	}
@@ -377,6 +378,24 @@ func (m *Model) filesWhat(a model.Activity, room int) string {
 	}
 	tails := uniqueTails(a.Files)
 	return join(func(f string) string { return displayPath(tails[f]) })
+}
+
+// kindStyle colours a row's kind word by what it is: agent turns violet,
+// commits amber (red when they rewrite history: an amend), HEAD moves by
+// their class, saves and stages plain.
+func kindStyle(a model.Activity) lipgloss.Style {
+	switch a.Type {
+	case model.ActivityAgent:
+		return styleAgentKind
+	case model.ActivityCommit:
+		if headClass(a.HeadKind).Severity() > model.GitHistory.Severity() {
+			return styleAlert
+		}
+		return styleHistory
+	case model.ActivityHead:
+		return gitStyle(headClass(a.HeadKind))
+	}
+	return lipgloss.NewStyle()
 }
 
 // uniqueTails maps each path to its shortest tail of segments no other

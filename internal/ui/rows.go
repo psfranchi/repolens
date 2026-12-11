@@ -178,13 +178,14 @@ func subagentSummary(it model.Interaction, r model.SubagentRun, room int) string
 		typ = "subagent"
 	}
 	// Too narrow for the turn's title: the row reads as nested under it.
-	return fitParts([][]string{
+	st := runState(it, r)
+	return withState(fitParts([][]string{
 		{turnTitle(it), runName(r), tools},
 		{turnTitle(it), typ, tools},
 		{"↳ " + runName(r), tools},
 		{"↳ " + typ, tools},
 		{"↳ " + typ},
-	}, string(runState(it, r)), room)
+	}, string(st), room), st)
 }
 
 // fitParts joins the first candidate that fits room with " · " and the

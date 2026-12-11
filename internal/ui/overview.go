@@ -126,7 +126,7 @@ func (m *Model) worktreeLines(wt model.Worktree, w int) []string {
 		labels = append(labels, liveLabels(wt, w)...)
 	}
 	if len(wt.UnseenCommits) > 0 {
-		labels = append(labels, label(styleWarn, "unseen commit"))
+		labels = append(labels, label(styleHistory, "unseen commit"))
 	}
 	if len(wt.DirtyAtStart) > 0 {
 		labels = append(labels, label(styleInfo, baselineLabel(wt)))

@@ -21,4 +21,4 @@ HELP
     (during claude) / (during 2 sessions) changed while agent turns ran         
     commit rows: author · [pre] committed before monitoring started             
 READING (new events held) · script 0/2                                          
-esc back  q quit                                                                
+esc back  ↓/j down  q quit                                                      

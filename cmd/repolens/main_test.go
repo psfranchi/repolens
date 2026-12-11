@@ -83,6 +83,21 @@ func TestNoArgsEmptyRegistryPlaysDemo(t *testing.T) {
 	}
 }
 
+// NO_COLOR (set, non-empty) reaches the UI of fixture and live sessions.
+func TestNoColorReachesTheUI(t *testing.T) {
+	h := newHarness(t)
+	repo := gitRepo(t, filepath.Join(t.TempDir(), "proj"))
+	h.run("--scenario", "journey")
+	h.env["NO_COLOR"] = "1"
+	h.run("--scenario", "journey")
+	if code := h.run(repo); code != 0 {
+		t.Fatalf("live exit %d: %s", code, h.stderr.String())
+	}
+	if len(h.fixtures) != 2 || h.fixtures[0].NoColor || !h.fixtures[1].NoColor || len(h.lives) != 1 || !h.lives[0].NoColor {
+		t.Fatalf("NoColor: fixtures %v %v, live %v", h.fixtures[0].NoColor, h.fixtures[len(h.fixtures)-1].NoColor, h.lives)
+	}
+}
+
 func TestScenarioFlagForcesFixture(t *testing.T) {
 	h := newHarness(t)
 	repo := gitRepo(t, filepath.Join(t.TempDir(), "proj"))

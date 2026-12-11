@@ -25,6 +25,81 @@ var (
 	styleNew      = lipgloss.NewStyle().Foreground(lipgloss.Color("5")).Bold(true)
 )
 
+// The activity palette: five hues, each with one meaning, plus dim for
+// secondary detail. ANSI-256 colours of middle luminance, readable (about
+// 3:1 or better) on both dark and light backgrounds; the terminal profile
+// downsamples them and NO_COLOR drops them (Config.NoColor).
+var (
+	colorAgent   = lipgloss.Color("98")  // #875fd7 violet: agent turns
+	colorHistory = lipgloss.Color("136") // #af8700 amber: commits, history-adding git ops
+	colorAlert   = lipgloss.Color("167") // #d75f5f red: failures, git ops that rewrite or discard
+	colorRunning = lipgloss.Color("28")  // #008700 green: a running turn
+	colorSource  = lipgloss.Color("31")  // #0087af cyan: agent attribution
+
+	styleAgentKind = lipgloss.NewStyle().Foreground(colorAgent)
+	styleHistory   = lipgloss.NewStyle().Foreground(colorHistory)
+	styleAlert     = lipgloss.NewStyle().Foreground(colorAlert)
+	styleRunning   = lipgloss.NewStyle().Foreground(colorRunning)
+	styleReported  = lipgloss.NewStyle().Foreground(colorSource).Bold(true)
+	styleDuring    = lipgloss.NewStyle().Foreground(colorSource)
+	styleVerb      = lipgloss.NewStyle().Bold(true)
+)
+
+// gitStyle colours a git operation by class: red when it can lose work or
+// change existing commits, amber when it adds or shares commits, else
+// bold only.
+func gitStyle(c model.GitClass) lipgloss.Style {
+	switch c {
+	case model.GitRewrite, model.GitDiscard:
+		return styleAlert.Bold(true)
+	case model.GitHistory:
+		return styleHistory.Bold(true)
+	}
+	return styleVerb
+}
+
+// headClass is the class of a HEAD move RepoLens saw: amends, rewrites and
+// resets change existing commits; a switch changes none.
+func headClass(kind string) model.GitClass {
+	switch kind {
+	case model.HeadAmend, model.HeadRewrite, model.HeadReset:
+		return model.GitRewrite
+	case "":
+		return ""
+	}
+	return model.GitPlain
+}
+
+// stylePath dims the directory part of a shown path ("cart/…/x.go"),
+// keeping the base name in the normal colour.
+func stylePath(p string) string {
+	i := strings.LastIndex(p, "/")
+	if i < 0 {
+		return p
+	}
+	return styleDim.Render(p[:i+1]) + p[i+1:]
+}
+
+// stylePathLines dims the directory part of a path wrapped over lines
+// (wrapPath): every cell before the base name.
+func stylePathLines(lines []string) []string {
+	base := strings.LastIndex(strings.Join(lines, ""), "/") + 1
+	out := make([]string, len(lines))
+	at := 0
+	for i, l := range lines {
+		switch cut := base - at; {
+		case cut >= len(l):
+			out[i] = styleDim.Render(l)
+		case cut > 0:
+			out[i] = styleDim.Render(l[:cut]) + l[cut:]
+		default:
+			out[i] = l
+		}
+		at += len(l)
+	}
+	return out
+}
+
 // label renders a bracketed text label with a color.
 func label(style lipgloss.Style, text string) string {
 	return style.Render("[" + text + "]")

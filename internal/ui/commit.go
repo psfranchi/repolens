@@ -80,7 +80,7 @@ func (m *Model) commitLayout(s screen, w, h int) (header, body []string) {
 		if i == s.idx {
 			marker = "▸ "
 		}
-		header = append(header, "  "+marker+shortenPath(c.Files[i].Path, w-4))
+		header = append(header, "  "+marker+stylePath(shortenPath(c.Files[i].Path, w-4)))
 	}
 	if below := len(c.Files) - to; below > 0 {
 		header = append(header, styleDim.Render(fmt.Sprintf("    ↓%d more", below)))

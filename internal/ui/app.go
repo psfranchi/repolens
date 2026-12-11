@@ -73,6 +73,9 @@ type Config struct {
 	// not block.
 	OnReviewed   func(versionID string)
 	OnCommitSeen func(worktree, sha string)
+	// NoColor renders plain text, without any escape sequence (NO_COLOR is
+	// set): every meaning is carried by text labels and markers.
+	NoColor bool
 }
 
 // Model is the root Bubble Tea model.
@@ -108,6 +111,7 @@ type Model struct {
 	onReview func(string)
 	onSeen   func(string, string)
 	health   model.AgentHealth // live: agent adapter health
+	noColor  bool              // NO_COLOR: plain text only
 }
 
 // New builds the root model.
@@ -119,7 +123,7 @@ func New(cfg Config) *Model {
 		following: true,
 		live:      cfg.Live, loadDiff: cfg.LoadDiff, source: cfg.Source, interval: cfg.Interval,
 		inflight: map[string]bool{}, compared: map[string]model.Diff{},
-		onReview: cfg.OnReviewed, onSeen: cfg.OnCommitSeen,
+		onReview: cfg.OnReviewed, onSeen: cfg.OnCommitSeen, noColor: cfg.NoColor,
 	}
 	cleanState(m.st)
 	if ids := m.st.WorktreeIDs(); len(ids) > 0 {
@@ -399,7 +403,11 @@ func (m *Model) sync() {
 
 // View renders the whole screen.
 func (m *Model) View() tea.View {
-	v := tea.NewView(m.render())
+	content := m.render()
+	if m.noColor {
+		content = ansi.Strip(content)
+	}
+	v := tea.NewView(content)
 	v.AltScreen = true
 	return v
 }
@@ -622,7 +630,8 @@ func (m *Model) renderHelp() []string {
 	out = append(out, styleDim.Render("  labels: [N to review] [unseen commit] [dirty at start] [new worktree] [active] [idle] [linked] [N new]"),
 		styleDim.Render("  source: (reported·claude) the agent reported it · (observed) git only"),
 		styleDim.Render("    (during claude) / (during 2 sessions) changed while agent turns ran"),
-		styleDim.Render("    commit rows: author · [pre] committed before monitoring started"))
+		styleDim.Render("    commit rows: author · [pre] committed before monitoring started"),
+		styleDim.Render("  git in tools: [rewrite] changes commits · [discard] can lose work · ↑ push · ↓ pull"))
 	if m.live {
 		out = append(out, styleDim.Render("  live: [N staged] [N modified] [N untracked] [N conflicted] [detached] [no commits] [error: …] [stale]"),
 			styleDim.Render("  history: [switch] [amend] [rewrite] [reset] · frozen = from stored content · live = from git now"),

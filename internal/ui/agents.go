@@ -34,12 +34,12 @@ func (m *Model) sourceTag(a model.Activity) (string, lipgloss.Style) {
 	case a.Type == model.ActivityAgent && len(m.st.ActivityInteractions(a)) > 0:
 		return "", styleDim
 	case a.Attribution == model.AttributionReported:
-		return "reported·" + src, styleGood
+		return "reported·" + src, styleReported
 	case a.Attribution == model.AttributionDuringTurn:
 		if n := m.st.Sessions(a); n > 1 {
-			return fmt.Sprintf("during %d sessions", n), styleInfo
+			return fmt.Sprintf("during %d sessions", n), styleDuring
 		}
-		return "during " + src, styleInfo
+		return "during " + src, styleDuring
 	case a.Type == model.ActivityCommit && a.Source != model.SourceClaude && a.Source != model.SourceCodex:
 		if c, ok := m.st.Commits[a.CommitSHA]; ok && c.Author != "" {
 			return ansi.Truncate(c.Author, maxAuthor, "…"), styleDim
@@ -66,9 +66,27 @@ func agentKept(a model.Activity) bool {
 	return false
 }
 
-var turnStateStyles = map[model.TurnState]lipgloss.Style{
-	model.TurnRunning: styleGood, model.TurnDone: styleDim, model.TurnFailed: styleWarn,
-	model.TurnInterrupted: styleWarn, model.TurnUnknown: styleDim,
+// stateStyle colours a turn state: running green, failed or interrupted
+// red, unknown dim, done plain.
+func stateStyle(st model.TurnState) lipgloss.Style {
+	switch st {
+	case model.TurnRunning:
+		return styleRunning
+	case model.TurnFailed, model.TurnInterrupted:
+		return styleAlert
+	case model.TurnUnknown:
+		return styleDim
+	}
+	return lipgloss.NewStyle()
+}
+
+// withState colours the state that ends a summary line (fitParts keeps it
+// last; a state cut to fit stays plain).
+func withState(s string, st model.TurnState) string {
+	if !strings.HasSuffix(s, string(st)) {
+		return s
+	}
+	return s[:len(s)-len(st)] + stateStyle(st).Render(string(st))
 }
 
 // turnTitle is "claude · turn 3".
@@ -120,14 +138,14 @@ func turnSummary(it model.Interaction, room int) string {
 		return out
 	}
 	title, label := turnTitle(it), agentLabel(it)
-	return fitParts([][]string{
+	return withState(fitParts([][]string{
 		parts(title, label, tools, subs, long),
 		parts(title, label, tools, subs, short),
 		parts(title, tools, subs, short),
 		parts(title, tools, subs),
 		parts(title, tools),
 		parts(title),
-	}, string(it.State), room)
+	}, string(it.State), room), it.State)
 }
 
 // agentChildren expands an agent turn row: the stored prompt, the files the
@@ -139,7 +157,7 @@ func (m *Model) agentChildren(a model.Activity, it model.Interaction, room int) 
 	}
 	for _, f := range it.Reported {
 		if f.Worktree == a.Worktree {
-			kids = append(kids, child{"reported", shortenPath(f.Path, room-ansi.StringWidth(f.Op)-1) + " " + styleDim.Render(f.Op)})
+			kids = append(kids, child{"reported", stylePath(shortenPath(f.Path, room-ansi.StringWidth(f.Op)-1)) + " " + styleDim.Render(f.Op)})
 		}
 	}
 	return append(kids, m.toolChildren(runTools(it, ""), room)...)
@@ -160,26 +178,104 @@ func (m *Model) toolChildren(tools []model.ToolCall, room int) []child {
 	return kids
 }
 
-// toolText is "Bash rm old.go · exit 0" or "Write cart/total.go".
+// toolText is "Bash rm old.go · exit 0" or "Write cart/total.go"; a git
+// operation's verb is coloured by its class, after a "[rewrite]" /
+// "[discard]" tag when it can lose work and "↑" / "↓" for push / pull
+// (kept ahead of the command, which is cut first). Failures are red.
 func toolText(tc model.ToolCall) string {
 	t := tc.Tool // the agent that ran it heads its group in the interaction screen
+	if marks := gitMarks(tc.GitOp); marks != "" {
+		t += " " + marks
+	}
 	switch {
 	case tc.Summary != "":
-		t += " " + tc.Summary
+		t += " " + gitSummary(tc.Summary, tc.GitOp)
 	case len(tc.Paths) > 0:
 		var ps []string
 		for _, p := range tc.Paths {
-			ps = append(ps, displayPath(p.Path))
+			ps = append(ps, stylePath(displayPath(p.Path)))
 		}
 		t += " " + strings.Join(ps, ", ")
 	}
 	if tc.ExitCode != nil {
-		t += fmt.Sprintf(" · exit %d", *tc.ExitCode)
+		exit := fmt.Sprintf("exit %d", *tc.ExitCode)
+		if *tc.ExitCode != 0 {
+			exit = styleAlert.Render(exit)
+		}
+		t += " · " + exit
 	}
 	if tc.Status == "failed" || tc.Status == "interrupted" {
-		t += " · " + tc.Status
+		t += " · " + styleAlert.Render(tc.Status)
 	}
 	return t
+}
+
+// gitMarks are the text marks of a git operation: "[rewrite]" or
+// "[discard]" when it can lose work or change commits, "↑" for a push,
+// "↓" for a pull.
+func gitMarks(op model.GitOp) string {
+	var marks []string
+	if op.Class.Severity() > model.GitHistory.Severity() {
+		marks = append(marks, "["+string(op.Class)+"]")
+	}
+	switch op.Verb {
+	case "push":
+		marks = append(marks, "↑")
+	case "pull":
+		marks = append(marks, "↓")
+	}
+	if len(marks) == 0 {
+		return ""
+	}
+	return gitStyle(op.Class).Render(strings.Join(marks, " "))
+}
+
+// gitSummary colours the git verb in a tool's summary. A summary that
+// does not show it (the agent's description) gets "git <verb> · " first.
+func gitSummary(summary string, op model.GitOp) string {
+	if op.Verb == "" {
+		return summary
+	}
+	tool := "git"
+	if op.Verb == ghPRVerb {
+		tool = "gh"
+	}
+	if i := verbIndex(summary, tool, op.Verb); i >= 0 {
+		return summary[:i] + gitStyle(op.Class).Render(op.Verb) + summary[i+len(op.Verb):]
+	}
+	return tool + " " + gitStyle(op.Class).Render(op.Verb) + " · " + summary
+}
+
+// ghPRVerb is the verb of `gh pr merge` (agent.GitOps).
+const ghPRVerb = "pr merge"
+
+// verbIndex finds verb as whole words after the word tool in s; -1 when
+// absent.
+func verbIndex(s, tool, verb string) int {
+	start := wordIndex(s, tool, 0)
+	if start < 0 {
+		return -1
+	}
+	return wordIndex(s, verb, start+len(tool))
+}
+
+// wordIndex is the first index ≥ from of w in s between word boundaries
+// (start or end, a space, a quote, ; & | ( )).
+func wordIndex(s, w string, from int) int {
+	boundary := func(i int) bool {
+		return i < 0 || i >= len(s) || strings.IndexByte(" \t'\";&|()", s[i]) >= 0
+	}
+	for i := from; i <= len(s)-len(w); i++ {
+		j := strings.Index(s[i:], w)
+		if j < 0 {
+			return -1
+		}
+		i += j
+		if boundary(i-1) && boundary(i+len(w)) {
+			return i
+		}
+	}
+	return -1
 }
 
 // openInteraction pushes the interaction screen for an activity's turns,
@@ -343,7 +439,7 @@ func (m *Model) interactionLayout(s screen, w int) ([]string, int, map[string]in
 	if l := agentLabel(it); l != "" {
 		info = append(info, l)
 	}
-	info = append(info, turnStateStyles[it.State].Render(string(it.State)))
+	info = append(info, stateStyle(it.State).Render(string(it.State)))
 	span := m.clock(it.Start) + "–"
 	if !it.End.IsZero() {
 		span += it.End.Format("15:04:05") + " (" + it.End.Sub(it.Start).Round(time.Second).String() + ")"
@@ -383,7 +479,11 @@ func (m *Model) interactionLayout(s screen, w int) ([]string, int, map[string]in
 		if f.From != "" {
 			p += " ← " + f.From
 		}
-		line := fmt.Sprintf("%s%-7s %s", marker, f.Op, shortenPath(p, max(w-12, 8)))
+		shown := shortenPath(p, max(w-12, 8))
+		if f.From == "" {
+			shown = stylePath(shown)
+		}
+		line := fmt.Sprintf("%s%s%s %s", marker, styleReported.Render(f.Op), strings.Repeat(" ", max(7-len(f.Op), 0)), shown)
 		if f.Excluded {
 			line += " " + label(styleDim, "excluded")
 		}
@@ -420,7 +520,7 @@ func (m *Model) interactionLayout(s screen, w int) ([]string, int, map[string]in
 	if len(commits) > 0 {
 		lines = append(lines, "", styleTitle.Render("COMMITS"))
 		for _, c := range commits {
-			lines = append(lines, "  "+c.CommitSHA+" "+commitSummary(c))
+			lines = append(lines, "  "+styleHistory.Render(c.CommitSHA)+" "+commitSummary(c))
 		}
 	}
 
@@ -447,7 +547,7 @@ func (m *Model) interactionLayout(s screen, w int) ([]string, int, map[string]in
 			st := runState(it, r)
 			groups[r.ID] = len(lines)
 			lines = append(lines, fmt.Sprintf("  %s · %d %s · %s", runName(r), len(tools), plural(len(tools), "tool"),
-				turnStateStyles[st].Render(string(st))))
+				stateStyle(st).Render(string(st))))
 			for _, tc := range tools {
 				lines = append(lines, toolLine(tc, "    "))
 			}
@@ -496,7 +596,7 @@ func (m *Model) turnChanges(it model.Interaction, reported map[string]bool) (map
 func (m *Model) changeLines(es []changeEntry, indent string, w int) []string {
 	var out []string
 	for _, e := range es {
-		out = append(out, spread(indent+shortenPath(e.path, max(w-22-len(indent), 8)), e.style.Render("("+e.tag+")"), w))
+		out = append(out, spread(indent+stylePath(shortenPath(e.path, max(w-22-len(indent), 8))), e.style.Render("("+e.tag+")"), w))
 	}
 	return out
 }

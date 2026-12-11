@@ -59,12 +59,12 @@ func TestTurnSummaryKeepsState(t *testing.T) {
 		Reported: make([]model.ReportedFile, 3),
 		Runs:     []model.SubagentRun{{ID: "a1"}, {ID: "a2"}}}
 	for room := 14; room <= 90; room++ {
-		got := turnSummary(it, room)
+		got := ansi.Strip(turnSummary(it, room))
 		if ansi.StringWidth(got) > room || !strings.HasSuffix(got, "interrupted") {
 			t.Errorf("room %d: %q", room, got)
 		}
 	}
-	if got := turnSummary(it, 90); got != "claude · turn 12 · builder · 19 tools · +2 subagents · 3 files reported · interrupted" {
+	if got := ansi.Strip(turnSummary(it, 90)); got != "claude · turn 12 · builder · 19 tools · +2 subagents · 3 files reported · interrupted" {
 		t.Errorf("wide: %q", got)
 	}
 	m := newAgents(t, 100, 24)
@@ -218,7 +218,7 @@ func TestSubagentSummaryNarrow(t *testing.T) {
 	it := model.Interaction{Provider: model.SourceClaude, Seq: 16, State: model.TurnRunning,
 		Tools: []model.ToolCall{{AgentID: "a84017"}}}
 	r := model.SubagentRun{ID: "a84017", Type: "builder"}
-	if got := subagentSummary(it, r, 34); got != "↳ builder (a84017) · 1 tool · running" && got != "↳ builder · 1 tool · running" {
+	if got := ansi.Strip(subagentSummary(it, r, 34)); got != "↳ builder (a84017) · 1 tool · running" && got != "↳ builder · 1 tool · running" {
 		t.Errorf("narrow subagent row %q", got)
 	}
 }
