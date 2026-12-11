@@ -12,6 +12,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/psfranchi/repolens/internal/agent"
 	"github.com/psfranchi/repolens/internal/gitsrc"
 	"github.com/psfranchi/repolens/internal/snapshot"
 	"github.com/psfranchi/repolens/internal/store"
@@ -403,7 +404,7 @@ func (c cli) purge(db string, args []string) int {
 		fs.StringVar(&olderThan, "older-than", "", "only history older than this age (e.g. 30d, 12h)")
 		fs.StringVar(&repo, "repo", "", "only this repository (path inside it, or its name)")
 		fs.BoolVar(&snapshotsOnly, "snapshots-only", false, "evict content snapshots, keep the history rows")
-		fs.BoolVar(&all, "all", false, "all history of every repository")
+		fs.BoolVar(&all, "all", false, "all history of every repository, and agent events still queued in the spool")
 		fs.BoolVar(&registry, "include-registry", false, "with --all or --repo: also forget the repositories")
 		fs.BoolVar(&yes, "yes", false, "apply (default: show what would be deleted)")
 	})
@@ -452,10 +453,33 @@ func (c cli) purge(db string, args []string) int {
 		scope.RepoID = r.ID
 	}
 	code = c.applyPurge(ctx, s, scope, yes)
+	if code == 0 && all && !snapshotsOnly {
+		code = c.purgeSpool(filepath.Dir(dbPath), yes)
+	}
 	if yes && registry && code == 0 {
 		c.writeRoots(ctx, s, nil)
 	}
 	return code
+}
+
+// purgeSpool deletes (counts, without apply) the agent events queued in
+// the spool, its drain files and quarantine: purge --all must not leave
+// text to be stored at the next monitor start. The caller holds the
+// monitor lock; hooks may keep appending (see agent.Spool.Purge).
+func (c cli) purgeSpool(dataDir string, apply bool) int {
+	st, err := agent.SpoolIn(dataDir).Purge(time.Now(), apply)
+	if err != nil {
+		return c.fail(fmt.Errorf("queued agent events: %w", err))
+	}
+	if st.Files == 0 {
+		return 0
+	}
+	verb := "would delete"
+	if apply {
+		verb = "deleted"
+	}
+	fmt.Fprintf(c.stdout, "%s queued agent events: %d events in %d spool files\n", verb, st.Records, st.Files)
+	return 0
 }
 
 // purgeLock takes the monitor lock for a purge: no monitor may write while

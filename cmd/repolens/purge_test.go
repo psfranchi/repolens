@@ -2,12 +2,15 @@ package main
 
 import (
 	"database/sql"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/psfranchi/repolens/internal/agent"
 	_ "modernc.org/sqlite"
 )
 
@@ -166,5 +169,56 @@ func writeFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// purge --all also deletes agent events still queued in the spool, its
+// drain files and quarantine, so they cannot come back at the next
+// monitor start; a dry run counts them; narrower purges leave them
+// (release review #5).
+func TestPurgeAllClearsQueuedEvents(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("add", gitRepo(t, filepath.Join(t.TempDir(), "one"))); code != 0 {
+		t.Fatalf("add: %s", h.stderr.String())
+	}
+	spool := agent.SpoolIn(h.dataDir())
+	queue := func() {
+		ev := agent.Event{Provider: agent.Claude, SessionID: "s", TurnKey: "t", Kind: agent.KindPrompt, Cwd: "/w", RecvAt: time.Now(), Prompt: promptMarker}
+		if _, err := spool.Append([]agent.Record{agent.NewRecord("claude", ev)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue()
+	if _, err := spool.Drain(time.Now(), func([]agent.Record) error { return errors.New("busy") }); err == nil {
+		t.Fatal("drain did not fail")
+	}
+	queue() // one drain file pending, one in the spool file
+	writeFile(t, filepath.Join(spool.Dir, agent.QuarantineDir, "drain-00000000000000000001.jsonl"), promptMarker+"\n")
+	holding := func() []string {
+		var hits []string
+		filepath.WalkDir(spool.Dir, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				if b, _ := os.ReadFile(p); strings.Contains(string(b), promptMarker) {
+					hits = append(hits, p)
+				}
+			}
+			return nil
+		})
+		return hits
+	}
+	if code := h.run("purge", "--older-than", "1d", "--yes"); code != 0 || len(holding()) != 3 {
+		t.Fatalf("--older-than touched the queue: exit %d, %v", code, holding())
+	}
+	if code := h.run("purge", "--all"); code != 0 || !strings.Contains(h.stdout.String(), "would delete queued agent events: 3 events in 3 spool files") {
+		t.Fatalf("dry run exit %d: %q", code, h.stdout.String())
+	}
+	if len(holding()) != 3 {
+		t.Fatal("dry run deleted queued events")
+	}
+	if code := h.run("purge", "--all", "--yes"); code != 0 || !strings.Contains(h.stdout.String(), "deleted queued agent events: 3 events in 3 spool files") {
+		t.Fatalf("apply exit %d: %q %q", code, h.stdout.String(), h.stderr.String())
+	}
+	if hits := holding(); len(hits) != 0 {
+		t.Fatalf("queued text left after purge --all --yes: %v", hits)
 	}
 }

@@ -221,20 +221,7 @@ func BadBatch(err error) error { return fmt.Errorf("%w: %w", ErrBadBatch, err) }
 // only after the drain, oldest first, so healthy batches go in first.
 // now names the drain file.
 func (s Spool) Drain(now time.Time, fn func([]Record) error) (st DrainStats, err error) {
-	if _, err := os.Lstat(s.file()); err == nil {
-		ns := now.UnixNano()
-		aside := ""
-		for { // never rename over a batch still pending
-			aside = filepath.Join(s.Dir, fmt.Sprintf("%s%020d.jsonl", drainPrefix, ns))
-			if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
-				break
-			}
-			ns++
-		}
-		if err := os.Rename(s.file(), aside); err != nil {
-			return st, err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := s.rotate(now); err != nil {
 		return st, err
 	}
 	defer func() {
@@ -261,6 +248,85 @@ func (s Spool) Drain(now time.Time, fn func([]Record) error) (st DrainStats, err
 			return st, err
 		}
 		os.Remove(file + failsSuffix)
+	}
+	return st, nil
+}
+
+// rotate renames the spool file aside as a drain file named after now, so
+// appends go to a new file.
+func (s Spool) rotate(now time.Time) error {
+	if _, err := os.Lstat(s.file()); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	ns := now.UnixNano()
+	aside := ""
+	for { // never rename over a batch still pending
+		aside = filepath.Join(s.Dir, fmt.Sprintf("%s%020d.jsonl", drainPrefix, ns))
+		if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		ns++
+	}
+	return os.Rename(s.file(), aside)
+}
+
+// PurgeStats reports what Purge deleted, or would delete.
+type PurgeStats struct {
+	Files   int // spool, drain and quarantined files
+	Records int // their lines: queued agent events
+}
+
+// Purge deletes every queued event: the spool file, the drain files and
+// the quarantine. Producers may keep appending: the spool file is renamed
+// aside first, and each drain file is deleted once its lock is free, so an
+// append in progress ends first (and lands in what is deleted); later
+// appends start a new spool. Without apply it only counts. The drop counter stays (it
+// holds no event content).
+func (s Spool) Purge(now time.Time, apply bool) (PurgeStats, error) {
+	var st PurgeStats
+	if apply {
+		if err := s.rotate(now); err != nil {
+			return st, err
+		}
+	} else if fi, err := os.Lstat(s.file()); err == nil {
+		st.Files++
+		if fi.Mode().IsRegular() {
+			st.Records += countLines(s.file())
+		}
+	}
+	for _, file := range s.pending() {
+		if apply {
+			// Wait for an append that opened the file before the rename;
+			// later ones never pick a renamed file.
+			if f, err := openLocked(file); err == nil { // a link or directory has no appender
+				closeLocked(f)
+			}
+		}
+		st.Files++
+		st.Records += countLines(file)
+		if apply {
+			if err := os.RemoveAll(file); err != nil {
+				return st, err
+			}
+			os.Remove(file + failsSuffix)
+		}
+	}
+	dir := filepath.Join(s.Dir, QuarantineDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return st, err
+	}
+	for _, e := range entries {
+		file := filepath.Join(dir, e.Name())
+		st.Files++
+		st.Records += countLines(file)
+		if apply {
+			if err := os.RemoveAll(file); err != nil {
+				return st, err
+			}
+		}
 	}
 	return st, nil
 }
