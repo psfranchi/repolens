@@ -3,85 +3,122 @@
 Watch what your coding agents change, across all your repositories, from one terminal.
 
 RepoLens is a local-first terminal monitor for Git repositories, worktrees and coding-agent
-activity (Claude Code, Codex). Leave it running in a pane while agents work: it shows which
-checkout changed, which files and versions, which agent turn reported each change and which
-changes nobody reported, opens the exact hunk, and tells whether it was committed. Everything
-stays on your machine: RepoLens makes no network calls of its own and stops git from fetching
-missing objects lazily (see [Security](#security) for the limits).
+activity (Claude Code, Codex). Leave it running in a pane while agents work. Everything stays on
+your machine: RepoLens makes no network calls of its own and stops git from fetching missing
+objects lazily (see [Security](#security) for the limits).
 
-## Install
+**What you get**
 
-Linux (amd64, arm64) release binaries are on the GitHub releases page. Download the binary for
-your machine (`uname -m`: `x86_64` → `amd64`, `aarch64` → `arm64`) and `SHA256SUMS`, check it,
-and install it **as `repolens`** (hook entries are only recognised under that name):
+- One overview of every registered checkout and worktree: what changed, what is staged,
+  committed or not yet seen (`[2 modified]`, `[unseen commit]`, `[active]`).
+- A timeline per worktree of saves, stages, commits and agent turns, with each change marked as
+  reported by an agent, made during an agent turn without being reported, or seen by git only.
+- The exact diff of every change, frozen at the version RepoLens saw (`v1`, `v2`, ...), and
+  whether it was committed.
+- The agent turn behind a change: tools used, files reported, what else changed meanwhile.
+
+## Install (1 minute)
+
+Linux, amd64 or arm64 (detected below). Downloads the release binary and `SHA256SUMS`, checks
+the checksum, and installs only if it matches:
 
 ```bash
-sha256sum --check --ignore-missing SHA256SUMS
-install -D -m 0755 repolens_v0.1.0_linux_amd64 ~/.local/bin/repolens   # arm64: repolens_v0.1.0_linux_arm64
-repolens --version
+VERSION=v0.1.0
+ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+BASE=https://github.com/psfranchi/repolens/releases/download/$VERSION
+cd "$(mktemp -d)" &&
+  curl -fsSLO "$BASE/repolens_${VERSION}_linux_${ARCH}" &&
+  curl -fsSLO "$BASE/SHA256SUMS" &&
+  sha256sum --check --ignore-missing SHA256SUMS &&
+  install -D -m 0755 "repolens_${VERSION}_linux_${ARCH}" ~/.local/bin/repolens &&
+  cd - >/dev/null
+repolens --version    # repolens v0.1.0
 ```
 
-`~/.local/bin` must be on your `PATH` (add `export PATH="$HOME/.local/bin:$PATH"` to your shell
-profile if `repolens` is not found). A symlink named `repolens` to a versioned file also works
-(`ln -s repolens_v0.1.0_linux_amd64 ~/.local/bin/repolens`): `hooks install` then writes the
-link's path, so upgrades only move the link.
+If `repolens` is not found, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile.
 
-Or build from source (Go 1.27.4 or newer, as `go.mod` requires; `go install` names the binary
-`repolens`; macOS and Windows build too, untested):
+> **The binary must be named `repolens`** (or be a symlink named `repolens`): the hook entries
+> it writes into your agent configs are recognised by that name, so `hooks install` refuses any
+> other. A symlink to a versioned file works too
+> (`ln -s repolens_v0.1.0_linux_amd64 ~/.local/bin/repolens`); upgrades then only move the link.
+
+From source instead (Go 1.27.4 or newer, as `go.mod` requires; `go install` names the binary
+`repolens`; macOS and Windows build but are untested):
 
 ```bash
 go install github.com/psfranchi/repolens/cmd/repolens@latest
 ```
 
-## Quick start
+## First run (3 steps)
 
-```bash
-cd ~/src/myproject
-repolens add .        # register a checkout (its linked worktrees come along)
-repolens              # watch every registered checkout; q quits
-```
+1. **Register your repositories.** In each repository you want to watch (its linked worktrees
+   come along):
 
-`repolens` with no checkouts registered plays a demo. `repolens <path>...` watches paths now
-without registering them: while it runs, those checkouts (and linked worktrees it finds) are
-monitored like registered ones, snapshots and agent events included. `repolens list` shows what
-is registered; `repolens remove <path|name>` stops monitoring (history is kept).
+   ```bash
+   cd ~/src/myproject
+   repolens add .
+   ```
 
-The overview lists projects and worktrees with labels such as `[2 modified]`, `[unseen commit]`
-or `[active]`; `enter` opens a worktree's timeline of saves, stages, commits and agent turns;
-`enter` on a change opens its diff, frozen at the version RepoLens saw (`v1`, `v2`, ...), with
+2. **Connect your agents** (once per machine):
+
+   ```bash
+   repolens hooks install --client claude    # ~/.claude/settings.json
+   repolens hooks install --client codex     # $CODEX_HOME/hooks.json or ~/.codex/hooks.json
+   ```
+
+   **Codex only:** Codex runs new hooks only once you trust them. Start Codex, run `/hooks` and
+   trust the RepoLens entries (do this before any scripted `codex exec` run; it cannot ask).
+
+3. **Start the monitor** and leave it running in a pane (`q` quits, `?` shows the keys):
+
+   ```bash
+   repolens
+   ```
+
+**Check it works:** run any agent (Claude Code or Codex) in a registered repository and let it
+finish a turn. `repolens hooks status` then shows a recent event for that client, and the
+monitor's status bar shows the time since it, e.g. `agents: claude 5s` (`—` no event yet, `!`
+dropped events or errors). If not, see [Troubleshooting](#troubleshooting).
+
+## Upgrade
+
+Run the [install block](#install-1-minute) again with the new `VERSION`. It overwrites
+`~/.local/bin/repolens`; the hooks keep working because the path is unchanged. Quit the running
+monitor and start it again. Your history is kept: on first start the database is backed up,
+migrated, and integrity-checked; the backup (`repolens.db.bak-v*`, next to the database) is
+deleted once the check passes and kept if it fails.
+
+## Using it
+
+In the overview, `enter` opens a worktree's timeline; `enter` on a change opens its diff, with
 whether it is staged, committed or gone. If RepoLens was not running, the timeline says so
 (`RepoLens was not running 14:02–15:40`), and what changed meanwhile is shown at the time it was
 found.
 
-## Agent setup
+- `repolens` with no repositories registered plays a demo.
+- `repolens <path>...` watches paths now without registering them: while it runs, those
+  checkouts (and the linked worktrees it finds) are monitored like registered ones.
+- `repolens list` shows what is registered; `repolens remove <path|name>` stops monitoring
+  (history is kept).
 
-RepoLens learns about agent turns from the clients' hooks. Install them once per client:
-
-```bash
-repolens hooks install --client claude    # ~/.claude/settings.json
-repolens hooks install --client codex     # $CODEX_HOME/hooks.json or ~/.codex/hooks.json
-repolens hooks status                     # both clients, both scopes, and event health
-```
-
-- `--user` (default) edits your user config; `--project` edits the current checkout's own
-  (`.claude/settings.local.json`, personal, keep it out of commits; or `.codex/hooks.json`).
-  `--dry-run` shows the change without writing it.
-- **Codex trust step:** Codex runs new or changed hooks only once you trust them. Start Codex,
-  run `/hooks` and trust the RepoLens entries. `codex exec` cannot ask, so do this before
-  scripted runs. `repolens hooks status` reports what it can see of the trust.
-- Scripted `codex exec` runs can also be piped in: `codex exec --json "..." | repolens ingest
-  --client codex-exec --tee` (`--tee` passes the stream through).
-- Hooks only queue events (about 2 ms per call, always exit 0); the running monitor records
-  them. Events received while no monitor runs wait in the spool.
-- In the status bar, `agents: claude 12s · codex —` is the time since each client's last event
-  (`—` none yet, `!` dropped events or errors).
-- Remove: `repolens hooks remove --client claude` (and `--client codex`). Only RepoLens's own
-  entries are removed; the previous file is kept as `<file>.repolens.bak`.
+## More on agents
 
 In the timeline, changes carry their source: `(reported·claude)` the agent reported the change,
 `(during claude)` it happened while a Claude turn ran but no agent reported it, `(observed)` git
 only. Press `4` for agent work only, `enter` on an agent row for the turn (tools, reported files,
 what else changed during it), `i` on a change for the turn it happened during.
+
+- `repolens hooks status` covers both clients and both scopes: installed events, Codex trust (as
+  far as it can be seen), spool backlog, drops and the last event per client.
+- `--user` (default) edits your user config; `--project` edits the current checkout's own
+  (`.claude/settings.local.json`, personal, keep it out of commits; or `.codex/hooks.json`).
+  `--dry-run` shows the change without writing it.
+- Scripted `codex exec` runs can also be piped in: `codex exec --json "..." | repolens ingest
+  --client codex-exec --tee` (`--tee` passes the stream through).
+- Hooks only queue events (about 2 ms per call, always exit 0); the running monitor records
+  them. Events received while no monitor runs wait in the spool.
+- Remove: `repolens hooks remove --client claude` (and `--client codex`). Only RepoLens's own
+  entries are removed; the previous file is kept as `<file>.repolens.bak`.
 
 ## Keys
 
