@@ -375,7 +375,7 @@ func TestHooksInstallRefusesBinaryNotNamedRepolens(t *testing.T) {
 	file := filepath.Join(h.env["HOME"], ".claude", "settings.json")
 
 	for _, args := range [][]string{{"hooks", "install", "--client", "claude"}, {"hooks", "install", "--client", "codex", "--dry-run"}} {
-		if code := h.run(args...); code != 2 || !strings.Contains(h.stderr.String(), "rename it to repolens") {
+		if code := h.run(args...); code != 2 || !strings.Contains(h.stderr.String(), "install it as repolens") {
 			t.Fatalf("%v: code %d stderr %q", args, code, h.stderr.String())
 		}
 	}
@@ -385,5 +385,48 @@ func TestHooksInstallRefusesBinaryNotNamedRepolens(t *testing.T) {
 	// remove and status do not run the binary's name: still allowed.
 	if code := h.run("hooks", "remove", "--client", "claude"); code != 0 {
 		t.Fatalf("remove: %d %s", code, h.stderr.String())
+	}
+}
+
+// A versioned binary run through a symlink named repolens installs hooks
+// that run the symlink; a symlink named repolens to another binary, or a
+// bare name not on PATH, does not count (release review #7).
+func TestPickExecutableSymlink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "repolens_v0.1.0_linux_amd64")
+	other := filepath.Join(dir, "other")
+	for _, f := range []string{real, other} {
+		if err := os.WriteFile(f, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(dir, "bin")
+	os.Mkdir(bin, 0o755)
+	link := filepath.Join(bin, "repolens")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	wrong := filepath.Join(dir, "wrong", "repolens")
+	os.Mkdir(filepath.Dir(wrong), 0o755)
+	if err := os.Symlink(other, wrong); err != nil {
+		t.Fatal(err)
+	}
+	exe := func() (string, error) { return real, nil }
+	t.Setenv("PATH", bin)
+	for _, tc := range []struct{ arg0, want string }{
+		{link, link},
+		{"repolens", link},
+		{wrong, real},
+		{real, real},
+		{"", real},
+	} {
+		if got, err := pickExecutable(tc.arg0, exe); err != nil || got != tc.want {
+			t.Errorf("pickExecutable(%q) = %q, %v; want %q", tc.arg0, got, err, tc.want)
+		}
+	}
+	named := filepath.Join(dir, "repolens")
+	os.WriteFile(named, []byte("#!/bin/sh\n"), 0o755)
+	if got, _ := pickExecutable(link, func() (string, error) { return named, nil }); got != named {
+		t.Errorf("binary named repolens: %q", got)
 	}
 }

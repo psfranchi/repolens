@@ -110,7 +110,7 @@ func (c cli) hooks(db string, args []string) int {
 			return c.fail(err)
 		}
 		if action == "install" && !hookcfg.Named(exe) {
-			return c.fail(fmt.Errorf("hooks install: %s is not named repolens: its hook entries would not be recognised later (status, remove); rename it to repolens (for example ~/.local/bin/repolens) and run this again", exe))
+			return c.fail(fmt.Errorf("hooks install: %s is not named repolens: its hook entries would not be recognised later (status, remove); install it as repolens (for example ~/.local/bin/repolens), or run it through a symlink named repolens, and run this again", exe))
 		}
 		for _, t := range targets {
 			if code := c.changeHooks(t, action, exe, dbArg, dry, follow); code != 0 {
@@ -169,13 +169,35 @@ func checkoutTop(dir string) (string, error) {
 }
 
 // ingestExecutable is the binary hook entries run: this one.
-var ingestExecutable = func() (string, error) {
-	exe, err := os.Executable()
+var ingestExecutable = func() (string, error) { return pickExecutable(os.Args[0], os.Executable) }
+
+// pickExecutable is this binary's resolved path, or, when that is not
+// named repolens but this run was started through a symlink named
+// repolens that resolves to it (~/.local/bin/repolens →
+// repolens_v0.1.0_linux_amd64), the symlink: hook entries then run the
+// link, which keeps its name across upgrades. arg0 is os.Args[0].
+func pickExecutable(arg0 string, executable func() (string, error)) (string, error) {
+	exe, err := executable()
 	if err != nil {
 		return "", fmt.Errorf("hooks: cannot locate the repolens binary: %w", err)
 	}
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
+	}
+	if hookcfg.Named(exe) || arg0 == "" {
+		return exe, nil
+	}
+	link := arg0
+	if !strings.ContainsRune(link, filepath.Separator) {
+		if link, err = exec.LookPath(link); err != nil {
+			return exe, nil
+		}
+	}
+	if link, err = filepath.Abs(link); err != nil || !hookcfg.Named(link) {
+		return exe, nil
+	}
+	if target, err := filepath.EvalSymlinks(link); err == nil && target == exe {
+		return link, nil
 	}
 	return exe, nil
 }
