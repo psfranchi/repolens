@@ -337,11 +337,11 @@ func indexOf(list []string, s string) int {
 }
 
 // baselineLabel names a checkout's first-seen content: "dirty at start"
-// when monitoring started on a dirty checkout, "new" for a worktree created
+// when monitoring started on a dirty checkout, "new worktree" for a worktree created
 // while its repository was monitored (the content it was created with).
 func baselineLabel(wt model.Worktree) string {
 	if wt.New {
-		return "new"
+		return "new worktree"
 	}
 	return "dirty at start"
 }

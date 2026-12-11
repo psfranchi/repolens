@@ -250,17 +250,17 @@ func TestWrapPathBreaksAtSlashes(t *testing.T) {
 }
 
 // A checkout first seen while its repository was monitored (a new
-// worktree) labels its baseline [new], in the overview and the diff;
+// worktree) labels its baseline [new worktree], in the overview and the diff;
 // [dirty at start] stays for checkouts dirty when monitoring started.
 func TestNewCheckoutLabel(t *testing.T) {
 	m := newJourney(t, 80, 24)
 	w, _ := m.st.Worktree(scenario.WebMain)
 	w.New = true
-	if got := screenText(m); strings.Contains(got, "[dirty at start]") || !strings.Contains(got, "[new]") {
+	if got := screenText(m); strings.Contains(got, "[dirty at start]") || !strings.Contains(got, "[new worktree]") {
 		t.Fatalf("overview:\n%s", got)
 	}
 	press(m, "j", "j", "enter", "enter", "p", "p")
-	mustContain(t, m, "At startup (dirty) → observed 13:55:00", "[new]")
+	mustContain(t, m, "At startup (dirty) → observed 13:55:00", "[new worktree]")
 	if strings.Contains(screenText(m), "[dirty at start]") {
 		t.Errorf("diff still says dirty at start:\n%s", screenText(m))
 	}

@@ -16,7 +16,7 @@ HELP
   .        inject the next scripted event (demo)                                
   ?        close help                                                           
   q        quit                                                                 
-  labels: [N to review] [unseen commit] [dirty at start] [new] [active] [idle] …
+  labels: [N to review] [unseen commit] [dirty at start] [new worktree] [active…
   source: (reported·claude) the agent reported it · (observed) git only         
     (during claude) / (during 2 sessions) changed while agent turns ran         
     commit rows: author · [pre] committed before monitoring started             

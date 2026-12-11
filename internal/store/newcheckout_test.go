@@ -12,7 +12,7 @@ import (
 
 // A checkout first seen after its repository was already monitored (a
 // worktree created since, e.g. by an agent while RepoLens was not running)
-// is new: its initial content is a baseline, labelled [new] rather than
+// is new: its initial content is a baseline, labelled [new worktree] rather than
 // [dirty at start], and it stays new across restarts. The checkouts there
 // when the repository was first monitored are not.
 func TestNewCheckoutAfterRepoMonitored(t *testing.T) {
