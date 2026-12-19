@@ -1,5 +1,5 @@
 RepoLens  Thu 14:20:00  scenario: journey             ? help
-● TIMELINE api / feat/rate… ⏸ PAUSED · 0 new · resumes in 8s
+● TIMELINE api / feat/rate-limit                    g newest
 HEAD 9f8e7d6 · ~/src/api-rate-limit · filter: all           
       14:10:20  agent   Edit bucket_test.go: add t… (claude)
 »     14:08:50  save×6  internal/…/bucket.go v1     (manual)
@@ -16,5 +16,5 @@ HEAD 9f8e7d6 · ~/src/api-rate-limit · filter: all
                                                             
                                                             
                                                             
-PAUSED · f resume · filter: all · script 0/2                
-enter open  esc back  f follow  space expand  ? help        
+filter: all · script 0/2                                    
+g newest  enter open  esc back  space expand  ? help        

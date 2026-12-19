@@ -76,7 +76,7 @@ func TestNewActivityKeepsSelectionAndScroll(t *testing.T) {
 	if got := timelineBody(m); strings.Join(got, "\n") != strings.Join(body, "\n") {
 		t.Errorf("visible rows changed:\n%s\n--- want\n%s", strings.Join(got, "\n"), strings.Join(body, "\n"))
 	}
-	mustContain(t, m, "PAUSED", "1 new", "↑1 more")
+	mustContain(t, m, "↑ 1 new · g newest", "↑1 more")
 }
 
 func TestRunningTurnUpdateKeepsOtherSelection(t *testing.T) {
@@ -102,25 +102,29 @@ func TestAgentRowResortFollowsIdentity(t *testing.T) {
 	m.Update(claudeRunning(t, m, fixedNow.Add(-2*time.Minute)))
 	cursorOn(t, m, "cart#agent-3")
 
-	// Another turn re-sorts above the selected newest row (paused): the
-	// selection stays on the row it was on.
+	// Another turn re-sorts above a selected older row: the selection
+	// stays on the row it was on.
 	m = newAgents(t, 80, 24)
-	press(m, "j", "enter", "f") // on the codex turn, paused
+	press(m, "j", "enter", "space") // live on the codex turn
+	m.Update(cartSave("cart-new", fixedNow.Add(-3*time.Minute)))
+	press(m, "j") // back on the codex turn, now an older row
 	cursorOn(t, m, "cart#agent-x1")
 	m.Update(claudeRunning(t, m, fixedNow.Add(-2*time.Minute)))
 	cursorOn(t, m, "cart#agent-x1")
-	if list := m.visible(); list[2].ID != "cart#agent-x1" { // under the claude turn and its subagent
-		t.Fatalf("codex turn should now be third, got %s", list[2].ID)
+	if list := m.visible(); list[3].ID != "cart#agent-x1" { // under the claude turn, its subagent and cart-new
+		t.Fatalf("codex turn should now be fourth, got %s", list[3].ID)
 	}
 }
 
 func TestExpandedRowStaysSelectedAcrossEvents(t *testing.T) {
 	m := newAgents(t, 80, 24)
-	press(m, "j", "enter", "space", "f") // expand the newest row, then pause
+	press(m, "j", "enter", "space") // expand the newest row
+	m.Update(cartSave("cart-new", fixedNow.Add(-3*time.Minute)))
+	press(m, "j") // the expanded row, now below the newest
 	cursorOn(t, m, "cart#agent-x1")
-	mustContain(t, m, "PAUSED")
+	mustContain(t, m, "g newest")
 	line := markerLine(t, m)
-	m.Update(cartSave("cart-new", fixedNow.Add(-time.Minute)))
+	m.Update(cartSave("cart-new2", fixedNow.Add(-time.Minute)))
 	m.Update(claudeRunning(t, m, fixedNow.Add(-30*time.Second)))
 	cursorOn(t, m, "cart#agent-x1")
 	if !m.expanded["cart#agent-x1"] {
@@ -150,28 +154,28 @@ func TestOverviewInsertKeepsSelectedWorktreeInPlace(t *testing.T) {
 	}
 }
 
-func TestMovingAwayPausesAndFollowResumes(t *testing.T) {
+func TestMovingAwayStaysAndNewestReturns(t *testing.T) {
 	m := newJourney(t, 80, 24)
 	press(m, "j", "enter") // api timeline, newest row
-	mustContain(t, m, "FOLLOWING")
-	press(m, "k") // already on the newest row: still following
-	mustContain(t, m, "FOLLOWING")
+	mustContain(t, m, "● LIVE", "LIVE · filter")
+	press(m, "k") // already on the newest row: still live
+	mustContain(t, m, "● LIVE")
 	press(m, "j")
-	mustContain(t, m, "PAUSED", "f follow")
+	mustContain(t, m, "g newest")
 	cursor := m.pos(scenario.APIRateLimit).cursor
 	press(m, ".", ".") // web commit, then bucket.go v2 in this worktree
 	if m.pos(scenario.APIRateLimit).cursor != cursor {
-		t.Fatal("paused: cursor moved")
+		t.Fatal("older row: cursor moved")
 	}
 	press(m, "f")
-	mustContain(t, m, "FOLLOWING")
+	mustContain(t, m, "● LIVE")
 	cursorOn(t, m, m.visible()[0].ID)
 
 	for _, top := range []string{"g", "home"} {
 		press(m, "j")
-		mustContain(t, m, "PAUSED")
+		mustContain(t, m, "g newest")
 		press(m, top)
-		mustContain(t, m, "FOLLOWING")
+		mustContain(t, m, "● LIVE")
 		cursorOn(t, m, m.visible()[0].ID)
 	}
 }
@@ -217,5 +221,5 @@ func TestFollowingTracksNewestRow(t *testing.T) {
 	// An older turn updating in place re-sorts to the top: still the newest row.
 	m.Update(claudeRunning(t, m, fixedNow.Add(-30*time.Second)))
 	cursorOn(t, m, "cart#agent-3")
-	mustContain(t, m, "FOLLOWING")
+	mustContain(t, m, "● LIVE")
 }

@@ -10,7 +10,7 @@ import (
 )
 
 // Styles only add emphasis. Every colored element also carries a text label
-// ("[unseen commit]", "+", "-", "NEW", "PAUSED") so meaning survives without
+// ("[unseen commit]", "+", "-", "NEW", "↑ N new") so meaning survives without
 // color.
 var (
 	styleTitle    = lipgloss.NewStyle().Bold(true)

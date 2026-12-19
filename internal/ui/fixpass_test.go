@@ -78,9 +78,10 @@ func TestManyFileCommitKeepsPatchReachable(t *testing.T) {
 	mustContain(t, m, "▸ internal/pkg01/file01.go", "more")
 }
 
-func TestPausedEmptyTimelineDoesNotSelectIncomingMatch(t *testing.T) {
+func TestHiddenSelectionDoesNotSelectIncomingMatch(t *testing.T) {
 	m := newJourney(t, 140, 40)
-	press(m, "j", "j", "enter", "4", "f") // web, agent filter (empty), paused
+	press(m, "j", "j", "enter", "j", "4") // web, an older row, agent filter (empty)
+	selected := m.pos(scenario.WebMain).cursor
 	if len(m.visible()) != 0 {
 		t.Fatalf("setup: web agent timeline not empty: %d", len(m.visible()))
 	}
@@ -89,12 +90,16 @@ func TestPausedEmptyTimelineDoesNotSelectIncomingMatch(t *testing.T) {
 		t.Fatalf("setup: codex commit not visible under agent filter")
 	}
 	if i := activityIndex(m.visible(), m.pos(scenario.WebMain).cursor); i >= 0 {
-		t.Errorf("paused: incoming activity got selected")
+		t.Errorf("hidden selection: incoming activity got selected")
 	}
 	if strings.Contains(screenText(m), "▸ NEW") || strings.Contains(screenText(m), "» NEW") {
-		t.Errorf("paused: incoming activity rendered selected:\n%s", screenText(m))
+		t.Errorf("hidden selection: incoming activity rendered selected:\n%s", screenText(m))
 	}
-	press(m, "j") // navigation initializes the cursor
+	press(m, "1") // the hidden row comes back selected
+	if m.pos(scenario.WebMain).cursor != selected {
+		t.Errorf("filter all: cursor = %q, want %q", m.pos(scenario.WebMain).cursor, selected)
+	}
+	press(m, "4", "j") // navigation initializes the cursor
 	if m.pos(scenario.WebMain).cursor != "web-codex-commit" {
 		t.Errorf("j: cursor = %q, want web-codex-commit", m.pos(scenario.WebMain).cursor)
 	}
@@ -102,7 +107,7 @@ func TestPausedEmptyTimelineDoesNotSelectIncomingMatch(t *testing.T) {
 
 func TestResizeUnderDetailKeepsReturnScroll(t *testing.T) {
 	m := newJourney(t, 80, 9)
-	press(m, "j", "enter", "f", "j", "j", "j", "j") // paused with f: esc restores
+	press(m, "j", "enter", "j", "j", "j", "j") // an older row: esc restores
 	before, pos := screenText(m), *m.pos(scenario.APIRateLimit)
 	press(m, "enter")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 6}) // shrink while reading

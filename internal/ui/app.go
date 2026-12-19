@@ -16,11 +16,6 @@ import (
 	"github.com/psfranchi/repolens/internal/model"
 )
 
-// autoResume is how long an implicit pause (moving off the newest row,
-// coming back from a commit) lasts without moving in the timeline before
-// following resumes. A pause with f lasts until the user resumes.
-const autoResume = 8 * time.Second
-
 // wideWidth is the width from which the overview and timeline sit side by side.
 const wideWidth = 100
 
@@ -102,9 +97,6 @@ type Model struct {
 	timelines     map[string]*listPos
 	filter        filter
 	expanded      map[string]bool
-	following     bool
-	pausedByUser  bool                // paused with f: only f, g or ↑ to the newest row resume
-	lastKey       time.Time           // last move in the timeline or start of a pause, for autoResume
 	unacked       map[string]bool     // activity IDs not yet seen by the reader
 	members       map[string][]string // merged timeline row ID → the activities it shows (see shapeRows)
 
@@ -127,7 +119,6 @@ func New(cfg Config) *Model {
 		st: cfg.State, script: cfg.Script, start: cfg.Now, now: cfg.Now, speed: cfg.Speed,
 		name: cfg.Name, keys: newKeyMap(), width: 80, height: 24,
 		timelines: map[string]*listPos{}, expanded: map[string]bool{}, unacked: map[string]bool{},
-		following: true, lastKey: cfg.Now,
 		live: cfg.Live, loadDiff: cfg.LoadDiff, source: cfg.Source, interval: cfg.Interval,
 		inflight: map[string]bool{}, compared: map[string]model.Diff{},
 		onReview: cfg.OnReviewed, onSeen: cfg.OnCommitSeen, noColor: cfg.NoColor,
@@ -205,49 +196,52 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case diffLoadedMsg:
 		m.diffLoaded(msg)
 	case tea.KeyPressMsg:
-		wasPaused, moving := m.pausedOnList(), m.timelineMove(msg)
 		cmd = m.handleKey(msg)
-		if moving || (!wasPaused && m.pausedOnList()) {
-			m.lastKey = m.now // after the key: a replay step (.) moves the clock
-		}
-	}
-	if m.following {
-		m.pausedByUser = false
-	}
-	if !m.following && !m.pausedByUser && len(m.stack) == 0 && m.resumeIn() <= 0 {
-		m.resume()
 	}
 	m.sync()
 	return m, tea.Batch(cmd, m.loadCurrent())
 }
 
-// back closes the top detail screen. Back on the list it is live again,
-// unless the user paused with f.
+// back closes the top detail screen. The list underneath is exactly as it
+// was: the same row stays selected, whatever arrived meanwhile.
 func (m *Model) back() {
 	m.stack = m.stack[:len(m.stack)-1]
-	if len(m.stack) == 0 && !m.pausedByUser {
-		m.resume()
-	}
 }
 
-// resume follows live again on the worktree the user is looking at (an
-// automatic return: idle time, esc from a detail screen): its unseen events
-// shown in the timeline are caught up and the cursor goes to its newest row.
+// Live is positional: with the cursor on the selected worktree's newest row
+// the list follows new rows; on any other row the cursor stays put and new
+// rows above it are counted (↑ N new).
+
+// atNewest reports whether the list is live: no detail screen open and the
+// cursor on the newest row, or nothing selected yet. A selected row hidden by
+// the filter is not live: it is kept for when the filter shows it again.
+func (m *Model) atNewest() bool {
+	if len(m.stack) > 0 {
+		return false
+	}
+	list := m.visible()
+	c := m.pos(m.overview).cursor
+	return c == "" || len(list) > 0 && c == list[0].ID
+}
+
+// goNewest moves the cursor to the selected worktree's newest row and
+// catches up its unseen events shown in the timeline (g, f, ↑ onto the top).
 // Events of other worktrees stay counted as new.
-func (m *Model) resume() {
-	m.following, m.pausedByUser = true, false
+func (m *Model) goNewest() {
 	for id := range m.unacked {
 		if a, ok := m.st.Activity(id); ok && a.Worktree == m.overview && m.filter.keep(a) {
 			delete(m.unacked, id)
 		}
 	}
 	m.toNewest()
+	if p := m.pos(m.overview); p.cursor != "" {
+		p.top = p.cursor
+	}
 }
 
-// follow is f while paused: follows live again and catches up everything,
-// jumping to the worktree with the newest unseen event.
+// follow is f in the projects pane: catches up everything, jumping to the
+// worktree with the newest unseen event, and goes to its newest row.
 func (m *Model) follow() {
-	m.following, m.pausedByUser = true, false
 	m.catchUp()
 	m.toNewest()
 }
@@ -258,26 +252,27 @@ func (m *Model) toNewest() {
 	}
 }
 
-// pausedOnList is an implicit pause on the overview/timeline screen, the
-// state autoResume ends.
-func (m *Model) pausedOnList() bool {
-	return len(m.stack) == 0 && !m.following && !m.pausedByUser
-}
-
-// timelineMove is a key that moves in the timeline (↑↓ jk, space): only these
-// restart the autoResume countdown. A replay step (.) does too: it moves the
-// clock, it is not the reader idling.
-func (m *Model) timelineMove(msg tea.KeyPressMsg) bool {
-	k := m.keys
-	if key.Matches(msg, k.Step) {
-		return true
+// newAbove counts the timeline rows above the cursor holding unseen events
+// (all rows when nothing is selected), and those events.
+func (m *Model) newAbove() (rows, events int) {
+	list := m.visible()
+	i := activityIndex(list, m.pos(m.overview).cursor)
+	if i < 0 {
+		i = len(list)
 	}
-	return len(m.stack) == 0 && m.focus == paneTimeline &&
-		(key.Matches(msg, k.Up) || key.Matches(msg, k.Down) || key.Matches(msg, k.Expand))
+	for _, a := range list[:i] {
+		n := 0
+		for _, id := range m.rowMembers(a.ID) {
+			if m.unacked[id] {
+				n++
+			}
+		}
+		if n > 0 {
+			rows, events = rows+1, events+n
+		}
+	}
+	return rows, events
 }
-
-// resumeIn is how long an implicit pause has left.
-func (m *Model) resumeIn() time.Duration { return autoResume - m.now.Sub(m.lastKey) }
 
 func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch {
@@ -372,20 +367,22 @@ func (m *Model) removeWorktree(id string) {
 	}
 }
 
-// applyEvent adds an event to the state. While the reader is on a detail
-// screen, paused, looking at another worktree, or filtering the event out, the
-// event only bumps the "new" counter and never moves a cursor. When following,
-// the cursor goes to the newest row (the event's, or a turn it re-sorted to
-// the top). Events without an activity (a version changing state) only update
+// applyEvent adds an event to the state. When the list is live (cursor on
+// the newest row) and the event shows in the selected worktree's timeline,
+// the cursor rides along to the newest row (the event's, or a turn it
+// re-sorted to the top). Otherwise (a detail screen open, the cursor on an
+// older row, another worktree, filtered out) the event only bumps the "new"
+// counter and never moves a cursor. Events without an activity (a version changing state) only update
 // the state.
 func (m *Model) applyEvent(e model.Event) {
 	e = cleanEvent(e)
+	ride := m.atNewest()
 	m.st.Apply(e)
 	id := e.Activity.ID
 	if id == "" || e.Restored { // history: nothing new to follow
 		return
 	}
-	if m.following && len(m.stack) == 0 && e.Activity.Worktree == m.overview && m.filter.keep(e.Activity) {
+	if ride && e.Activity.Worktree == m.overview && m.filter.keep(e.Activity) {
 		m.pos(m.overview).cursor = m.visible()[0].ID
 		return
 	}
@@ -395,18 +392,19 @@ func (m *Model) applyEvent(e model.Event) {
 // keepView applies a change the reader did not ask for (an event, a live
 // update) without moving what they look at: the selected timeline row and
 // the selected worktree stay on the same screen line, whatever is inserted,
-// updated or re-sorted around them. When following, sync then moves the
-// cursor to the newest row instead.
+// updated or re-sorted around them. When live, the cursor rides along to the
+// newest row instead.
 func (m *Model) keepView(apply func()) {
 	left, right := m.paneWidths()
 	wt := m.overview
 	row, rowOK := m.cursorRow(right)
 	ovRow, ovOK := m.selectedOverviewRow(left)
+	riding := m.atNewest()
 	apply()
 	if m.overview != wt {
 		return
 	}
-	if rowOK && !m.following {
+	if rowOK && !riding {
 		m.setCursorRow(right, row)
 	}
 	if ovOK {
@@ -554,18 +552,23 @@ func (m *Model) renderHeader() string {
 
 func (m *Model) renderStatus() string {
 	var parts []string
-	switch {
-	case len(m.stack) > 0:
+	if len(m.stack) > 0 {
 		parts = append(parts, styleWarn.Render("READING")+" (new events held)")
-	case m.following:
-		parts = append(parts, styleGood.Render("FOLLOWING")+" live")
-	default:
-		parts = append(parts, styleWarn.Render("PAUSED"), "f resume")
-	}
-	if n := len(m.unacked); n > 0 {
-		parts = append(parts, styleNew.Render(fmt.Sprintf("%d new", n)))
-	}
-	if len(m.stack) == 0 {
+		if n := len(m.unacked); n > 0 {
+			parts = append(parts, styleNew.Render(fmt.Sprintf("%d new", n)))
+		}
+	} else {
+		// The list's state, as in the timeline header; unseen events not
+		// counted there (other worktrees, filtered out) come after.
+		rows, events := 0, 0
+		if m.atNewest() {
+			parts = append(parts, styleGood.Render("LIVE"))
+		} else if rows, events = m.newAbove(); rows > 0 {
+			parts = append(parts, styleWarn.Render(fmt.Sprintf("↑ %d new", rows)))
+		}
+		if n := len(m.unacked) - events; n > 0 {
+			parts = append(parts, styleNew.Render(fmt.Sprintf("%d new elsewhere", n)))
+		}
 		parts = append(parts, "filter: "+m.filter.String())
 	}
 	if len(m.script) > 0 {
@@ -653,23 +656,20 @@ func (m *Model) renderHints() string {
 			return hints(m.width, k.Back, down, k.Quit)
 		}
 	}
-	follow := k.Follow
-	switch {
-	case !m.following:
-		follow.SetHelp("f", "follow")
-	case len(m.unacked) > 0:
-		follow.SetHelp("f", "catch up")
-	default:
-		follow.SetHelp("f", "pause")
-	}
 	if m.focus == paneOverview {
+		follow := k.Follow
+		if len(m.unacked) > 0 {
+			follow.SetHelp("f", "catch up")
+		}
 		return hints(m.width, k.Open, k.Focus, k.Down, follow, k.Step, k.Help, k.Quit)
 	}
+	top := k.Top
+	top.SetEnabled(!m.atNewest()) // off the newest row, the way back comes first
 	turn := k.Turn
 	list := m.visible()
 	i := activityIndex(list, m.pos(m.overview).cursor)
 	turn.SetEnabled(i >= 0 && list[i].Type != model.ActivityAgent && len(m.st.ActivityInteractions(list[i])) > 0)
-	return hints(m.width, k.Open, k.Back, turn, follow, k.Expand, k.FilterAll, k.FilterFiles, k.FilterCommit, k.FilterAgent, k.Step, k.Help, k.Quit)
+	return hints(m.width, top, k.Open, k.Back, turn, k.Expand, k.FilterAll, k.FilterFiles, k.FilterCommit, k.FilterAgent, k.Step, k.Help, k.Quit)
 }
 
 // renderHelp lists keys and labels; the help screen scrolls when they do
@@ -679,14 +679,16 @@ func (m *Model) renderHelp() []string {
 		{"↑↓ jk", "move, or scroll a detail screen"},
 		{"tab", "switch between projects and timeline"},
 		{"enter", "open worktree / change / commit / agent turn"},
-		{"esc", "back; the list returns to live unless paused with f"},
+		{"pgup/dn", "page up / down the timeline (also ctrl+u / ctrl+d)"},
+		{"g home", "newest row: live again, its new rows caught up"},
+		{"G end", "oldest row"},
+		{"esc", "back; the list keeps the row you had selected"},
 		{"space", "expand a grouped change"},
 		{"1 2 3 4", "timeline filter: all / files / commits / agent work"},
 		{"i", "agent turn a change or commit happened during"},
-		{"f", "follow live / pause / catch up on new events"},
-		{"g home", "newest row, following again"},
-		{"", "moving off the newest row pauses; ↑ to the top, g or f resumes,"},
-		{"", "and so does 8 s without moving in the list (not after f)"},
+		{"f", "newest row; from projects, the newest new event anywhere"},
+		{"", "on the newest row the list is live and follows new rows;"},
+		{"", "on any other row it stays put and new rows show as ↑ N new"},
 		{"n p", "next / previous file"},
 		{"+ -", "more / less diff context"},
 		{"r", "mark this file version reviewed (newer stay unread)"},

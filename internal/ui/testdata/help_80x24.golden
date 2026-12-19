@@ -3,14 +3,16 @@ HELP
   ↑↓ jk    move, or scroll a detail screen                                      
   tab      switch between projects and timeline                                 
   enter    open worktree / change / commit / agent turn                         
-  esc      back; the list returns to live unless paused with f                  
+  pgup/dn  page up / down the timeline (also ctrl+u / ctrl+d)                   
+  g home   newest row: live again, its new rows caught up                       
+  G end    oldest row                                                           
+  esc      back; the list keeps the row you had selected                        
   space    expand a grouped change                                              
   1 2 3 4  timeline filter: all / files / commits / agent work                  
   i        agent turn a change or commit happened during                        
-  f        follow live / pause / catch up on new events                         
-  g home   newest row, following again                                          
-           moving off the newest row pauses; ↑ to the top, g or f resumes,      
-           and so does 8 s without moving in the list (not after f)             
+  f        newest row; from projects, the newest new event anywhere             
+           on the newest row the list is live and follows new rows;             
+           on any other row it stays put and new rows show as ↑ N new           
   n p      next / previous file                                                 
   + -      more / less diff context                                             
   r        mark this file version reviewed (newer stay unread)                  
@@ -18,7 +20,5 @@ HELP
   .        inject the next scripted event (demo)                                
   ?        close help                                                           
   q        quit                                                                 
-  labels: [N to review] [unseen commit] [dirty at start] [new worktree] [active…
-  source: (reported·claude) the agent reported it · (observed) git only         
 READING (new events held) · script 0/2                                          
 esc back  ↓/j down  q quit                                                      

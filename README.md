@@ -122,11 +122,12 @@ what else changed during it), `i` on a change for the turn it happened during.
 
 ## Keys
 
-`↑↓`/`jk` move, `g`/`home` newest row, `tab` switch pane, `enter` open, `esc` back,
+`↑↓`/`jk` move, `pgup`/`pgdn` (`ctrl+u`/`ctrl+d`) page, `g`/`home` newest row, `G`/`end` oldest
+row, `tab` switch pane, `enter` open, `esc` back (to the row you had selected),
 `space` expand, `1`–`4` timeline filters (all / files / commits / agent work), `i` agent turn of
-a change, `f` pause/resume/catch up (live is the default: moving off the newest row pauses
-until 8 s without moving in the list (only `↑↓`/`jk`/`space` restart the countdown) or `↑`/`g`
-back to it, esc from a detail screen returns live, and only a pause made with `f` lasts until `f`),
+a change, `f` newest row (from the projects pane: the newest new event in any worktree). On the
+newest row the timeline is live (`● LIVE`) and follows new rows; on any other row your row never
+moves and new rows above it show as `↑ N new · g newest`.
 `n`/`p` next/previous file, `+`/`-` context, `r` mark reviewed, `v` newest version of the file,
 `c` compare with the reviewed or prior version, `t` commit → timeline, `?` help, `q` quit.
 

@@ -26,23 +26,18 @@ func (m *Model) listKey(msg tea.KeyPressMsg) {
 		m.focus = paneOverview
 	case key.Matches(msg, k.Focus):
 		m.focusTimeline()
+	case key.Matches(msg, k.Follow) && m.focus == paneOverview:
+		m.follow()
 	case key.Matches(msg, k.Follow):
-		switch {
-		case !m.following:
-			m.follow()
-		case len(m.unacked) > 0:
-			m.catchUp()
-		default:
-			m.following, m.pausedByUser = false, true
-		}
+		m.goNewest()
 	case key.Matches(msg, k.FilterAll):
-		m.filter = filterAll
+		m.setFilter(filterAll)
 	case key.Matches(msg, k.FilterFiles):
-		m.toggleFilter(filterFiles)
+		m.setFilter(m.filter.toggled(filterFiles))
 	case key.Matches(msg, k.FilterCommit):
-		m.toggleFilter(filterCommits)
+		m.setFilter(m.filter.toggled(filterCommits))
 	case key.Matches(msg, k.FilterAgent):
-		m.toggleFilter(filterAgent)
+		m.setFilter(m.filter.toggled(filterAgent))
 	case m.focus == paneOverview:
 		m.overviewKey(msg)
 	default:
@@ -64,7 +59,7 @@ func (m *Model) overviewKey(msg tea.KeyPressMsg) {
 }
 
 // focusTimeline moves the focus to the timeline. A timeline with nothing
-// selected (paused, or the selected row filtered out) starts at its newest
+// selected (the selected row filtered out) starts at its newest
 // row, so enter opens something.
 func (m *Model) focusTimeline() {
 	m.focus = paneTimeline

@@ -14,6 +14,7 @@ type keyMap struct {
 	PrevFile, MoreContext, LessContext   key.Binding
 	Reviewed, Timeline, Step, Help, Quit key.Binding
 	Newer, Compare, Turn, Top            key.Binding
+	Bottom, PageUp, PageDown             key.Binding
 }
 
 func newKeyMap() keyMap {
@@ -31,7 +32,7 @@ func newKeyMap() keyMap {
 		FilterFiles:  b([]string{"2"}, "2", "files"),
 		FilterCommit: b([]string{"3"}, "3", "commits"),
 		FilterAgent:  b([]string{"4"}, "4", "agent"),
-		Follow:       b([]string{"f"}, "f", "follow/pause"),
+		Follow:       b([]string{"f"}, "f", "newest"),
 		NextFile:     b([]string{"n"}, "n", "next file"),
 		PrevFile:     b([]string{"p"}, "p", "prev file"),
 		MoreContext:  b([]string{"+", "="}, "+", "more context"),
@@ -45,6 +46,9 @@ func newKeyMap() keyMap {
 		Compare:      b([]string{"c"}, "c", "compare versions"),
 		Turn:         b([]string{"i"}, "i", "agent turn"),
 		Top:          b([]string{"g", "home"}, "g", "newest"),
+		Bottom:       b([]string{"G", "end"}, "G", "oldest"),
+		PageUp:       b([]string{"pgup", "ctrl+u"}, "pgup", "page up"),
+		PageDown:     b([]string{"pgdown", "ctrl+d"}, "pgdn", "page down"),
 	}
 }
 

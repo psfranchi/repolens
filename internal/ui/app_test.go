@@ -30,10 +30,10 @@ func body(m *Model) string {
 	return strings.Join(lines, "\n")
 }
 
-// Paused with f, esc from a detail screen restores the list as it was.
+// Esc from a detail screen restores the list as it was.
 func TestEscRestoresSelectionAndScroll(t *testing.T) {
 	m := newJourney(t, 80, 9) // timeline shows 4 of 5 entries: it must scroll
-	press(m, "j", "enter", "f", "j", "j", "j", "j")
+	press(m, "j", "enter", "j", "j", "j", "j")
 	p := *m.pos(scenario.APIRateLimit)
 	if p.top == m.st.Timeline(scenario.APIRateLimit)[0].ID {
 		t.Fatal("setup: timeline did not scroll")
@@ -130,21 +130,21 @@ func TestMergeCommitLabelsParentComparison(t *testing.T) {
 	mustContain(t, m, "COMMIT 4e5f6a7", "[merge: compared with first parent 2d3e4f5]")
 }
 
-func TestPausedEventsBumpCounterThenCatchUp(t *testing.T) {
+func TestOlderRowEventsBumpCounterThenCatchUp(t *testing.T) {
 	m := newJourney(t, 140, 40)
-	press(m, "j", "enter", "f")
+	press(m, "j", "enter", "j")
 	cursor := m.pos(scenario.APIRateLimit).cursor
-	mustContain(t, m, "PAUSED")
 	press(m, ".", ".")
 	if m.pos(scenario.APIRateLimit).cursor != cursor {
-		t.Fatal("paused: cursor moved")
+		t.Fatal("older row: cursor moved")
 	}
-	mustContain(t, m, "2 new", "[1 new]", "↑1 more") // the new entry sits above, out of view
+	// The new entry sits above, out of view; the web commit is elsewhere.
+	mustContain(t, m, "↑ 1 new · g newest", "↑ 1 new · 1 new elsewhere", "[1 new]", "↑1 more")
 	press(m, "f")
-	if len(m.unacked) != 0 || m.pos(scenario.APIRateLimit).cursor != "rl-bucket-v2" {
+	if len(m.unacked) != 1 || m.pos(scenario.APIRateLimit).cursor != "rl-bucket-v2" {
 		t.Fatalf("catch up: unacked=%d cursor=%s", len(m.unacked), m.pos(scenario.APIRateLimit).cursor)
 	}
-	mustContain(t, m, "FOLLOWING")
+	mustContain(t, m, "● LIVE", "LIVE · 1 new elsewhere")
 }
 
 func TestFollowingMovesCursorOnSelectedWorktree(t *testing.T) {
@@ -209,9 +209,8 @@ func TestJourneyWalk(t *testing.T) {
 	// Overview: the active project and the dirty web file.
 	mustContain(t, m, "feat/rate-limit  3 to review", "[active]", "[dirty at start]", "[idle]", "[unseen commit]")
 
-	// Pause, then inspect an API diff while an agent commits to web and
-	// edits bucket.go.
-	press(m, "j", "enter", "f", "j", "enter")
+	// Inspect an API diff while an agent commits to web and edits bucket.go.
+	press(m, "j", "enter", "j", "enter")
 	if top := m.stack[len(m.stack)-1]; top.kind != screenDiff || top.files[top.idx] != scenario.VersionID(scenario.APIRateLimit, scenario.BucketPath, 1) {
 		t.Fatalf("expected bucket.go v1 diff, got %+v", top)
 	}
@@ -223,7 +222,7 @@ func TestJourneyWalk(t *testing.T) {
 
 	// On return the overview shows the new web commit and newer API version.
 	press(m, "esc", "esc")
-	mustContain(t, m, "[1 new] [unseen commit]", "[dirty at start]", "2 new")
+	mustContain(t, m, "[1 new] [unseen commit]", "[dirty at start]", "↑ 1 new · 1 new elsewhere")
 	press(m, "j")
 	mustContain(t, m, "NEW ", "a1b2c3d fix: validate")
 

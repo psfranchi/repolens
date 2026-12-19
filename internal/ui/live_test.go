@@ -151,7 +151,7 @@ func TestLiveCleanOnlyWithoutStatusAndUnread(t *testing.T) {
 
 func TestLiveUpdateKeepsCursorAndOpenDiff(t *testing.T) {
 	m, _ := newLive(t, 80, 24)
-	pressRun(m, "enter", "f", "enter") // alpha main timeline, paused → a.go diff
+	pressRun(m, "enter", "enter") // alpha main timeline, newest row → a.go diff
 	if len(m.stack) != 1 {
 		t.Fatal("diff not open")
 	}
@@ -182,7 +182,7 @@ func TestLiveFollowingMovesCursorLikeScript(t *testing.T) {
 	send(m, saveUpdate(liveWorktree(liveA, "alpha", "main", false), v2, "a#2"))
 	// a#2 saves a.go again right after a#1: one row (see shapeRows).
 	if m.rowOf(m.pos(liveA).cursor) != m.rowOf("a#2") || m.visible()[0].ID != m.pos(liveA).cursor || len(m.unacked) != 0 {
-		t.Fatalf("following: cursor %q unacked %v", m.pos(liveA).cursor, m.unacked)
+		t.Fatalf("live: cursor %q unacked %v", m.pos(liveA).cursor, m.unacked)
 	}
 	// A version changing state carries no activity: nothing moves or counts.
 	v2.State = model.Committed

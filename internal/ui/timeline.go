@@ -5,7 +5,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -43,13 +42,23 @@ func (f filter) keep(a model.Activity) bool {
 	return true
 }
 
-// toggleFilter switches to f, or back to all when f is already active.
-func (m *Model) toggleFilter(f filter) {
-	if m.filter == f {
-		m.filter = filterAll
-		return
+// toggled is f, or all when f is already active.
+func (cur filter) toggled(f filter) filter {
+	if cur == f {
+		return filterAll
 	}
+	return f
+}
+
+// setFilter changes the timeline filter. A live list stays live on the new
+// filter's newest row, caught up; otherwise the selected row is kept, even while the
+// filter hides it.
+func (m *Model) setFilter(f filter) {
+	live := m.atNewest()
 	m.filter = f
+	if live {
+		m.goNewest()
+	}
 }
 
 // visible returns the selected worktree's filtered timeline rows, newest
@@ -82,35 +91,47 @@ func (m *Model) timelineKey(msg tea.KeyPressMsg) {
 	list := m.visible()
 	p := m.pos(m.overview)
 	i := activityIndex(list, p.cursor)
-	// Following is being on the newest row: moving off it or opening a row
-	// pauses; coming back to it (↑, g/home, esc from a detail screen) or f
-	// resumes. Expanding the newest row and switching panes do not pause.
+	k := m.keys
+	page := max(1, m.bodyHeight()-3) // rows per page, one line of overlap
+	// Moving never changes what live means: the newest row is live, any
+	// other row stays put. Expanding, opening and switching panes do not
+	// move the cursor.
 	switch {
-	case key.Matches(msg, m.keys.Top) && len(list) > 0:
-		p.cursor, p.top = list[0].ID, list[0].ID
-		m.following = true
-	case (key.Matches(msg, m.keys.Up) || key.Matches(msg, m.keys.Down)) && i < 0 && len(list) > 0:
-		p.cursor = list[0].ID // nothing selected yet (paused): start at the top
-		m.following = true
-	case key.Matches(msg, m.keys.Up) && i > 0:
-		p.cursor = list[i-1].ID
-		m.following = i == 1
-	case key.Matches(msg, m.keys.Down) && i >= 0 && i < len(list)-1:
-		p.cursor = list[i+1].ID
-		m.following = false
-	case key.Matches(msg, m.keys.Back):
+	case len(list) > 0 && key.Matches(msg, k.Top):
+		m.goNewest()
+	case len(list) > 0 && key.Matches(msg, k.Bottom):
+		m.moveTo(list, len(list)-1)
+	case len(list) > 0 && i < 0 && (key.Matches(msg, k.Up) || key.Matches(msg, k.Down)):
+		m.moveTo(list, 0) // nothing selected yet: start at the top
+	case key.Matches(msg, k.Up) && i > 0:
+		m.moveTo(list, i-1)
+	case key.Matches(msg, k.Down) && i >= 0 && i < len(list)-1:
+		m.moveTo(list, i+1)
+	case len(list) > 0 && key.Matches(msg, k.PageUp):
+		m.moveTo(list, max(i-page, 0))
+	case len(list) > 0 && key.Matches(msg, k.PageDown):
+		m.moveTo(list, min(max(i, 0)+page, len(list)-1))
+	case key.Matches(msg, k.Back):
 		m.focus = paneOverview
-	case key.Matches(msg, m.keys.Expand) && i >= 0:
+	case key.Matches(msg, k.Expand) && i >= 0:
 		m.expanded[p.cursor] = !m.expanded[p.cursor]
-		if i > 0 {
-			m.following = false
-		}
-	case key.Matches(msg, m.keys.Open) && i >= 0:
-		m.following = false
+	case key.Matches(msg, k.Open) && i >= 0:
 		m.open(list[i])
-	case key.Matches(msg, m.keys.Turn) && i >= 0:
-		m.following = false
+	case key.Matches(msg, k.Turn) && i >= 0:
 		m.openInteraction(list[i])
+	}
+}
+
+// moveTo selects row i of list. The newest row is live (its worktree's new
+// rows caught up); any other row is marked seen as the cursor lands on it.
+func (m *Model) moveTo(list []model.Activity, i int) {
+	if i == 0 {
+		m.goNewest()
+		return
+	}
+	m.pos(m.overview).cursor = list[i].ID
+	for _, id := range m.rowMembers(list[i].ID) {
+		delete(m.unacked, id)
 	}
 }
 
@@ -473,8 +494,9 @@ func (m *Model) syncTimeline(w, h int) {
 		ids[i] = it.id
 	}
 	cur := indexOf(ids, p.cursor)
-	if cur < 0 && !m.following {
-		// Paused: passive updates never select anything; j/k or catch-up do.
+	if cur < 0 && p.cursor != "" {
+		// The selected row is hidden (filtered out): it is kept, never
+		// replaced by a passive update; j/k, g or f select again.
 		if indexOf(ids, p.top) < 0 {
 			p.top = ids[0]
 		}
@@ -503,17 +525,16 @@ func linesBetween(items []timelineItem, from, to int) int {
 	return n
 }
 
-// liveState labels the timeline header: live, or paused with what is held
-// and how the pause ends.
+// liveState labels the timeline header: live on the newest row, otherwise
+// how many new rows wait above the cursor and the way back to them.
 func (m *Model) liveState() string {
-	if m.following {
+	if m.atNewest() {
 		return styleGood.Render("● LIVE")
 	}
-	end := "f resume"
-	if !m.pausedByUser {
-		end = fmt.Sprintf("resumes in %ds", (m.resumeIn()+time.Second-1)/time.Second)
+	if rows, _ := m.newAbove(); rows > 0 {
+		return styleWarn.Render(fmt.Sprintf("↑ %d new · g newest", rows))
 	}
-	return styleWarn.Render(fmt.Sprintf("⏸ PAUSED · %d new · %s", len(m.unacked), end))
+	return styleDim.Render("g newest")
 }
 
 func (m *Model) renderTimeline(w, h int) []string {

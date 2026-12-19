@@ -1,5 +1,5 @@
 RepoLens  Thu 14:20:00  scenario: agents                                  ? help
-● TIMELINE shop / feat/cart                     ⏸ PAUSED · 0 new · resumes in 8s
+● TIMELINE shop / feat/cart                                             g newest
 HEAD c0ffee1 · ~/src/shop-cart · filter: all                                    
       14:14:10  agent   codex · turn 1 · 2 tools · 1 file reported · done       
 »     14:13:40  agent   claude · turn 3 · 5 tools · +1 subagent · done          
@@ -20,5 +20,5 @@ HEAD c0ffee1 · ~/src/shop-cart · filter: all
       14:12:31  save    cart/total.go v1                       (reported·claude)
                                                                                 
                                                                                 
-PAUSED · f resume · filter: all                                                 
-enter open  esc back  f follow  space expand  1 all in worktree  2 files  ? help
+filter: all                                                                     
+g newest  enter open  esc back  space expand  1 all in worktree  2 files  ? help
