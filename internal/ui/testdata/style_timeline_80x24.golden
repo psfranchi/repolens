@@ -1,5 +1,5 @@
 \e[1mRepoLens\e[m  Thu 14:20:00\e[2m  scenario: agents\e[m                                  ? help
-\e[1m● TIMELINE\e[m shop / feat/cart                    \e[1;33m⏸ PAUSED · 0 new · resumes in 15s\e[m
+\e[1m● TIMELINE\e[m shop / feat/cart                     \e[1;33m⏸ PAUSED · 0 new · resumes in 8s\e[m
 \e[2mHEAD c0ffee1 · ~/src/shop-cart · filter: all\e[m                                    
       14:14:10  \e[38;5;98magent\e[m   codex · turn 1 · 2 tools · 1 file reported · \e[38;5;28mrunning\e[m    
 \e[7m»     14:13:40  agent   claude · turn 3 · 7 tools · +1 subagent · done          \e[m

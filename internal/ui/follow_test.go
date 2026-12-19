@@ -48,8 +48,8 @@ func TestEscOnNewestRowResumes(t *testing.T) {
 	mustContain(t, m, "FOLLOWING")
 }
 
-// Live is the default: esc from a detail screen, or 15 s without a key
-// press, ends an implicit pause; only f pauses until the user resumes.
+// Live is the default: esc from a detail screen, or 8 s without moving in
+// the list, ends an implicit pause; only f pauses until the user resumes.
 
 func TestEscFromDetailReturnsLive(t *testing.T) {
 	m := newAgents(t, 80, 24)
@@ -87,34 +87,74 @@ func TestAutoResumeAfterIdle(t *testing.T) {
 	m := newAgents(t, 80, 24)
 	press(m, "j", "enter", "j") // off the newest row: implicit pause
 	m.Update(cartSave("cart-new", fixedNow.Add(-time.Minute)))
-	tick(m, 14*time.Second)
+	tick(m, 7*time.Second)
 	if m.following {
-		t.Fatal("resumed before 15 s")
+		t.Fatal("resumed before 8 s")
 	}
 	mustContain(t, m, "⏸ PAUSED · 1 new · resumes in 1s", "PAUSED · f resume")
-	tick(m, 15*time.Second)
+	tick(m, 8*time.Second)
 	if !m.following || len(m.unacked) != 0 {
-		t.Fatalf("following %v unacked %v, want live after 15 s idle", m.following, m.unacked)
+		t.Fatalf("following %v unacked %v, want live after 8 s idle", m.following, m.unacked)
 	}
 	cursorOn(t, m, "cart-new")
 	mustContain(t, m, "● LIVE")
 }
 
-func TestKeyPressResetsAutoResume(t *testing.T) {
-	m := newAgents(t, 80, 24)
-	press(m, "j", "enter", "j")
-	tick(m, 10*time.Second)
-	press(m, "j")
-	tick(m, 20*time.Second)
-	if m.following {
-		t.Fatal("resumed 10 s after a key press")
+// Only moving in the timeline (↑↓ jk, space) restarts the countdown.
+func TestMoveRestartsAutoResume(t *testing.T) {
+	for _, k := range []string{"j", "down", "space"} {
+		m := newAgents(t, 80, 24)
+		press(m, "j", "enter", "j")
+		tick(m, 5*time.Second)
+		press(m, k)
+		tick(m, 12*time.Second)
+		if m.following {
+			t.Fatalf("%s: resumed 7 s after moving", k)
+		}
+		mustContain(t, m, "resumes in 1s")
+		tick(m, 13*time.Second)
+		if !m.following {
+			t.Fatalf("%s: not resumed 8 s after moving", k)
+		}
+		cursorOn(t, m, m.visible()[0].ID)
 	}
-	mustContain(t, m, "resumes in 5s")
-	tick(m, 25*time.Second)
-	if !m.following {
-		t.Fatal("not resumed 15 s after the last key press")
+}
+
+func TestOtherKeysKeepAutoResumeCountdown(t *testing.T) {
+	cases := [][]string{{"tab"}, {"tab", "j"}, {"2"}, {"1"}, {"esc"}, {"?", "esc"}}
+	for _, keys := range cases {
+		m := newAgents(t, 80, 24)
+		press(m, "j", "enter", "j")
+		tick(m, 5*time.Second)
+		press(m, keys...)
+		if keys[0] == "?" {
+			if !m.following {
+				t.Fatalf("%v: esc from help should return live", keys)
+			}
+			continue
+		}
+		tick(m, 7*time.Second)
+		if m.following {
+			t.Fatalf("%v: resumed before 8 s", keys)
+		}
+		tick(m, 8*time.Second)
+		if !m.following {
+			t.Fatalf("%v: countdown restarted by a key that does not move in the timeline", keys)
+		}
 	}
-	cursorOn(t, m, m.visible()[0].ID)
+}
+
+// t from a commit pauses on the commit's row: a fresh countdown, however
+// long the commit was read.
+func TestCommitToTimelineStartsCountdown(t *testing.T) {
+	m := newJourney(t, 80, 24)
+	press(m, ".", ".", "j", "j", "enter", "enter")
+	m.Update(clockMsg(m.now.Add(time.Minute)))
+	press(m, "t")
+	if m.following || len(m.stack) != 0 {
+		t.Fatalf("following %v stack %d, want paused on the timeline", m.following, len(m.stack))
+	}
+	mustContain(t, m, "resumes in 8s")
 }
 
 func TestNoAutoResumeWhileReading(t *testing.T) {
@@ -150,7 +190,7 @@ func TestTimelineHeaderState(t *testing.T) {
 		want string
 	}{
 		{"live", nil, "● LIVE"},
-		{"implicit", []string{"j"}, "⏸ PAUSED · 0 new · resumes in 15s"},
+		{"implicit", []string{"j"}, "⏸ PAUSED · 0 new · resumes in 8s"},
 		{"explicit", []string{"f"}, "⏸ PAUSED · 0 new · f resume"},
 	}
 	for _, c := range cases {
@@ -233,7 +273,7 @@ func assertLiveOnCart(t *testing.T, m *Model) {
 
 func TestAutoResumeStaysOnSelectedWorktree(t *testing.T) {
 	m := pausedWithOtherWorktreeNewest(t, "j")
-	tick(m, 15*time.Second)
+	tick(m, 8*time.Second)
 	assertLiveOnCart(t, m)
 }
 

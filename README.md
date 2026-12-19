@@ -125,8 +125,8 @@ what else changed during it), `i` on a change for the turn it happened during.
 `↑↓`/`jk` move, `g`/`home` newest row, `tab` switch pane, `enter` open, `esc` back,
 `space` expand, `1`–`4` timeline filters (all / files / commits / agent work), `i` agent turn of
 a change, `f` pause/resume/catch up (live is the default: moving off the newest row pauses
-until 15 s without a key press or `↑`/`g` back to it, esc from a detail screen returns live, and
-only a pause made with `f` lasts until `f`),
+until 8 s without moving in the list (only `↑↓`/`jk`/`space` restart the countdown) or `↑`/`g`
+back to it, esc from a detail screen returns live, and only a pause made with `f` lasts until `f`),
 `n`/`p` next/previous file, `+`/`-` context, `r` mark reviewed, `v` newest version of the file,
 `c` compare with the reviewed or prior version, `t` commit → timeline, `?` help, `q` quit.
 

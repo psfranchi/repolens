@@ -17,9 +17,9 @@ import (
 )
 
 // autoResume is how long an implicit pause (moving off the newest row,
-// coming back from a commit) lasts without a key press before following
-// resumes. A pause with f lasts until the user resumes.
-const autoResume = 15 * time.Second
+// coming back from a commit) lasts without moving in the timeline before
+// following resumes. A pause with f lasts until the user resumes.
+const autoResume = 8 * time.Second
 
 // wideWidth is the width from which the overview and timeline sit side by side.
 const wideWidth = 100
@@ -104,7 +104,7 @@ type Model struct {
 	expanded      map[string]bool
 	following     bool
 	pausedByUser  bool                // paused with f: only f, g or ↑ to the newest row resume
-	lastKey       time.Time           // last key press, for autoResume
+	lastKey       time.Time           // last move in the timeline or start of a pause, for autoResume
 	unacked       map[string]bool     // activity IDs not yet seen by the reader
 	members       map[string][]string // merged timeline row ID → the activities it shows (see shapeRows)
 
@@ -205,8 +205,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case diffLoadedMsg:
 		m.diffLoaded(msg)
 	case tea.KeyPressMsg:
+		wasPaused, moving := m.pausedOnList(), m.timelineMove(msg)
 		cmd = m.handleKey(msg)
-		m.lastKey = m.now // after the key: a replay step (.) moves the clock
+		if moving || (!wasPaused && m.pausedOnList()) {
+			m.lastKey = m.now // after the key: a replay step (.) moves the clock
+		}
 	}
 	if m.following {
 		m.pausedByUser = false
@@ -253,6 +256,24 @@ func (m *Model) toNewest() {
 	if list := m.visible(); len(list) > 0 {
 		m.pos(m.overview).cursor = list[0].ID
 	}
+}
+
+// pausedOnList is an implicit pause on the overview/timeline screen, the
+// state autoResume ends.
+func (m *Model) pausedOnList() bool {
+	return len(m.stack) == 0 && !m.following && !m.pausedByUser
+}
+
+// timelineMove is a key that moves in the timeline (↑↓ jk, space): only these
+// restart the autoResume countdown. A replay step (.) does too: it moves the
+// clock, it is not the reader idling.
+func (m *Model) timelineMove(msg tea.KeyPressMsg) bool {
+	k := m.keys
+	if key.Matches(msg, k.Step) {
+		return true
+	}
+	return len(m.stack) == 0 && m.focus == paneTimeline &&
+		(key.Matches(msg, k.Up) || key.Matches(msg, k.Down) || key.Matches(msg, k.Expand))
 }
 
 // resumeIn is how long an implicit pause has left.
@@ -665,7 +686,7 @@ func (m *Model) renderHelp() []string {
 		{"f", "follow live / pause / catch up on new events"},
 		{"g home", "newest row, following again"},
 		{"", "moving off the newest row pauses; ↑ to the top, g or f resumes,"},
-		{"", "and so does 15 s without a key press (not after f)"},
+		{"", "and so does 8 s without moving in the list (not after f)"},
 		{"n p", "next / previous file"},
 		{"+ -", "more / less diff context"},
 		{"r", "mark this file version reviewed (newer stay unread)"},

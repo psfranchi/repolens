@@ -10,7 +10,7 @@ HELP
   f        follow live / pause / catch up on new events                         
   g home   newest row, following again                                          
            moving off the newest row pauses; ↑ to the top, g or f resumes,      
-           and so does 15 s without a key press (not after f)                   
+           and so does 8 s without moving in the list (not after f)             
   n p      next / previous file                                                 
   + -      more / less diff context                                             
   r        mark this file version reviewed (newer stay unread)                  
