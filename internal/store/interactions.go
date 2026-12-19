@@ -326,7 +326,7 @@ func (s *Store) linkTurns(ctx context.Context, w loadWT, cutoff int64, obs map[i
 // command summary names the operation, a description names none.
 func toolGitOp(summary string, verb, class sql.NullString) model.GitOp {
 	if !verb.Valid || !class.Valid {
-		return agent.GitOps(summary)
+		return agent.GitOps(summary, "") // no directory: by the words' shape
 	}
 	op := model.GitOp{Verb: verb.String, Class: model.GitClass(class.String)}
 	if !agent.ValidGitOp(op) {

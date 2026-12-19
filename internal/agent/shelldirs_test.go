@@ -2,6 +2,7 @@ package agent
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +31,19 @@ func TestShellDirs(t *testing.T) {
 		{"cat <<EOF > f\ncd /etc\nEOF", nil, nil},
 		{"(cd /p/sub && make) | tee log", []string{"/p/sub"}, nil},
 		{"git commit -m 'cd /x'", nil, nil},
+		// the shared front-end (review v0.1.2 #9)
+		{"sudo git -C /p/other reset --hard", []string{"/p/other"}, nil},
+		{"/usr/bin/git -C /p/other log", []string{"/p/other"}, nil},
+		{"timeout 5 git -C /p/t fetch", []string{"/p/t"}, nil},
+		{"bash -c 'cd /p/other && make'", []string{"/p/other"}, nil},
+		{"bash -lc 'cd sub' && git -C x status", []string{"/p/repo/sub", "/p/repo/x"}, nil},
+		{"cat > f <<'EOF'\nx\nEOF\ncd /p/after", []string{"/p/after"}, nil},
+		{"git commit -m \"$(cat <<'EOF'\nsay \"hi\n\ncd /etc\nEOF\n)\"", nil, nil},
+		{"cd $X && git -C rel status", nil, nil},
+		{"cd $X && git -C /abs status && cd /p/y && git -C z status", []string{"/abs", "/p/y", "/p/y/z"}, nil},
+		{"cd /p/" + strings.Repeat("d/", 70) + " && git -C sub status", nil, nil},
+		{"git worktree add --lock --reason why ../repo.feat", nil, []WorktreeAdd{{Path: "/p/repo.feat", From: "/p/repo"}}},
+		{"for d in a b; do git -C /p/$d pull; done", nil, nil},
 	}
 	for _, tc := range tests {
 		dirs, adds := ShellDirs(tc.cmd, cwd)

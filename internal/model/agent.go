@@ -87,15 +87,18 @@ const (
 	GitDiscard GitClass = "discard" // can lose work: reset --hard, checkout/restore of paths, clean, stash drop, branch -d
 )
 
-// Severity orders classes: 0 none, 1 plain, 2 history, 3 rewrite or discard.
+// Severity orders classes: 0 none, 1 plain, 2 history, 3 rewrite, 4
+// discard (lost work outranks changed commits).
 func (c GitClass) Severity() int {
 	switch c {
 	case GitPlain:
 		return 1
 	case GitHistory:
 		return 2
-	case GitRewrite, GitDiscard:
+	case GitRewrite:
 		return 3
+	case GitDiscard:
+		return 4
 	}
 	return 0
 }

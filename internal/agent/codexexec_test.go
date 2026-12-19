@@ -225,3 +225,21 @@ func TestCodexExecTurnNamespacePerInvocation(t *testing.T) {
 		t.Fatalf("resumed thread reused a turn key: %v", keys)
 	}
 }
+
+// TestCodexExecShellDirs: an exec stream's shell commands record their
+// directories like the hooks' (review v0.1.2 #9).
+func TestCodexExecShellDirs(t *testing.T) {
+	p := NewCodexExecStream("/repo", Options{})
+	p.Line([]byte(`{"type":"thread.started","thread_id":"t"}`), recv)
+	p.Line([]byte(`{"type":"turn.started"}`), recv)
+	cmd := `{"id":"c","type":"command_execution","command":"bash -lc 'cd ../repo.wt && git worktree add ../x'"`
+	p.Line([]byte(`{"type":"item.started","item":`+cmd+`}}`), recv)
+	evs := p.Line([]byte(`{"type":"item.completed","item":`+cmd+`,"exit_code":0}}`), recv)
+	if len(evs) != 1 {
+		t.Fatalf("emitted %+v", evs)
+	}
+	e := evs[0]
+	if !reflect.DeepEqual(e.Dirs, []string{"/repo.wt"}) || !reflect.DeepEqual(e.NewWorktrees, []WorktreeAdd{{Path: "/x", From: "/repo.wt"}}) {
+		t.Errorf("dirs %q, worktrees %+v", e.Dirs, e.NewWorktrees)
+	}
+}

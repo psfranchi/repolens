@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -110,5 +111,24 @@ func TestScopeDirBounds(t *testing.T) {
 	scopeEvent(agent.Roots{{Path: "/w/repo"}}, &ev)
 	if !reflect.DeepEqual(ev.Dirs, []string{"/w/repo/ok"}) || ev.NewWorktrees != nil {
 		t.Errorf("dirs %q, worktrees %+v", ev.Dirs, ev.NewWorktrees)
+	}
+}
+
+// BenchmarkScopeLoop: scoping the symlink-loop command of
+// TestScopeSymlinkLoopBounded, and an ordinary one.
+func BenchmarkScopeLoop(b *testing.B) {
+	root := b.TempDir()
+	if err := os.Symlink(".", filepath.Join(root, "l")); err != nil {
+		b.Skip("no symlinks:", err)
+	}
+	roots := agent.Roots{{Path: root}}
+	for name, cmd := range map[string]string{"loop": loopCommand(240), "ordinary": "cd l && git -C .. status && git worktree add ../wt"} {
+		dirs, adds := agent.ShellDirs(cmd, root)
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				ev := agent.Event{Cwd: root, Dirs: slices.Clone(dirs), NewWorktrees: slices.Clone(adds)}
+				scopeEvent(roots, &ev)
+			}
+		})
 	}
 }
