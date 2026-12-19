@@ -58,11 +58,14 @@ func (r Roots) Resolve(p string) (Root, string, bool) {
 		return Root{}, "", false
 	}
 	p = filepath.Clean(p)
-	cp := canonical(p)
-	if root, _, ok := r.longest(p, func(root Root) string { return filepath.Clean(root.Path) }); ok && inside(canonical(root.Path), cp) {
+	cp, ok := canonical(p)
+	if !ok {
+		return Root{}, "", false // a symlink loop: nothing there
+	}
+	if root, _, ok := r.longest(p, func(root Root) string { return filepath.Clean(root.Path) }); ok && inside(canonicalOr(root.Path), cp) {
 		return root, p, true
 	}
-	if root, rp, ok := r.longest(cp, func(root Root) string { return canonical(root.Path) }); ok {
+	if root, rp, ok := r.longest(cp, func(root Root) string { return canonicalOr(root.Path) }); ok {
 		return root, under(root.Path, cp[len(rp):]), true
 	}
 	return r.sameDir(cp)
@@ -112,19 +115,75 @@ func under(root, rest string) string {
 	return filepath.Clean(root + string(filepath.Separator) + rest)
 }
 
-// canonical is p with symlinks resolved as far as it exists: its longest
-// existing ancestor resolved, the rest appended (a deleted file's path
-// still resolves).
-func canonical(p string) string {
+// maxLinks bounds the symlinks canonical follows for one path, like the
+// kernel's limit: past it the path does not resolve (ELOOP).
+const maxLinks = 40
+
+// canonical is p with symlinks resolved as far as it exists: one forward
+// walk that resolves each existing component (at most maxLinks links in
+// all) and appends the rest from the first missing one (a deleted file's
+// path still resolves). ok is false when p takes more links than that (a
+// loop): it names nothing the shell could enter. A relative p is cleaned
+// only.
+func canonical(p string) (string, bool) {
 	p = filepath.Clean(p)
-	for a := p; ; a = filepath.Dir(a) {
-		if real, err := filepath.EvalSymlinks(a); err == nil {
-			return filepath.Clean(real + string(filepath.Separator) + p[len(a):])
+	vol := filepath.VolumeName(p)
+	if !filepath.IsAbs(p) {
+		return p, true
+	}
+	sep := string(filepath.Separator)
+	resolved := vol + sep
+	rest := splitPath(p[len(vol):])
+	links := 0
+	for len(rest) > 0 {
+		c := rest[0]
+		rest = rest[1:]
+		if c == ".." {
+			resolved = filepath.Dir(resolved)
+			continue
 		}
-		if filepath.Dir(a) == a {
-			return p
+		next := filepath.Join(resolved, c)
+		fi, err := os.Lstat(next)
+		if err != nil { // missing (or unreadable): the rest is lexical
+			return filepath.Join(append([]string{next}, rest...)...), true
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			resolved = next
+			continue
+		}
+		if links++; links > maxLinks {
+			return "", false
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return filepath.Join(append([]string{next}, rest...)...), true
+		}
+		if filepath.IsAbs(target) {
+			v := filepath.VolumeName(target)
+			resolved, target = v+sep, target[len(v):]
+		}
+		rest = append(splitPath(target), rest...)
+	}
+	return resolved, true
+}
+
+// splitPath is p's components without empty or "." ones.
+func splitPath(p string) []string {
+	var out []string
+	for _, c := range strings.FieldsFunc(p, func(r rune) bool { return os.IsPathSeparator(uint8(r)) }) {
+		if c != "." {
+			out = append(out, c)
 		}
 	}
+	return out
+}
+
+// canonicalOr is canonical(p), or p cleaned when it does not resolve.
+func canonicalOr(p string) string {
+	if c, ok := canonical(p); ok {
+		return c
+	}
+	return filepath.Clean(p)
 }
 
 // inside reports whether dir is root or below it.
@@ -189,3 +248,7 @@ func writeAtomic(file string, data []byte) error {
 	}
 	return err
 }
+
+// Canonical is p with its symlinks resolved as far as it exists (see
+// canonical); false for a symlink loop.
+func Canonical(p string) (string, bool) { return canonical(p) }

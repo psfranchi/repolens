@@ -102,3 +102,29 @@ func TestWriteRootsKeepsLivePID(t *testing.T) {
 		t.Fatalf("roots %+v, want %+v", got, want)
 	}
 }
+
+// TestCanonicalLinkBudget: canonical resolves links in one forward walk
+// and gives up past maxLinks (a loop), like the kernel's ELOOP.
+func TestCanonicalLinkBudget(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Symlink(".", filepath.Join(root, "l")); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	real, _ := filepath.EvalSymlinks(root)
+	links := func(n int) string { return filepath.Join(root, strings.Repeat("l/", n)) }
+	if got, ok := canonical(links(5) + "/gone/x"); !ok || got != filepath.Join(real, "gone", "x") {
+		t.Errorf("5 links: %q, %v", got, ok)
+	}
+	if got, ok := canonical(links(maxLinks)); !ok || got != real {
+		t.Errorf("%d links: %q, %v", maxLinks, got, ok)
+	}
+	if got, ok := canonical(links(maxLinks + 1)); ok {
+		t.Errorf("%d links resolved to %q", maxLinks+1, got)
+	}
+	if _, _, ok := (Roots{{Path: root}}).Resolve(links(maxLinks + 1)); ok {
+		t.Error("a path past the link budget resolved into the root")
+	}
+	if got, ok := canonical(filepath.Join(root, "a", "..", "b")); !ok || got != filepath.Join(real, "b") {
+		t.Errorf("dotdot: %q", got)
+	}
+}

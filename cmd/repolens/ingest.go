@@ -229,13 +229,24 @@ func (in ingestInput) countUnrooted(n int) {
 // monitor knows). Returns how many paths it dropped.
 func (in ingestInput) scope(ev *agent.Event) int { return scopeEvent(in.roots, ev) }
 
+// scopeBudget bounds the time one event's scoping takes: past it the
+// paths and directories not resolved yet are dropped, and the event is
+// still written (its tool call and git operation are always recorded).
+var scopeBudget = 100 * time.Millisecond
+
 // scopeEvent is scope against roots.
 func scopeEvent(roots agent.Roots, ev *agent.Event) int {
+	deadline := time.Now().Add(scopeBudget)
+	late := func() bool { return !time.Now().Before(deadline) }
 	if _, cwd, ok := roots.Resolve(ev.Cwd); ok {
 		ev.Cwd = cwd
 	}
 	kept, dropped := ev.Paths[:0], 0
 	for _, p := range ev.Paths {
+		if late() {
+			dropped++
+			continue
+		}
 		_, path, ok := roots.Resolve(p.Path)
 		if !ok {
 			dropped++
@@ -255,17 +266,23 @@ func scopeEvent(roots agent.Roots, ev *agent.Event) int {
 		kept = nil
 	}
 	ev.Paths = kept
-	scopeDirs(roots, ev)
+	scopeDirs(roots, ev, late)
 	return dropped
 }
 
 // scopeDirs keeps the shell directories inside a monitored checkout, and
 // the worktrees a command created from one (`git worktree add` in a
 // monitored checkout makes a worktree of its repository, monitored once
-// listed); the rest are dropped. Kept ones are spelled under their root.
-func scopeDirs(roots agent.Roots, ev *agent.Event) {
+// listed); the rest, those out of bounds (agent.DirInBounds) and those
+// left when late reports the budget spent, are dropped. Kept ones are
+// spelled under their root; a new worktree outside the roots is spelled
+// with its symlinks resolved.
+func scopeDirs(roots agent.Roots, ev *agent.Event, late func() bool) {
 	var dirs []string
 	for _, d := range ev.Dirs {
+		if !agent.DirInBounds(d) || late() {
+			continue
+		}
 		if _, p, ok := roots.Resolve(d); ok {
 			dirs = append(dirs, p)
 		}
@@ -273,10 +290,15 @@ func scopeDirs(roots agent.Roots, ev *agent.Event) {
 	ev.Dirs = dirs
 	var adds []agent.WorktreeAdd
 	for _, a := range ev.NewWorktrees {
+		if !agent.DirInBounds(a.Path) || !agent.DirInBounds(a.From) || late() {
+			continue
+		}
 		if _, p, ok := roots.Resolve(a.Path); ok {
 			adds = append(adds, agent.WorktreeAdd{Path: p})
 		} else if _, from, ok := roots.Resolve(a.From); ok {
-			adds = append(adds, agent.WorktreeAdd{Path: a.Path, From: from})
+			if real, ok := agent.Canonical(a.Path); ok {
+				adds = append(adds, agent.WorktreeAdd{Path: real, From: from})
+			}
 		}
 	}
 	ev.NewWorktrees = adds

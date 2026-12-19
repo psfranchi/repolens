@@ -22,6 +22,19 @@ type WorktreeAdd struct {
 // maxDirs bounds the directories kept of one command.
 const maxDirs = 16
 
+// Bounds of a shell directory: a deeper or longer one is dropped (and the
+// command's later relative paths with it), so resolving it stays cheap.
+const (
+	maxDirBytes = 1024
+	maxDirDepth = 64
+)
+
+// DirInBounds reports a shell directory short enough to resolve: at most
+// maxDirBytes long and maxDirDepth components deep.
+func DirInBounds(p string) bool {
+	return len(p) <= maxDirBytes && strings.Count(filepath.ToSlash(p), "/") <= maxDirDepth
+}
+
 // ShellDirs reads the directories cmd works in: `cd` / `pushd` targets and
 // `git -C` directories (dirs), and the checkouts `git worktree add`
 // creates (adds). Relative paths are resolved against cwd as the command
@@ -124,7 +137,8 @@ func resolveWord(cur, w string) (string, bool) {
 	if !filepath.IsAbs(w) {
 		w = filepath.Join(cur, w)
 	}
-	return filepath.Clean(w), true
+	w = filepath.Clean(w)
+	return w, DirInBounds(w)
 }
 
 // isAssignment reports a leading `NAME=value` word.
