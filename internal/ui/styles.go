@@ -118,11 +118,18 @@ func fit(s string, w int) string {
 	return s
 }
 
-// selectRow renders a row as plain reverse-video text so nested styles do not
-// break the highlight.
+// selectRow renders the focused pane's selected row as plain reverse-video
+// text so nested styles do not break the highlight. Its marker becomes
+// focusMarker, so the focus shows without reverse video too (NO_COLOR).
 func selectRow(s string, w int) string {
-	return styleSelected.Render(fit(ansi.Strip(s), w))
+	return styleSelected.Render(fit(strings.Replace(ansi.Strip(s), selectMarker, focusMarker, 1), w))
 }
+
+// Row markers: the selected row of each pane, and of the focused one.
+const (
+	selectMarker = "▸ "
+	focusMarker  = "» "
+)
 
 // spread places left and right on one line of width w, right-aligned.
 func spread(left, right string, w int) string {

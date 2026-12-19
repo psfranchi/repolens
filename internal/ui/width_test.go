@@ -147,3 +147,20 @@ func TestToolStatusSurvivesTruncation(t *testing.T) {
 		}
 	}
 }
+
+// An activity of many files names only those that could fit and marks the
+// rest (review v0.1.2 #13).
+func TestFilesWhatCapsList(t *testing.T) {
+	m := New(Config{State: &model.State{}})
+	files := make([]string, 5000)
+	for i := range files {
+		files[i] = fmt.Sprintf("dir%d/f.go", i)
+	}
+	got := ansi.Strip(m.filesWhat(model.Activity{Files: files}, 60))
+	if !strings.HasPrefix(got, "5000 files: ") || !strings.HasSuffix(got, ", …") || strings.Count(got, ",") > 22 {
+		t.Errorf("%q", got)
+	}
+	if got := ansi.Strip(m.filesWhat(model.Activity{Files: []string{"a.go", "b.go"}}, 60)); got != "2 files: a.go, b.go" {
+		t.Errorf("%q", got)
+	}
+}

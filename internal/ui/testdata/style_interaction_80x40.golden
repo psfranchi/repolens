@@ -8,7 +8,7 @@ response Added cart/total.go, used it in cart.go, removed util/legacy.go and
 \e[2msubagent result received 14:13:42\e[m                                               
                                                                                 
 \e[1mREPORTED FILES (2)\e[2m · enter: diff\e[m\e[m                                                
-\e[7m▸ add     cart/total.go                                                         \e[m
+\e[7m» add     cart/total.go                                                         \e[m
   \e[1;38;5;31mupdate\e[m  \e[2mcart/\e[mcart.go                                                          
                                                                                 
 \e[1mALSO CHANGED DURING THIS TURN\e[m                                                   

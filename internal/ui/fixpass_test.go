@@ -28,9 +28,9 @@ func TestFollowingFilteredOutEventKeepsCursorAndCounts(t *testing.T) {
 func TestExpandedActivityRendersPartiallyInShortTimeline(t *testing.T) {
 	m := newJourney(t, 80, 9) // four timeline body rows
 	press(m, "j", "enter", "j", "space", "k")
-	mustContain(t, m, "▸     14:10:20  agent", "14:08:50  save×6", "├── file     internal/ratelimit/bucket.go")
+	mustContain(t, m, "»     14:10:20  agent", "14:08:50  save×6", "├── file     internal/ratelimit/bucket.go")
 	press(m, "j")
-	mustContain(t, m, "▸     14:08:50  save×6")
+	mustContain(t, m, "»     14:08:50  save×6")
 }
 
 // pushManyFileCommit adds a 12-file commit to the API main worktree and opens
@@ -91,7 +91,7 @@ func TestPausedEmptyTimelineDoesNotSelectIncomingMatch(t *testing.T) {
 	if i := activityIndex(m.visible(), m.pos(scenario.WebMain).cursor); i >= 0 {
 		t.Errorf("paused: incoming activity got selected")
 	}
-	if strings.Contains(screenText(m), "▸ NEW") {
+	if strings.Contains(screenText(m), "▸ NEW") || strings.Contains(screenText(m), "» NEW") {
 		t.Errorf("paused: incoming activity rendered selected:\n%s", screenText(m))
 	}
 	press(m, "j") // navigation initializes the cursor

@@ -2,7 +2,7 @@
 \e[1m● TIMELINE\e[m shop / feat/cart                                                     
 \e[2mHEAD c0ffee1 · ~/src/shop-cart · filter: all\e[m                                    
       14:14:10  \e[38;5;98magent\e[m   codex · turn 1 · 2 tools · 1 file reported · \e[38;5;28mrunning\e[m    
-\e[7m▸     14:13:40  agent   claude · turn 3 · 7 tools · +1 subagent · done          \e[m
+\e[7m»     14:13:40  agent   claude · turn 3 · 7 tools · +1 subagent · done          \e[m
       \e[2m├── prompt   \e[mAdd a cart total helper with tests, remove the old legacy ut…
       \e[2m├── reported \e[m\e[2mcart/\e[mtotal.go \e[2madd\e[m                                            
       \e[2m├── reported \e[m\e[2mcart/\e[mcart.go \e[2mupdate\e[m                                          

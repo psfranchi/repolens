@@ -95,7 +95,7 @@ func (m *Model) overviewRows(w int) []overviewRow {
 func (m *Model) worktreeLines(wt model.Worktree, w int) []string {
 	marker := "  "
 	if wt.ID == m.overview {
-		marker = "▸ "
+		marker = selectMarker
 	}
 	review := styleGood.Render("clean")
 	if n := m.st.UnreadCount(wt.ID); n > 0 {

@@ -131,7 +131,8 @@ a change, `f` follow/pause/catch up (moving the cursor pauses following; `f` res
 Colours only speed scanning; text labels carry every meaning. Agent turns are violet, commits
 and git operations that add or share history amber (`↑` push, `↓` pull), failures and git
 operations that change commits or can lose work red (tagged `[rewrite]` / `[discard]`).
-`NO_COLOR=1` renders plain text.
+`NO_COLOR=1` renders plain text. The selected row of the focused pane is marked `»` (the
+other pane's `▸`).
 
 ## Privacy
 

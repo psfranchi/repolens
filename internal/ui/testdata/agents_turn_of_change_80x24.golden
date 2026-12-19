@@ -4,7 +4,7 @@ done · 14:12:20–14:14:10 (1m50s) · session 019b-cod
 prompt   not stored (repolens agent-text shop on)                               
                                                                                 
 REPORTED FILES (1) · enter: diff                                                
-▸ update  cart/discount.go                                                      
+» update  cart/discount.go                                                      
                                                                                 
 ALSO CHANGED DURING THIS TURN                                                   
   go.sum                                                     (during 2 sessions)

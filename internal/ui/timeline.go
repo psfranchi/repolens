@@ -218,7 +218,7 @@ func (m *Model) timelineItems(w int) []timelineItem {
 func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 	marker := "  "
 	if selected {
-		marker = "▸ "
+		marker = selectMarker
 	}
 	if a.Type == model.ActivityGap {
 		line := marker + "    " + styleDim.Render(ansi.Truncate("── "+a.Summary+" "+strings.Repeat("─", w), max(w-6, 1), ""))
@@ -365,18 +365,27 @@ func (m *Model) activityWhat(a model.Activity, room int) string {
 // filesWhat describes an activity of several files, each with the
 // versions it produced: "2 files: docs/a.md v1, docs/b.md v3", with base
 // names when the paths do not fit room.
+// Only the files that could fit are named (each takes at least three
+// columns with its separator); "…" stands for the rest.
 func (m *Model) filesWhat(a model.Activity, room int) string {
+	files := a.Files
+	if n := max(room, 0)/3 + 1; len(files) > n {
+		files = files[:n]
+	}
 	join := func(name func(string) string) string {
-		parts := make([]string, len(a.Files))
-		for i, f := range a.Files {
+		parts := make([]string, len(files), len(files)+1)
+		for i, f := range files {
 			parts[i] = stylePath(name(f)) + styleDim.Render(m.versionsOf(a, f))
+		}
+		if len(files) < len(a.Files) {
+			parts = append(parts, "…")
 		}
 		return fmt.Sprintf("%d files: %s", len(a.Files), strings.Join(parts, ", "))
 	}
 	if s := join(displayPath); ansi.StringWidth(s) <= room {
 		return s
 	}
-	tails := uniqueTails(a.Files)
+	tails := uniqueTails(files)
 	return join(func(f string) string { return displayPath(tails[f]) })
 }
 

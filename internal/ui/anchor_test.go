@@ -18,11 +18,12 @@ import (
 // screenLines is the rendered view without color, one entry per line.
 func screenLines(m *Model) []string { return strings.Split(screenText(m), "\n") }
 
-// markerLine is the screen line of the first "▸" (the selected row).
+// markerLine is the screen line of the first selected row ("▸", or "»" in
+// the focused pane).
 func markerLine(t *testing.T, m *Model) int {
 	t.Helper()
 	for i, l := range screenLines(m) {
-		if strings.Contains(l, "▸") {
+		if strings.ContainsAny(l, "▸»") {
 			return i
 		}
 	}

@@ -159,6 +159,22 @@ func TestToolTextGitOps(t *testing.T) {
 	}
 }
 
+// The verb is coloured where the command names it, not where the same
+// word appears in its arguments (review v0.1.2 #13).
+func TestToolTextVerbPosition(t *testing.T) {
+	push := styleHistory.Bold(true).Render("push")
+	for _, c := range []struct{ summary, want string }{
+		{`git commit -m "push it" && git push`, `git commit -m "push it" && git ` + push},
+		{`git -c push.default=x -C ../wt push`, `git -c push.default=x -C ../wt ` + push},
+		{`git log --grep push`, `git ` + push + ` · git log --grep push`},
+	} {
+		got := gitSummary(c.summary, model.GitOp{Verb: "push", Class: model.GitHistory})
+		if got != c.want {
+			t.Errorf("%q: %q, want %q", c.summary, got, c.want)
+		}
+	}
+}
+
 // Kind words and turn states carry one meaning per colour: agent violet,
 // commits amber unless they rewrite history (amend: red, like resets and
 // rewrites), a switch bold only; running green, failed or interrupted red,
@@ -190,5 +206,16 @@ func TestKindAndStateStyles(t *testing.T) {
 	}
 	if got := withState("claude · turn 1 · runn…", model.TurnRunning); got != "claude · turn 1 · runn…" {
 		t.Errorf("a cut state is styled: %q", got)
+	}
+}
+
+// Without colour (no reverse video) the focused pane's selected row shows
+// "»", the other pane's "▸" (review v0.1.2 #13).
+func TestNoColorFocusMarker(t *testing.T) {
+	m := newColorAgents(t, 140, 40, true)
+	press(m, "j")
+	text := m.View().Content
+	if strings.Count(text, "» ") != 1 || !strings.Contains(text, "▸ ") {
+		t.Errorf("focus markers:\n%s", text)
 	}
 }

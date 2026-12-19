@@ -1,7 +1,7 @@
 RepoLens  Thu 14:20:00  scenario: journey             ? help
 ● PROJECTS                                                  
 api                                                         
-▸ main  clean                                         2h ago
+» main  clean                                         2h ago
     commit 4e5f6a7 Merge branch 'fix/timeout'               
   feat/rate-limit  3 to review                        9m ago
     [active] [linked] claude: Edit bucket_test.go: add tabl…

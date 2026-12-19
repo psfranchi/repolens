@@ -271,14 +271,47 @@ func gitSummary(summary string, op model.GitOp) string {
 // ghPRVerb is the verb of `gh pr merge` (agent.GitOps).
 const ghPRVerb = "pr merge"
 
-// verbIndex finds verb as whole words after the word tool in s; -1 when
-// absent.
+// verbIndex finds verb where a command names it: as the subcommand right
+// after the word tool and its options (`git -C dir push`), not as a word
+// further on (`git commit -m "push it"`); -1 when absent.
 func verbIndex(s, tool, verb string) int {
-	start := wordIndex(s, tool, 0)
-	if start < 0 {
-		return -1
+	for from := 0; ; {
+		t := wordIndex(s, tool, from)
+		if t < 0 {
+			return -1
+		}
+		i := skipOptions(s, t+len(tool))
+		if strings.HasPrefix(s[i:], verb) && (i+len(verb) == len(s) || strings.IndexByte(" \t'\";&|()", s[i+len(verb)]) >= 0) {
+			return i
+		}
+		from = t + len(tool)
 	}
-	return wordIndex(s, verb, start+len(tool))
+}
+
+// skipOptions is the index of the first word at or after i that is not
+// a git global option (-C and -c take the next word).
+func skipOptions(s string, i int) int {
+	word := func(i int) (int, string) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		j := i
+		for j < len(s) && s[j] != ' ' && s[j] != '\t' {
+			j++
+		}
+		return i, s[i:j]
+	}
+	for {
+		start, w := word(i)
+		if !strings.HasPrefix(w, "-") {
+			return start
+		}
+		i = start + len(w)
+		if w == "-C" || w == "-c" || w == "--git-dir" || w == "--work-tree" {
+			vs, v := word(i)
+			i = vs + len(v)
+		}
+	}
 }
 
 // wordIndex is the first index ≥ from of w in s between word boundaries
