@@ -205,8 +205,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case diffLoadedMsg:
 		m.diffLoaded(msg)
 	case tea.KeyPressMsg:
-		m.lastKey = m.now
 		cmd = m.handleKey(msg)
+		m.lastKey = m.now // after the key: a replay step (.) moves the clock
 	}
 	if m.following {
 		m.pausedByUser = false
@@ -227,11 +227,29 @@ func (m *Model) back() {
 	}
 }
 
-// resume follows live again: unseen events are caught up and the cursor
-// goes to the newest row.
+// resume follows live again on the worktree the user is looking at (an
+// automatic return: idle time, esc from a detail screen): its unseen events
+// shown in the timeline are caught up and the cursor goes to its newest row.
+// Events of other worktrees stay counted as new.
 func (m *Model) resume() {
 	m.following, m.pausedByUser = true, false
+	for id := range m.unacked {
+		if a, ok := m.st.Activity(id); ok && a.Worktree == m.overview && m.filter.keep(a) {
+			delete(m.unacked, id)
+		}
+	}
+	m.toNewest()
+}
+
+// follow is f while paused: follows live again and catches up everything,
+// jumping to the worktree with the newest unseen event.
+func (m *Model) follow() {
+	m.following, m.pausedByUser = true, false
 	m.catchUp()
+	m.toNewest()
+}
+
+func (m *Model) toNewest() {
 	if list := m.visible(); len(list) > 0 {
 		m.pos(m.overview).cursor = list[0].ID
 	}

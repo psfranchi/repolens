@@ -29,7 +29,7 @@ func (m *Model) listKey(msg tea.KeyPressMsg) {
 	case key.Matches(msg, k.Follow):
 		switch {
 		case !m.following:
-			m.resume()
+			m.follow()
 		case len(m.unacked) > 0:
 			m.catchUp()
 		default:

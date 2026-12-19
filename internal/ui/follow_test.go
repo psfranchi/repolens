@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/psfranchi/repolens/internal/model"
 	"github.com/psfranchi/repolens/internal/scenario"
 )
 
@@ -190,4 +191,66 @@ func TestExpandNewestRowKeepsFollowing(t *testing.T) {
 		t.Error("expanded row collapsed by a new row")
 	}
 	mustContain(t, m, "FOLLOWING")
+}
+
+// Automatic returns to live stay on the worktree the user is looking at;
+// only f may jump to another worktree's newest unseen event.
+
+// mainSave is a save in shop:main, the worktree not selected by "j enter".
+func mainSave(id string, at time.Time) model.Event {
+	return model.Event{Activity: model.Activity{ID: id, Worktree: scenario.ShopMain, Type: model.ActivitySave,
+		Source: model.SourceUnknown, Start: at, End: at, Saves: []time.Time{at}, Files: []string{"main/new.go"}}}
+}
+
+// pausedWithOtherWorktreeNewest pauses on shop:feat/cart (implicitly, or
+// with f) and adds a cart save, then a newer save in shop:main.
+func pausedWithOtherWorktreeNewest(t *testing.T, keys ...string) *Model {
+	t.Helper()
+	m := newAgents(t, 80, 24)
+	press(m, "j", "enter")
+	press(m, keys...)
+	if m.overview != scenario.ShopCart || m.following {
+		t.Fatalf("setup: worktree %q following %v", m.overview, m.following)
+	}
+	m.Update(cartSave("cart-new", fixedNow.Add(-2*time.Minute)))
+	m.Update(mainSave("main-new", fixedNow.Add(-time.Minute)))
+	return m
+}
+
+func assertLiveOnCart(t *testing.T, m *Model) {
+	t.Helper()
+	if !m.following || m.overview != scenario.ShopCart {
+		t.Fatalf("following %v worktree %q, want live on %q", m.following, m.overview, scenario.ShopCart)
+	}
+	cursorOn(t, m, "cart-new")
+	if len(m.unacked) != 1 || !m.unacked["main-new"] {
+		t.Fatalf("unacked %v, want only the other worktree's event", m.unacked)
+	}
+	if n := m.unackedIn(scenario.ShopMain); n != 1 {
+		t.Errorf("overview counts %d new in %s, want 1", n, scenario.ShopMain)
+	}
+}
+
+func TestAutoResumeStaysOnSelectedWorktree(t *testing.T) {
+	m := pausedWithOtherWorktreeNewest(t, "j")
+	tick(m, 15*time.Second)
+	assertLiveOnCart(t, m)
+}
+
+func TestEscFromDetailStaysOnSelectedWorktree(t *testing.T) {
+	m := pausedWithOtherWorktreeNewest(t, "j", "enter")
+	if len(m.stack) != 1 {
+		t.Fatal("setup: enter did not open a detail screen")
+	}
+	press(m, "esc")
+	assertLiveOnCart(t, m)
+}
+
+func TestFollowKeyCatchesUpAcrossWorktrees(t *testing.T) {
+	m := pausedWithOtherWorktreeNewest(t, "f")
+	press(m, "f")
+	if !m.following || m.overview != scenario.ShopMain || len(m.unacked) != 0 {
+		t.Fatalf("following %v worktree %q unacked %v, want caught up on %q", m.following, m.overview, m.unacked, scenario.ShopMain)
+	}
+	cursorOn(t, m, "main-new")
 }
