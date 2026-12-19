@@ -142,6 +142,8 @@ other pane's `▸`).
 | | |
 |---|---|
 | **Stored** | File versions and diffs of the changes RepoLens observes in monitored checkouts (bounded snapshots; files whose name matches the snapshot exclusions are not snapshotted, see below), commits, review marks, and agent metadata: session and turn ids, tool names, status, timings, reported paths inside monitored checkouts, a short redacted summary per tool call and its git operation (subcommand from a fixed list, and class) |
+| **Model name** | The model each agent session and turn ran on, when the agent says: Codex hooks name it on every event; for Claude, an interactive `SessionStart` names it, and at each `Stop` ingest reads the `model` field of the turn's last assistant message from the end of the session transcript (at most 256 KiB, nothing else of it kept). A name only (`claude-sonnet-4-5-…`, `gpt-5.2`, `qwen3:32b`), never prompts or responses |
+| **Local model calls** | A tool call that ran a model on this machine (`ollama run\|chat\|generate`, a `curl`/`wget`/HTTPie request to Ollama's port 11434 on localhost, an Ollama MCP tool): the provider (`ollama`) and the model name when the command or tool input names it literally. Never the prompt, the request body or the URL |
 | **Not stored** | Agent file contents, edit strings, patch bodies, command output, reported paths outside monitored checkouts, anything from checkouts that are not monitored |
 | **Opt-in** | Prompt and response text, per repository: `repolens add --agent-text <path>` or `repolens agent-text <path> on` (redacted, at most 4 KiB each) |
 | **Purge** | `repolens purge --older-than 30d`, `--repo <path\|name>` or `--all` (dry run unless `--yes`); `repolens remove --purge --yes <path>`. `--all` also deletes agent events still queued in the spool and its quarantine; `--older-than` and `--repo` cover the database only (queued events are stored at the next monitor start and can be purged then). History older than 30 days is pruned automatically |
@@ -296,6 +298,9 @@ again only events without that mark (queued by an older build, or written by han
   is never shown), and a summary per tool call: the first line of a shell command (nothing after
   a `<<` heredoc) or the agent's own description of it, or the first line of an error, cut short
   and redacted.
+- **Models:** each turn's model (turn rows read `claude (sonnet-4-5) · turn 3`), and local model
+  calls tagged on their tool line, `[ollama qwen3:32b]`, and counted per turn (`· 1 local`); names
+  only, see [Privacy](#privacy).
 - **Never stored:** file contents, edit strings, patch bodies, command output, and reported paths
   outside your checkouts (for example `~/.ssh/config`).
 - **Prompt and response text is opt-in** per repository: `repolens add --agent-text <repo>` or

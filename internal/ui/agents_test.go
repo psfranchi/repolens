@@ -34,6 +34,8 @@ func TestAgentsGoldenViews(t *testing.T) {
 		{"agents_interaction", []string{"j", "enter", "j", "enter"}},
 		{"agents_turn_of_change", []string{"j", "enter", "j", "j", "j", "j", "i", "n"}},
 		{"agents_reported_diff", []string{"j", "enter", "j", "enter", "j", "enter"}},
+		{"agents_local", []string{"j", "enter", "space"}},
+		{"agents_local_interaction", []string{"j", "enter", "enter"}},
 	}
 	for _, sc := range screens {
 		for _, sz := range [][2]int{{80, 24}, {140, 40}, {230, 40}} {

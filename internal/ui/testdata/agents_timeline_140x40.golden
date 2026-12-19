@@ -1,7 +1,7 @@
 RepoLens  Thu 14:20:00  scenario: agents                                                                                              ? help
 ○ PROJECTS                                               │ ● TIMELINE shop / feat/cart                                              g newest
 shop                                                     │ HEAD c0ffee1 · ~/src/shop-cart · filter: all                                     
-  main  2 to review                               2m ago │       14:14:10  agent   codex · turn 1 · 2 tools · 1 file reported · done        
+  main  2 to review                               2m ago │       14:14:10  agent   codex (gpt-5.2) · turn 1 · 3 tools · 1 local · done      
     [active] save README.md                              │ »     14:13:40  agent   claude · turn 3 · 5 tools · +1 subagent · done           
 ▸ feat/cart  2 to review                          5m ago │       ├── prompt   Add a cart total helper with tests, remove the old legacy uti…
     [active] [linked] codex · turn 1 · done              │       ├── reported cart/total.go add                                             

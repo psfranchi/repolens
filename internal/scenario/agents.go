@@ -51,7 +51,7 @@ func Agents(now time.Time) Scenario {
 	}}}
 
 	claude := model.Interaction{ID: ClaudeTurn, Provider: model.SourceClaude, SessionID: ClaudeSession, Seq: 3,
-		Agent: "builder", State: model.TurnDone, Start: at("14:12:05"), End: at("14:13:40"),
+		Agent: "builder", Model: "claude-sonnet-4-5-20250929", State: model.TurnDone, Start: at("14:12:05"), End: at("14:13:40"),
 		Prompt:   "Add a cart total helper with tests, remove the old legacy util and commit.",
 		Response: "Added cart/total.go, used it in cart.go, removed util/legacy.go and committed c0ffee1.",
 		Tools: []model.ToolCall{
@@ -75,11 +75,14 @@ func Agents(now time.Time) Scenario {
 	// continuation turn without tools (hidden from the timeline).
 	resumed := model.Interaction{ID: ResumedTurn, Provider: model.SourceClaude, SessionID: ClaudeSession, Seq: 4,
 		Continuation: true, State: model.TurnDone, Start: at("14:13:41"), End: at("14:13:42")}
+	// Codex asked a local model (Ollama) to review its patch.
 	codex := model.Interaction{ID: CodexTurn, Provider: model.SourceCodex, SessionID: CodexSession, Seq: 1,
-		State: model.TurnDone, Start: at("14:12:20"), End: at("14:14:10"),
+		Model: "gpt-5.2", State: model.TurnDone, Start: at("14:12:20"), End: at("14:14:10"),
 		Tools: []model.ToolCall{
 			{At: at("14:12:40"), Tool: "apply_patch", Status: "completed",
 				Paths: []model.ReportedFile{{Worktree: ShopCart, Path: "cart/discount.go", Op: "update"}}},
+			{At: at("14:13:00"), Tool: "Bash", Summary: `ollama run qwen3:32b "review cart/discount.go"`, Status: "completed",
+				ExitCode: exit(0), LocalLLM: model.LocalLLM{Provider: "ollama", Model: "qwen3:32b"}},
 			{At: at("14:13:55"), Tool: "shell", Summary: "go build ./...", Status: "failed", ExitCode: exit(1)},
 		},
 		Reported: []model.ReportedFile{{Worktree: ShopCart, Path: "cart/discount.go", Op: "update"}},

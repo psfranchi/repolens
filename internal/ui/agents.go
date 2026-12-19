@@ -98,6 +98,60 @@ func turnTitle(it model.Interaction) string {
 	return t
 }
 
+// turnHead is turnTitle with the turn's model: "claude (sonnet-4-5) ·
+// turn 3" (see shortModel).
+func turnHead(it model.Interaction) string {
+	m := shortModel(it.Provider, it.Model)
+	if m == "" {
+		return turnTitle(it)
+	}
+	t := fmt.Sprintf("%s (%s) · turn %d", it.Provider, m, it.Seq)
+	if it.Continuation {
+		t += " (resumed)"
+	}
+	return t
+}
+
+// shortModel is a model name as a turn row shows it: Anthropic's
+// "claude-" prefix and release date cut ("claude-sonnet-4-5-20250929" →
+// "sonnet-4-5"); any other name as it is ("gpt-5.2", "qwen3:32b"); empty
+// when unknown or the provider's own name.
+func shortModel(provider model.Source, name string) string {
+	s := strings.TrimPrefix(name, "claude-")
+	if i := strings.LastIndexByte(s, '-'); s != name && i > 0 && len(s)-i-1 == 8 && strings.Trim(s[i+1:], "0123456789") == "" {
+		s = s[:i]
+	}
+	if s == "" || s == string(provider) {
+		return ""
+	}
+	return s
+}
+
+// localCalls counts the turn's local model calls (all its agents').
+func localCalls(it model.Interaction) int {
+	n := 0
+	for _, tc := range it.Tools {
+		if tc.LocalLLM.Provider != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// localTag is a tool's local model call as a label, "[ollama qwen3:32b]"
+// (or "[ollama]" when the model is unknown), violet: it is agent work run
+// on this machine. Empty for none.
+func localTag(l model.LocalLLM) string {
+	if l.Provider == "" {
+		return ""
+	}
+	t := l.Provider
+	if l.Model != "" {
+		t += " " + l.Model
+	}
+	return label(styleAgentKind, t)
+}
+
 // agentLabel names who ran the turn: the main agent's type, else (turns
 // recorded without subagent runs) its subagents' ("→ reviewer"). A main
 // agent without a type of its own reports the provider ("claude"), which
@@ -113,10 +167,11 @@ func agentLabel(it model.Interaction) string {
 }
 
 // turnSummary describes a turn in one line of at most room cells:
-// "claude · turn 3 · builder · 5 tools · +2 subagents · 2 files reported ·
-// done" (tools of the main agent; subagents have rows of their own). The
-// label goes first when it does not fit, then the counts; the state always
-// stays.
+// "claude (sonnet-4-5) · turn 3 · builder · 5 tools · 1 local · +2
+// subagents · 2 files reported · done" (tools of the main agent; subagents
+// have rows of their own; local model calls of the whole turn). The label
+// goes first when it does not fit, then the reported count, the model and
+// the other counts; the state always stays.
 func turnSummary(it model.Interaction, room int) string {
 	n := len(runTools(it, ""))
 	tools := fmt.Sprintf("%d %s", n, plural(n, "tool"))
@@ -137,12 +192,18 @@ func turnSummary(it model.Interaction, room int) string {
 		}
 		return out
 	}
-	title, label := turnTitle(it), agentLabel(it)
+	local := ""
+	if k := localCalls(it); k > 0 {
+		local = fmt.Sprintf("%d local", k)
+	}
+	head, title, label := turnHead(it), turnTitle(it), agentLabel(it)
 	return withState(fitParts([][]string{
-		parts(title, label, tools, subs, long),
-		parts(title, label, tools, subs, short),
-		parts(title, tools, subs, short),
-		parts(title, tools, subs),
+		parts(head, label, tools, local, subs, long),
+		parts(head, label, tools, local, subs, short),
+		parts(head, tools, local, subs, short),
+		parts(head, tools, local, subs),
+		parts(title, tools, local, subs),
+		parts(title, tools, local),
 		parts(title, tools),
 		parts(title),
 	}, string(it.State), room), it.State)
@@ -191,8 +252,9 @@ func fitTool(tc model.ToolCall, room int) string {
 
 // toolText is "Bash rm old.go · exit 0" or "Write cart/total.go"; a git
 // operation's verb is coloured by its class, after a "[rewrite]" /
-// "[discard]" tag when it can lose work and "↑" / "↓" for push / pull
-// (kept ahead of the command, which is cut first). Failures are red.
+// "[discard]" tag when it can lose work and "↑" / "↓" for push / pull,
+// and a local model call is tagged "[ollama qwen3:32b]" (marks and tags
+// are kept ahead of the command, which is cut first). Failures are red.
 func toolText(tc model.ToolCall) string { return toolHead(tc) + toolStatus(tc) }
 
 // toolHead is toolText without its status: the tool, its git marks and
@@ -201,6 +263,9 @@ func toolHead(tc model.ToolCall) string {
 	t := tc.Tool // the agent that ran it heads its group in the interaction screen
 	if marks := gitMarks(tc.GitOp); marks != "" {
 		t += " " + marks
+	}
+	if tag := localTag(tc.LocalLLM); tag != "" {
+		t += " " + tag
 	}
 	switch {
 	case tc.Summary != "":
@@ -501,6 +566,9 @@ func (m *Model) interactionLayout(s screen, w int) ([]string, int, map[string]in
 	}
 	info = append(info, span, "session "+shortID(it.SessionID))
 	lines = append(lines, strings.Join(info, " · "))
+	if l := modelLine(it); l != "" {
+		lines = append(lines, ansi.Truncate(l, w, "…"))
+	}
 
 	text := max(w-9, 10)
 	if it.Prompt == "" && it.Response == "" {
@@ -612,6 +680,40 @@ func (m *Model) interactionLayout(s screen, w int) ([]string, int, map[string]in
 		lines = append(lines, "", styleWarn.Render(s.note))
 	}
 	return lines, sel, groups
+}
+
+// modelLine is the interaction screen's models line: "model
+// claude-sonnet-4-5-20250929 · local ollama qwen3:8b ×2, ollama"; empty
+// when the turn names neither.
+func modelLine(it model.Interaction) string {
+	var parts []string
+	if it.Model != "" {
+		parts = append(parts, "model "+it.Model)
+	}
+	var order []string
+	count := map[string]int{}
+	for _, tc := range it.Tools {
+		if tc.LocalLLM.Provider == "" {
+			continue
+		}
+		k := strings.TrimSpace(tc.LocalLLM.Provider + " " + tc.LocalLLM.Model)
+		if count[k] == 0 {
+			order = append(order, k)
+		}
+		count[k]++
+	}
+	if len(order) > 0 {
+		var calls []string
+		for _, k := range order {
+			c := styleAgentKind.Render(k)
+			if count[k] > 1 {
+				c += fmt.Sprintf(" ×%d", count[k])
+			}
+			calls = append(calls, c)
+		}
+		parts = append(parts, "local "+strings.Join(calls, ", "))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // changeEntry is one file changed during a turn: its path and source tag.

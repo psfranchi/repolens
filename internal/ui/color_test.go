@@ -219,3 +219,54 @@ func TestNoColorFocusMarker(t *testing.T) {
 		t.Errorf("focus markers:\n%s", text)
 	}
 }
+
+// A local model call's tag and a turn's model are text: NO_COLOR keeps
+// them whole.
+func TestNoColorLocalModel(t *testing.T) {
+	for _, keys := range [][]string{{"j", "enter", "space"}, {"j", "enter", "enter"}} {
+		colored := newColorAgents(t, 80, 24, false)
+		plain := newColorAgents(t, 80, 24, true)
+		press(colored, keys...)
+		press(plain, keys...)
+		got := plain.View().Content
+		if strings.Contains(got, "\x1b") {
+			t.Errorf("%v: NO_COLOR view has escape sequences", keys)
+		}
+		if got != screenText(colored) {
+			t.Errorf("%v: NO_COLOR text differs:\n%s\n---\n%s", keys, got, screenText(colored))
+		}
+	}
+	m := newColorAgents(t, 80, 24, true)
+	press(m, "j", "enter", "space")
+	mustContain(t, m, "codex (gpt-5.2) · turn 1", "· 1 local ·", `Bash [ollama qwen3:32b] ollama run qwen3:32b "revie… · exit 0`)
+	press(m, "enter")
+	mustContain(t, m, "model gpt-5.2 · local ollama qwen3:32b")
+}
+
+func TestShortModel(t *testing.T) {
+	for _, c := range []struct {
+		provider model.Source
+		in, want string
+	}{
+		{model.SourceClaude, "claude-sonnet-4-5-20250929", "sonnet-4-5"},
+		{model.SourceClaude, "claude-opus-4-6", "opus-4-6"},
+		{model.SourceClaude, "qwen3:32b", "qwen3:32b"},
+		{model.SourceClaude, "claude", ""},
+		{model.SourceClaude, "", ""},
+		{model.SourceCodex, "gpt-5.2", "gpt-5.2"},
+		{model.SourceCodex, "codex", ""},
+		{model.SourceCodex, "gpt-4o-20240513", "gpt-4o-20240513"}, // dates cut only from Anthropic names
+	} {
+		if got := shortModel(c.provider, c.in); got != c.want {
+			t.Errorf("shortModel(%s, %q) = %q, want %q", c.provider, c.in, got, c.want)
+		}
+	}
+	it := model.Interaction{Provider: model.SourceClaude, Seq: 3, Model: "claude-sonnet-4-5-20250929", State: model.TurnDone}
+	if got := ansi.Strip(turnSummary(it, 120)); got != "claude (sonnet-4-5) · turn 3 · 0 tools · done" {
+		t.Errorf("turn summary %q", got)
+	}
+	// Narrow: the model goes before the tool count.
+	if got := ansi.Strip(turnSummary(it, 40)); got != "claude · turn 3 · 0 tools · done" {
+		t.Errorf("narrow turn summary %q", got)
+	}
+}
