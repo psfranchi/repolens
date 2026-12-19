@@ -248,11 +248,12 @@ func ingestOne(ctx context.Context, tx *sql.Tx, wts worktreeSet, r agent.Record)
 	var eventID int64
 	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO agent_events(dedupe_key, session_id, turn_id, worktree_id, client, kind, name, tool, tool_use_id,
-			agent_id, agent_type, status, summary, recv_at, duration_ms, exit_code, git_verb, git_class)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+			agent_id, agent_type, status, summary, recv_at, duration_ms, exit_code, git_verb, git_class,
+			local_provider, local_model)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		key, sessionID, nullID(turnID), wtID, r.Client, string(e.Kind), e.Name, e.Tool, e.ToolUseID,
 		e.AgentID, e.AgentType, string(e.Status), e.Summary, at, e.Duration, exit,
-		e.GitOp.Verb, string(e.GitOp.Class)).Scan(&eventID); err != nil {
+		e.GitOp.Verb, string(e.GitOp.Class), nullText(e.LocalLLM.Provider), nullText(e.LocalLLM.Model)).Scan(&eventID); err != nil {
 		return 0, err
 	}
 	touched := map[int64]bool{}
@@ -291,6 +292,18 @@ func ingestOne(ctx context.Context, tx *sql.Tx, wts worktreeSet, r agent.Record)
 
 func nullID(id int64) sql.NullInt64 { return sql.NullInt64{Int64: id, Valid: id != 0} }
 
+// nullText stores "" as NULL.
+func nullText(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
+
+// mainModel is the model an event names for its session and turn: only
+// the main agent's (a subagent may run on another).
+func mainModel(e agent.Event) sql.NullString {
+	if e.AgentID != "" {
+		return sql.NullString{}
+	}
+	return nullText(e.Model)
+}
+
 // upsertSession records the session and returns its row id.
 func upsertSession(ctx context.Context, tx *sql.Tx, e agent.Event, at int64, w worktreeRef, wOK bool) (int64, error) {
 	var wid sql.NullInt64
@@ -299,15 +312,16 @@ func upsertSession(ctx context.Context, tx *sql.Tx, e agent.Event, at int64, w w
 	}
 	var id int64
 	err := tx.QueryRowContext(ctx, `
-		INSERT INTO sessions(provider, provider_session_id, worktree_id, started_at, state, cwd, last_event_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO sessions(provider, provider_session_id, worktree_id, started_at, state, cwd, last_event_at, model)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(provider, provider_session_id) DO UPDATE SET
 			worktree_id = coalesce(worktree_id, excluded.worktree_id),
 			started_at = min(started_at, excluded.started_at),
 			cwd = CASE WHEN cwd = '' THEN excluded.cwd ELSE cwd END,
-			last_event_at = max(coalesce(last_event_at, 0), excluded.last_event_at)
+			last_event_at = max(coalesce(last_event_at, 0), excluded.last_event_at),
+			model = coalesce(excluded.model, model)
 		RETURNING id`,
-		string(e.Provider), e.SessionID, wid, at, sessionActive, e.Cwd, at).Scan(&id)
+		string(e.Provider), e.SessionID, wid, at, sessionActive, e.Cwd, at, mainModel(e)).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
@@ -334,10 +348,13 @@ func applyTurn(ctx context.Context, tx *sql.Tx, sessionID int64, e agent.Event, 
 		if e.Continuation {
 			kind = "continuation"
 		}
+		// A new turn starts on the session's current model (a Stop
+		// naming another replaces it).
 		err = tx.QueryRowContext(ctx, `
-			INSERT INTO turns(session_id, seq, provider_turn_key, started_at, state, kind)
-			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM turns WHERE session_id = ?), ?, ?, ?, ?) RETURNING id`,
-			sessionID, sessionID, e.TurnKey, at, turnOpen, kind).Scan(&id)
+			INSERT INTO turns(session_id, seq, provider_turn_key, started_at, state, kind, model)
+			VALUES (?, (SELECT coalesce(max(seq), 0) + 1 FROM turns WHERE session_id = ?), ?, ?, ?, ?,
+				(SELECT model FROM sessions WHERE id = ?)) RETURNING id`,
+			sessionID, sessionID, e.TurnKey, at, turnOpen, kind, sessionID).Scan(&id)
 		if err != nil {
 			return 0, err
 		}
@@ -351,6 +368,12 @@ func applyTurn(ctx context.Context, tx *sql.Tx, sessionID int64, e agent.Event, 
 	set := func(q string, args ...any) error {
 		_, err := tx.ExecContext(ctx, `UPDATE turns SET `+q+` WHERE id = ?`, append(args, id)...)
 		return err
+	}
+	if m := mainModel(e); m.Valid {
+		// The latest the turn's events name (a /model switch mid-turn).
+		if err := set(`model = ?`, m); err != nil {
+			return 0, err
+		}
 	}
 	switch e.Kind {
 	case agent.KindPrompt:

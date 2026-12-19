@@ -76,7 +76,7 @@ CREATE TABLE agent_events (
 	recv_at     INTEGER NOT NULL,
 	duration_ms INTEGER NOT NULL DEFAULT 0,
 	exit_code   INTEGER
-, git_verb TEXT, git_class TEXT) STRICT;
+, git_verb TEXT, git_class TEXT, local_provider TEXT, local_model TEXT) STRICT;
 
 -- table blobs
 CREATE TABLE blobs (
@@ -239,7 +239,7 @@ CREATE TABLE sessions (
 	worktree_id         INTEGER REFERENCES worktrees(id) ON DELETE SET NULL,
 	started_at          INTEGER NOT NULL,
 	ended_at            INTEGER,
-	state               TEXT    NOT NULL, cwd TEXT NOT NULL DEFAULT '', agent_label TEXT NOT NULL DEFAULT '', last_event_at INTEGER,
+	state               TEXT    NOT NULL, cwd TEXT NOT NULL DEFAULT '', agent_label TEXT NOT NULL DEFAULT '', last_event_at INTEGER, model TEXT,
 	UNIQUE (provider, provider_session_id)
 ) STRICT;
 
@@ -278,7 +278,7 @@ CREATE TABLE turns (
 	provider_turn_key TEXT,
 	started_at        INTEGER NOT NULL,
 	ended_at          INTEGER,
-	state             TEXT    NOT NULL, kind TEXT NOT NULL DEFAULT 'user' CHECK (kind IN ('user', 'continuation')), prompt_text TEXT, response_text TEXT, open_tasks TEXT NOT NULL DEFAULT '',
+	state             TEXT    NOT NULL, kind TEXT NOT NULL DEFAULT 'user' CHECK (kind IN ('user', 'continuation')), prompt_text TEXT, response_text TEXT, open_tasks TEXT NOT NULL DEFAULT '', model TEXT,
 	UNIQUE (session_id, seq)
 ) STRICT;
 

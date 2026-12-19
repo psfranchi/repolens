@@ -45,9 +45,9 @@ func (s *Store) interaction(ctx context.Context, id int64) (model.Interaction, b
 	var prompt, response sql.NullString
 	err := s.r.QueryRowContext(ctx, `
 		SELECT s.provider, s.provider_session_id, coalesce(t.provider_turn_key, '#' || t.seq), t.seq, t.kind, t.state,
-			t.started_at, t.ended_at, t.prompt_text, t.response_text, t.open_tasks
+			t.started_at, t.ended_at, t.prompt_text, t.response_text, t.open_tasks, coalesce(t.model, s.model, '')
 		FROM turns t JOIN sessions s ON s.id = t.session_id WHERE t.id = ?`, id).
-		Scan(&provider, &session, &key, &it.Seq, &kind, &state, &start, &end, &prompt, &response, &openTasks)
+		Scan(&provider, &session, &key, &it.Seq, &kind, &state, &start, &end, &prompt, &response, &openTasks, &it.Model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return it, false, nil
 	}
@@ -58,6 +58,9 @@ func (s *Store) interaction(ctx context.Context, id int64) (model.Interaction, b
 	it.ID = model.InteractionID(it.Provider, session, key)
 	it.SessionID, it.Continuation, it.State = session, kind == "continuation", turnStates[state]
 	it.Start, it.Prompt, it.Response = time.Unix(0, start), prompt.String, response.String
+	if !agent.ValidModelName(it.Model) {
+		it.Model = ""
+	}
 	if end.Valid {
 		it.End = time.Unix(0, end.Int64)
 	}
@@ -68,7 +71,7 @@ func (s *Store) interaction(ctx context.Context, id int64) (model.Interaction, b
 
 	rows, err := s.r.QueryContext(ctx, `
 		SELECT e.id, e.kind, e.tool, e.summary, e.status, e.recv_at, e.exit_code, e.agent_id, e.agent_type,
-			e.git_verb, e.git_class
+			e.git_verb, e.git_class, coalesce(e.local_provider, ''), coalesce(e.local_model, '')
 		FROM agent_events e WHERE e.turn_id = ? ORDER BY e.recv_at, e.id`, id)
 	if err != nil {
 		return it, false, err
@@ -81,7 +84,7 @@ func (s *Store) interaction(ctx context.Context, id int64) (model.Interaction, b
 		var gitVerb, gitClass sql.NullString
 		var tc model.ToolCall
 		if err := rows.Scan(&eid, &ekind, &tc.Tool, &tc.Summary, &tc.Status, &at, &exit, &agentID, &agentType,
-			&gitVerb, &gitClass); err != nil {
+			&gitVerb, &gitClass, &tc.LocalLLM.Provider, &tc.LocalLLM.Model); err != nil {
 			rows.Close()
 			return it, false, err
 		}
@@ -106,6 +109,9 @@ func (s *Store) interaction(ctx context.Context, id int64) (model.Interaction, b
 			tc.ExitCode = &n
 		}
 		tc.GitOp = toolGitOp(tc.Summary, gitVerb, gitClass)
+		if !agent.ValidLocalLLM(tc.LocalLLM) {
+			tc.LocalLLM = model.LocalLLM{}
+		}
 		it.Tools = append(it.Tools, tc)
 		toolIDs = append(toolIDs, eid)
 	}
