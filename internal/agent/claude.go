@@ -124,7 +124,7 @@ func claudeTool(ev *Event, p claudePayload, opt Options) {
 		ev.Summary, ev.GitCommit = ShellSummary(in.Command, ev.Cwd), gitCommit.MatchString(scanPrefix(in.Command))
 		ev.Dirs, ev.NewWorktrees = ShellDirs(in.Command, ev.Cwd)
 		ev.GitOp = GitOps(in.Command, ev.Cwd)
-		ev.LocalLLM = LocalLLMCall(in.Command)
+		localShell(ev, in.Command)
 	}
 	if l := LocalLLMTool(p.ToolName, in.Model); l.Provider != "" {
 		ev.LocalLLM = l

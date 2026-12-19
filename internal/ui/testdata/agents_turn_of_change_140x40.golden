@@ -12,7 +12,7 @@ ALSO CHANGED DURING THIS TURN
                                                                                                                                             
 TOOLS (3)                                                                                                                                   
   14:12:40  apply_patch cart/discount.go                                                                                                    
-  14:13:00  Bash [ollama qwen3:32b] ollama run qwen3:32b "review cart/discount.go" · exit 0                                                 
+  14:13:00  Bash [ollama qwen3:32b] ollama run qwen3:32b … · exit 0                                                                         
   14:13:55  shell go build ./... · exit 1 · failed                                                                                          
                                                                                                                                             
                                                                                                                                             

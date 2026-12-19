@@ -197,3 +197,32 @@ func BenchmarkLocalLLMCall(b *testing.B) {
 		})
 	}
 }
+
+// A local model call's summary is its shape and model only: the prompt or
+// request body on the command line is never kept.
+func TestLocalCallSummary(t *testing.T) {
+	for cmd, want := range map[string]string{
+		`ollama run qwen3:8b "SECRET prompt"`:                                          "ollama run qwen3:8b …",
+		`cd /tmp && ollama chat "$M" "SECRET"`:                                         "ollama chat …",
+		`bash -lc 'ollama generate gemma3 SECRET'`:                                     "ollama generate gemma3 …",
+		`curl -s http://localhost:11434/api/chat -d '{"model":"llama3.2","SECRET":1}'`: "curl ollama /api/chat llama3.2 …",
+		`wget --post-data='{"SECRET":1}' http://127.0.0.1:11434/v1/completions/`:       "wget ollama /v1/completions …",
+		`http :11434/api/embed model=nomic-embed-text input=SECRET`:                    "http ollama /api/embed nomic-embed-text …",
+	} {
+		_, got := localCall(cmd)
+		if got != want {
+			t.Errorf("localCall(%q) summary %q, want %q", cmd, got, want)
+		}
+	}
+	recv := time.Unix(1000, 0)
+	codex := `{"session_id":"s","turn_id":"t","cwd":"/work/repo","hook_event_name":"PostToolUse","tool_name":"Bash",` +
+		`"tool_input":{"command":"ollama run qwen3:8b \"SECRET prompt\""},"tool_response":"","tool_use_id":"exec-1"}`
+	if ev := ParseCodexHook([]byte(codex), recv, Options{Text: true}); ev.Summary != "ollama run qwen3:8b …" {
+		t.Errorf("codex summary %q", ev.Summary)
+	}
+	claude := `{"session_id":"s","cwd":"/work/repo","prompt_id":"p","hook_event_name":"PostToolUseFailure","tool_name":"Bash",` +
+		`"tool_input":{"command":"curl localhost:11434/api/generate -d '{\"prompt\":\"SECRET\"}'"},"tool_use_id":"t1","error":"Exit code 7"}`
+	if ev := ParseClaude([]byte(claude), recv, Options{}); ev.Summary != "curl ollama /api/generate …" || ev.Status != StatusFailed {
+		t.Errorf("claude failed call: summary %q status %s", ev.Summary, ev.Status)
+	}
+}

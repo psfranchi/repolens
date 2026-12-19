@@ -100,26 +100,47 @@ func LocalLLMTool(tool, mdl string) model.LocalLLM {
 // `echo "ollama run x"`, are not commands). Zero when it makes none. A
 // command naming neither "ollama" nor Ollama's port is not parsed.
 func LocalLLMCall(cmd string) model.LocalLLM {
+	l, _ := localCall(cmd)
+	return l
+}
+
+// localCall is LocalLLMCall and the summary that replaces the command's
+// own: the call's shape from fixed words and the model name ("ollama run
+// qwen3:8b …", "curl ollama /api/chat …"), so the prompt or request body
+// on the command line is never kept. "" with no call.
+func localCall(cmd string) (model.LocalLLM, string) {
 	if !strings.Contains(cmd, ProviderOllama) && !strings.Contains(cmd, ollamaPort) {
-		return model.LocalLLM{}
+		return model.LocalLLM{}, ""
 	}
 	var found model.LocalLLM
+	var summary string
 	walkShell(cmd, "", func(c shellCmd) {
 		if found.Provider != "" {
 			return
 		}
 		switch base := filepath.Base(c.words[0]); {
 		case base == "ollama":
-			if m, ok := ollamaCLI(c.words[1:]); ok {
+			if verb, m, ok := ollamaCLI(c.words[1:]); ok {
 				found = model.LocalLLM{Provider: ProviderOllama, Model: m}
+				summary = strings.Join(strings.Fields("ollama "+verb+" "+m), " ") + " …"
 			}
 		case httpClients[base]:
-			if m, ok := ollamaHTTP(base, c.words[1:]); ok {
+			if path, m, ok := ollamaHTTP(base, c.words[1:]); ok {
 				found = model.LocalLLM{Provider: ProviderOllama, Model: m}
+				summary = strings.Join(strings.Fields(base+" ollama "+path+" "+m), " ") + " …"
 			}
 		}
 	})
-	return found
+	return found, summary
+}
+
+// localShell tags ev with the local model call of its shell command cmd,
+// whose summary it replaces (see localCall): the prompt or request body a
+// command line carries is never kept.
+func localShell(ev *Event, cmd string) {
+	if l, summary := localCall(cmd); l.Provider != "" {
+		ev.LocalLLM, ev.Summary = l, summary
+	}
 }
 
 // ollamaVerbs are the ollama subcommands that call a model (pull, list,
@@ -130,8 +151,9 @@ var ollamaVerbs = map[string]bool{"run": true, "chat": true, "generate": true}
 var ollamaValued = optSet("--format", "--keepalive", "--dimensions")
 
 // ollamaCLI reads `ollama <verb> [options] <model> …` arguments: ok when
-// the verb calls a model; the model name when it is a valid literal.
-func ollamaCLI(args []string) (string, bool) {
+// the verb calls a model; the verb, and the model name when it is a valid
+// literal.
+func ollamaCLI(args []string) (verbName, mdl string, ok bool) {
 	verb := -1
 	for i, a := range args {
 		if !strings.HasPrefix(a, "-") {
@@ -140,7 +162,7 @@ func ollamaCLI(args []string) (string, bool) {
 		}
 	}
 	if verb < 0 || !ollamaVerbs[args[verb]] {
-		return "", false
+		return "", "", false
 	}
 	for i := verb + 1; i < len(args); i++ {
 		a := args[i]
@@ -150,9 +172,9 @@ func ollamaCLI(args []string) (string, bool) {
 			}
 			continue
 		}
-		return ModelName(a), true
+		return args[verb], ModelName(a), true
 	}
-	return "", true
+	return args[verb], "", true
 }
 
 // httpClients are the commands whose requests are read: curl, wget and
@@ -173,37 +195,38 @@ var loopbackHosts = map[string]bool{"localhost": true, "127.0.0.1": true, "[::1]
 var jsonModel = regexp.MustCompile(`"model"\s*:\s*"([^"\\]*)"`)
 
 // ollamaHTTP reads an HTTP client's arguments: ok when one is a URL of a
-// model call on Ollama's local port; the model from the first literal
-// "model" in a JSON body argument (or HTTPie's model=<name> item).
-func ollamaHTTP(client string, args []string) (string, bool) {
-	call := false
+// model call on Ollama's local port; its API path (from ollamaPaths), and
+// the model from the first literal "model" in a JSON body argument (or
+// HTTPie's model=<name> item).
+func ollamaHTTP(client string, args []string) (path, mdl string, ok bool) {
 	for _, a := range args {
-		if localOllamaURL(a) {
-			call = true
+		if p, is := localOllamaURL(a); is {
+			path, ok = p, true
 			break
 		}
 	}
-	if !call {
-		return "", false
+	if !ok {
+		return "", "", false
 	}
 	for _, a := range args {
 		if m := jsonModel.FindStringSubmatch(a); m != nil {
-			return ModelName(m[1]), true
+			return path, ModelName(m[1]), true
 		}
 		if client != "curl" && client != "wget" {
-			if v, ok := strings.CutPrefix(a, "model="); ok {
-				return ModelName(v), true
+			if v, found := strings.CutPrefix(a, "model="); found {
+				return path, ModelName(v), true
 			}
 		}
 	}
-	return "", true
+	return path, "", true
 }
 
 // localOllamaURL reports a URL (scheme optional; HTTPie's ":11434/…" is
-// localhost) of a model call on Ollama's port on this machine.
-func localOllamaURL(w string) bool {
+// localhost) of a model call on Ollama's port on this machine, and its
+// API path (one of ollamaPaths).
+func localOllamaURL(w string) (string, bool) {
 	if !strings.Contains(w, ollamaPort) {
-		return false
+		return "", false
 	}
 	lower := strings.ToLower(w)
 	for _, scheme := range []string{"http://", "https://"} {
@@ -214,7 +237,7 @@ func localOllamaURL(w string) bool {
 	}
 	hostPort, path, ok := strings.Cut(w, "/")
 	if !ok {
-		return false
+		return "", false
 	}
 	path = "/" + path
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
@@ -222,8 +245,12 @@ func localOllamaURL(w string) bool {
 	}
 	i := strings.LastIndexByte(hostPort, ':')
 	if i < 0 || hostPort[i+1:] != ollamaPort {
-		return false
+		return "", false
 	}
 	host := strings.ToLower(hostPort[:i])
-	return (host == "" || loopbackHosts[host]) && ollamaPaths[strings.TrimSuffix(path, "/")]
+	path = strings.TrimSuffix(path, "/")
+	if host != "" && !loopbackHosts[host] || !ollamaPaths[path] {
+		return "", false
+	}
+	return path, true
 }

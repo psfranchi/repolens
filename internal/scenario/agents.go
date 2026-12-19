@@ -81,7 +81,7 @@ func Agents(now time.Time) Scenario {
 		Tools: []model.ToolCall{
 			{At: at("14:12:40"), Tool: "apply_patch", Status: "completed",
 				Paths: []model.ReportedFile{{Worktree: ShopCart, Path: "cart/discount.go", Op: "update"}}},
-			{At: at("14:13:00"), Tool: "Bash", Summary: `ollama run qwen3:32b "review cart/discount.go"`, Status: "completed",
+			{At: at("14:13:00"), Tool: "Bash", Summary: "ollama run qwen3:32b …", Status: "completed",
 				ExitCode: exit(0), LocalLLM: model.LocalLLM{Provider: "ollama", Model: "qwen3:32b"}},
 			{At: at("14:13:55"), Tool: "shell", Summary: "go build ./...", Status: "failed", ExitCode: exit(1)},
 		},

@@ -4,7 +4,7 @@ HEAD c0ffee1 · ~/src/shop-cart · filter: all
 »     14:14:10  agent   codex (gpt-5.2) · turn 1 · 3 tools · 1 local · done     
       ├── reported cart/discount.go update                                      
       ├── tool     apply_patch cart/discount.go                                 
-      ├── tool     Bash [ollama qwen3:32b] ollama run qwen3:32b "revie… · exit 0
+      ├── tool     Bash [ollama qwen3:32b] ollama run qwen3:32b … · exit 0      
       └── tool     shell go build ./... · exit 1 · failed                       
       14:13:40  agent   claude · turn 3 · 5 tools · +1 subagent · done          
       14:13:30  agent   claude · turn 3 · reviewer (a7f3c21…) · 2 tools · done  

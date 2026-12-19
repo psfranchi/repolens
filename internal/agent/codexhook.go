@@ -90,7 +90,7 @@ func codexTool(ev *Event, p codexPayload, opt Options) {
 		ev.Summary, ev.GitCommit = ShellSummary(cmd, ev.Cwd), gitCommit.MatchString(scanPrefix(cmd))
 		ev.Dirs, ev.NewWorktrees = ShellDirs(cmd, ev.Cwd)
 		ev.GitOp = GitOps(cmd, ev.Cwd)
-		ev.LocalLLM = LocalLLMCall(cmd)
+		localShell(ev, cmd)
 	}
 	if l := LocalLLMTool(p.ToolName, in.Model); l.Provider != "" {
 		ev.LocalLLM = l

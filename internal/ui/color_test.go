@@ -238,7 +238,7 @@ func TestNoColorLocalModel(t *testing.T) {
 	}
 	m := newColorAgents(t, 80, 24, true)
 	press(m, "j", "enter", "space")
-	mustContain(t, m, "codex (gpt-5.2) · turn 1", "· 1 local ·", `Bash [ollama qwen3:32b] ollama run qwen3:32b "revie… · exit 0`)
+	mustContain(t, m, "codex (gpt-5.2) · turn 1", "· 1 local ·", "Bash [ollama qwen3:32b] ollama run qwen3:32b … · exit 0")
 	press(m, "enter")
 	mustContain(t, m, "model gpt-5.2 · local ollama qwen3:32b")
 }
