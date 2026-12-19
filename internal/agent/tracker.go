@@ -235,13 +235,17 @@ type mark struct {
 	from, to time.Time // the call: estimated start, receipt
 }
 
-// dirMark is a directory a shell command of the turn worked in (cd, git -C)
-// or a checkout it created (git worktree add): its session works there from
-// this turn on.
+// dirMark is a directory a shell command worked in (cd, git -C) or a
+// checkout it created (git worktree add): its session works there from
+// when that command started.
 type dirMark struct {
-	ref  TurnRef
-	path string // absolute, cleaned
+	path  string // absolute, cleaned
+	start time.Time
 }
+
+// maxSessionDirs bounds the shell directories kept for one session; past
+// it the one recorded earliest is dropped.
+const maxSessionDirs = 256
 
 // writer is a call that may have changed files without reporting them: a
 // shell command, an unknown tool, or a failed or unfinished file call
@@ -274,9 +278,12 @@ type Tracker struct {
 	windows  map[TurnRef]*window
 	marks    []mark
 	writers  []writer
-	dirs     []dirMark // directories sessions' shell commands worked in
-	newDirs  []dirMark // added since the last Recheck
-	recent   []*tracked
+	// dirs are the directories each session's shell commands worked in,
+	// with the start of the earliest such command.
+	dirs    map[sessionKey]map[string]time.Time
+	newDirs []dirMark // added (or earlier) since the last Recheck
+	recent  []*tracked
+	byID    map[string][]*tracked // recent by observation id
 	// firstRecv is the earliest receipt among records added since the
 	// last Recheck: an observation seen up to Recent before it is
 	// re-evaluated even when the records were drained late.
@@ -309,7 +316,8 @@ func (t *Tracker) Closed() []TurnClose {
 
 // NewTracker returns an empty Tracker.
 func NewTracker() *Tracker {
-	return &Tracker{sessions: map[sessionKey]*session{}, windows: map[TurnRef]*window{}}
+	return &Tracker{sessions: map[sessionKey]*session{}, windows: map[TurnRef]*window{},
+		dirs: map[sessionKey]map[string]time.Time{}, byID: map[string][]*tracked{}}
 }
 
 // Add feeds spooled agent records (normalized or not), in receive order.
@@ -474,7 +482,7 @@ func (t *Tracker) add(r Record) {
 		if e.GitCommit || gitCommit.MatchString(e.Summary) {
 			w.gitCommit = true
 		}
-		t.dirsOf(ref, e)
+		t.dirsOf(sk, e)
 		t.call(ref, e)
 	case KindStop, KindStopFailure, KindInterrupt:
 		w.stopped = true
@@ -497,22 +505,40 @@ func (t *Tracker) add(r Record) {
 	}
 }
 
-// dirsOf records the directories a shell call worked in and the
-// checkouts it created; new ones are re-checked at the next Recheck.
-func (t *Tracker) dirsOf(ref TurnRef, e Event) {
+// dirsOf records the directories a shell call of session sk worked in
+// and the checkouts it created, from the call's start; new ones (or ones
+// now known earlier) are re-checked at the next Recheck.
+func (t *Tracker) dirsOf(sk sessionKey, e Event) {
 	paths := slices.Clone(e.Dirs)
 	for _, a := range e.NewWorktrees {
 		paths = append(paths, a.Path)
 	}
+	start := e.Start()
 	for _, p := range paths {
 		if p == "" {
 			continue
 		}
-		d := dirMark{ref: ref, path: filepath.Clean(p)}
-		if !slices.Contains(t.dirs, d) {
-			t.dirs = append(t.dirs, d)
-			t.newDirs = append(t.newDirs, d)
+		p = filepath.Clean(p)
+		m := t.dirs[sk]
+		if m == nil {
+			m = map[string]time.Time{}
+			t.dirs[sk] = m
 		}
+		old, seen := m[p]
+		if seen && !start.Before(old) {
+			continue
+		}
+		if !seen && len(m) >= maxSessionDirs {
+			oldest := ""
+			for q, st := range m {
+				if oldest == "" || st.Before(m[oldest]) || st.Equal(m[oldest]) && q < oldest {
+					oldest = q
+				}
+			}
+			delete(m, oldest)
+		}
+		m[p] = start
+		t.newDirs = append(t.newDirs, dirMark{path: p, start: start})
 	}
 }
 
@@ -574,6 +600,11 @@ func (t *Tracker) Observe(o Observation, now time.Time) (Verdict, bool) {
 	none := Verdict{ID: o.ID, Attribution: AttrObserved}
 	tr := &tracked{o: o, seen: now, acked: none, offered: none}
 	t.recent = append(t.recent, tr)
+	t.byID[o.ID] = append(t.byID[o.ID], tr)
+	if len(t.recent) > maxRecent {
+		t.forget(t.recent[0])
+		t.recent = t.recent[1:]
+	}
 	v := t.evaluate(o)
 	if !better(v, tr.acked) {
 		return Verdict{}, false
@@ -585,11 +616,25 @@ func (t *Tracker) Observe(o Observation, now time.Time) (Verdict, bool) {
 // Ack records that verdicts were stored: they are not offered again.
 func (t *Tracker) Ack(vs []Verdict) {
 	for _, v := range vs {
-		for _, tr := range t.recent {
-			if tr.o.ID == v.ID && better(v, tr.acked) {
+		for _, tr := range t.byID[v.ID] {
+			if better(v, tr.acked) {
 				tr.acked = v
 			}
 		}
+	}
+}
+
+// maxRecent bounds the observations kept for re-evaluation; past it the
+// oldest is forgotten (it keeps its recorded verdict).
+const maxRecent = 4096
+
+// forget drops tr from the id index.
+func (t *Tracker) forget(tr *tracked) {
+	list := slices.DeleteFunc(t.byID[tr.o.ID], func(x *tracked) bool { return x == tr })
+	if len(list) == 0 {
+		delete(t.byID, tr.o.ID)
+	} else {
+		t.byID[tr.o.ID] = list
 	}
 }
 
@@ -643,14 +688,11 @@ func (t *Tracker) closeIdle(now time.Time) {
 }
 
 // newDirIn reports whether a shell command recorded since the last Recheck
-// ties a session to o's checkout from a turn that started by the time o
-// ended: o is re-checked whatever its age.
+// ties a session to o's checkout from a command that started (less Slack)
+// by the time o ended: o is re-checked whatever its age.
 func (t *Tracker) newDirIn(o Observation) bool {
 	for _, d := range t.newDirs {
-		if !inside(o.Checkout, d.path) {
-			continue
-		}
-		if w := t.windows[d.ref]; w == nil || !o.End.Before(w.start.Add(-Slack)) {
+		if inside(o.Checkout, d.path) && !o.End.Before(d.start.Add(-Slack)) {
 			return true
 		}
 	}
@@ -661,7 +703,13 @@ func (t *Tracker) expire(now time.Time) {
 	old := now.Add(-keep)
 	// Observations are kept for keep: a shell command that ends late can
 	// still tie its session to their checkout (see newDirIn).
-	t.recent = slices.DeleteFunc(t.recent, func(tr *tracked) bool { return tr.seen.Before(old) })
+	t.recent = slices.DeleteFunc(t.recent, func(tr *tracked) bool {
+		if tr.seen.Before(old) {
+			t.forget(tr)
+			return true
+		}
+		return false
+	})
 	// Keep agent state an observation seen now could still need: the
 	// oldest observation start is bounded by its age in git, so keep an
 	// hour of closed turns and marks.
@@ -678,7 +726,11 @@ func (t *Tracker) expire(now time.Time) {
 	for ref := range t.windows {
 		live[sessionKey{ref.Provider, ref.SessionID}] = true
 	}
-	t.dirs = slices.DeleteFunc(t.dirs, func(d dirMark) bool { return !live[sessionKey{d.ref.Provider, d.ref.SessionID}] })
+	for sk := range t.dirs {
+		if !live[sk] {
+			delete(t.dirs, sk)
+		}
+	}
 }
 
 func (t *Tracker) evaluate(o Observation) Verdict {
@@ -808,7 +860,7 @@ func (t *Tracker) wrote(w writer, path, checkout string, after, since, end time.
 	if w.paths != nil && !slices.Contains(w.paths, path) {
 		return false
 	}
-	if win := t.windows[w.ref]; win == nil || (w.paths == nil && !t.relevant(win, checkout)) {
+	if win := t.windows[w.ref]; win == nil || (w.paths == nil && !t.relevant(win, checkout, t.writerEnd(w))) {
 		return false
 	}
 	to := t.writerEnd(w)
@@ -841,7 +893,7 @@ func (t *Tracker) overlapping(o Observation) []*window {
 		if w.start.After(o.End) || (!w.end.IsZero() && w.end.Before(o.Start)) {
 			continue
 		}
-		if t.relevant(w, o.Checkout) {
+		if t.relevant(w, o.Checkout, o.End) {
 			out = append(out, w)
 		}
 	}
@@ -869,10 +921,11 @@ func (t *Tracker) sortRefs(refs []TurnRef) {
 	})
 }
 
-// relevant: the turn's session works in the checkout (its cwd is inside
-// it, or contains it, or a shell command of this or an earlier turn of the
-// session worked in it or created it), or the turn reported a file in it.
-func (t *Tracker) relevant(w *window, checkout string) bool {
+// relevant: the turn's session works in the checkout at `at` (its cwd is
+// inside it, or contains it, or a shell command of the session that
+// started by then, less Slack, and by the turn's end worked in it or
+// created it), or the turn reported a file in it.
+func (t *Tracker) relevant(w *window, checkout string, at time.Time) bool {
 	cwd := w.cwd
 	if s := t.sessions[sessionKey{w.ref.Provider, w.ref.SessionID}]; cwd == "" && s != nil {
 		cwd = s.cwd
@@ -885,11 +938,11 @@ func (t *Tracker) relevant(w *window, checkout string) bool {
 			return true
 		}
 	}
-	for _, d := range t.dirs {
-		if d.ref.Provider != w.ref.Provider || d.ref.SessionID != w.ref.SessionID || !inside(checkout, d.path) {
+	for path, start := range t.dirs[sessionKey{w.ref.Provider, w.ref.SessionID}] {
+		if !inside(checkout, path) || (!w.end.IsZero() && start.After(w.end)) {
 			continue
 		}
-		if dw := t.windows[d.ref]; dw == nil || !dw.start.After(w.start) {
+		if !at.Before(maxTime(w.start, start).Add(-Slack)) {
 			return true
 		}
 	}

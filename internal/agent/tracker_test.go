@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -659,5 +660,83 @@ func TestTrackerShellDirsRecheckFromTurnStart(t *testing.T) {
 	}
 	if !reflect.DeepEqual(ids, map[string]Attribution{"o1": AttrDuringTurn, "o2": AttrDuringTurn}) {
 		t.Fatalf("recheck: %+v", got)
+	}
+}
+
+// A short command late in a long turn ties the session to a checkout only
+// from when it ran (less Slack): a hand edit there earlier in the turn
+// stays observed, one after it is during the turn (review v0.1.2 #4).
+func TestTrackerShellDirFromCommandStart(t *testing.T) {
+	tr := NewTracker()
+	tr.Add([]Record{ev("claude", Claude, "s", "p1", KindPrompt, 0)})
+	for _, o := range []Observation{wtObs("hand", 100, "/work/repo.wt", "a.txt")} {
+		if v, ok := tr.Observe(o, o.End); ok {
+			tr.Ack([]Verdict{v})
+		}
+	}
+	tr.Recheck(at(200))
+	tr.Add([]Record{ev("claude", Claude, "s", "p1", KindTool, 3000, shell("ls"), inDirs("/work/repo.wt"), took(500))})
+	if got := tr.Recheck(at(3001)); len(got) != 0 {
+		t.Errorf("an edit 48 min before the cd: %+v", got)
+	}
+	if v, ok := tr.Observe(wtObs("after", 3000.2, "/work/repo.wt", "b.txt"), at(3000.2)); !ok || v.Attribution != AttrDuringTurn {
+		t.Errorf("an edit after the cd: %+v, %v", v, ok)
+	}
+	if v, ok := tr.Observe(wtObs("just before", 2998.6, "/work/repo.wt", "c.txt"), at(3000.3)); !ok || v.Attribution != AttrDuringTurn {
+		t.Errorf("an edit within Slack of the cd: %+v, %v", v, ok)
+	}
+	if v, ok := tr.Observe(wtObs("hand2", 1000, "/work/repo.wt", "d.txt"), at(3000.4)); ok {
+		t.Errorf("a late-seen edit before the cd: %+v", v)
+	}
+}
+
+// Shell directories are kept once per session and path (the earliest
+// command), at most maxSessionDirs a session, the oldest dropped
+// (security review v0.1.2 H2).
+func TestTrackerShellDirsBounded(t *testing.T) {
+	tr := NewTracker()
+	tr.Add([]Record{ev("claude", Claude, "s", "p1", KindPrompt, 0)})
+	for i := range maxSessionDirs + 10 {
+		d := fmt.Sprintf("/work/d%d", i)
+		tr.Add([]Record{
+			ev("claude", Claude, "s", "p1", KindTool, float64(i+1), shell("cd"), inDirs(d)),
+			ev("claude", Claude, "s", "p1", KindTool, float64(i+1), shell("cd"), inDirs(d)),
+		})
+	}
+	dirs := tr.dirs[sessionKey{Claude, "s"}]
+	if len(dirs) != maxSessionDirs {
+		t.Fatalf("%d dirs kept", len(dirs))
+	}
+	if _, ok := dirs["/work/d0"]; ok {
+		t.Error("the oldest directory was kept")
+	}
+	if got := dirs["/work/d300"]; !got.IsZero() {
+		t.Errorf("never-seen dir: %v", got)
+	}
+	if got := dirs[fmt.Sprintf("/work/d%d", maxSessionDirs+9)]; !got.Equal(at(float64(maxSessionDirs + 10))) {
+		t.Errorf("newest dir start %v", got)
+	}
+}
+
+// Observations kept for re-evaluation are bounded and indexed by id
+// (review v0.1.2 #11).
+func TestTrackerRecentBounded(t *testing.T) {
+	tr := NewTracker()
+	for i := range maxRecent + 5 {
+		tr.Observe(saveObs(fmt.Sprint("o", i), 1, "a.txt"), at(1))
+	}
+	if len(tr.recent) != maxRecent || len(tr.byID) != maxRecent {
+		t.Fatalf("recent %d, index %d", len(tr.recent), len(tr.byID))
+	}
+	if _, ok := tr.byID["o0"]; ok {
+		t.Error("the oldest observation is still indexed")
+	}
+	tr.Ack([]Verdict{{ID: "o9", Attribution: AttrDuringTurn}})
+	if tr.byID["o9"][0].acked.Attribution != AttrDuringTurn {
+		t.Error("ack by id missed")
+	}
+	tr.Recheck(at(1).Add(2 * keep))
+	if len(tr.recent) != 0 || len(tr.byID) != 0 {
+		t.Errorf("after expiry: recent %d, index %d", len(tr.recent), len(tr.byID))
 	}
 }
