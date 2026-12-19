@@ -151,7 +151,7 @@ func TestLiveCleanOnlyWithoutStatusAndUnread(t *testing.T) {
 
 func TestLiveUpdateKeepsCursorAndOpenDiff(t *testing.T) {
 	m, _ := newLive(t, 80, 24)
-	pressRun(m, "enter", "enter") // alpha main timeline → a.go diff
+	pressRun(m, "enter", "f", "enter") // alpha main timeline, paused → a.go diff
 	if len(m.stack) != 1 {
 		t.Fatal("diff not open")
 	}

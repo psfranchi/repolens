@@ -16,6 +16,11 @@ import (
 	"github.com/psfranchi/repolens/internal/model"
 )
 
+// autoResume is how long an implicit pause (moving off the newest row,
+// coming back from a commit) lasts without a key press before following
+// resumes. A pause with f lasts until the user resumes.
+const autoResume = 15 * time.Second
+
 // wideWidth is the width from which the overview and timeline sit side by side.
 const wideWidth = 100
 
@@ -98,6 +103,8 @@ type Model struct {
 	filter        filter
 	expanded      map[string]bool
 	following     bool
+	pausedByUser  bool                // paused with f: only f, g or ↑ to the newest row resume
+	lastKey       time.Time           // last key press, for autoResume
 	unacked       map[string]bool     // activity IDs not yet seen by the reader
 	members       map[string][]string // merged timeline row ID → the activities it shows (see shapeRows)
 
@@ -120,8 +127,8 @@ func New(cfg Config) *Model {
 		st: cfg.State, script: cfg.Script, start: cfg.Now, now: cfg.Now, speed: cfg.Speed,
 		name: cfg.Name, keys: newKeyMap(), width: 80, height: 24,
 		timelines: map[string]*listPos{}, expanded: map[string]bool{}, unacked: map[string]bool{},
-		following: true,
-		live:      cfg.Live, loadDiff: cfg.LoadDiff, source: cfg.Source, interval: cfg.Interval,
+		following: true, lastKey: cfg.Now,
+		live: cfg.Live, loadDiff: cfg.LoadDiff, source: cfg.Source, interval: cfg.Interval,
 		inflight: map[string]bool{}, compared: map[string]model.Diff{},
 		onReview: cfg.OnReviewed, onSeen: cfg.OnCommitSeen, noColor: cfg.NoColor,
 	}
@@ -198,20 +205,40 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case diffLoadedMsg:
 		m.diffLoaded(msg)
 	case tea.KeyPressMsg:
+		m.lastKey = m.now
 		cmd = m.handleKey(msg)
+	}
+	if m.following {
+		m.pausedByUser = false
+	}
+	if !m.following && !m.pausedByUser && len(m.stack) == 0 && m.resumeIn() <= 0 {
+		m.resume()
 	}
 	m.sync()
 	return m, tea.Batch(cmd, m.loadCurrent())
 }
 
-// back closes the top detail screen. Back on the list, following resumes
-// when the selected row is still the newest row, and pauses otherwise.
+// back closes the top detail screen. Back on the list it is live again,
+// unless the user paused with f.
 func (m *Model) back() {
 	m.stack = m.stack[:len(m.stack)-1]
-	if list := m.visible(); len(m.stack) == 0 && len(list) > 0 {
-		m.following = m.pos(m.overview).cursor == list[0].ID
+	if len(m.stack) == 0 && !m.pausedByUser {
+		m.resume()
 	}
 }
+
+// resume follows live again: unseen events are caught up and the cursor
+// goes to the newest row.
+func (m *Model) resume() {
+	m.following, m.pausedByUser = true, false
+	m.catchUp()
+	if list := m.visible(); len(list) > 0 {
+		m.pos(m.overview).cursor = list[0].ID
+	}
+}
+
+// resumeIn is how long an implicit pause has left.
+func (m *Model) resumeIn() time.Duration { return autoResume - m.now.Sub(m.lastKey) }
 
 func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch {
@@ -613,13 +640,14 @@ func (m *Model) renderHelp() []string {
 		{"↑↓ jk", "move, or scroll a detail screen"},
 		{"tab", "switch between projects and timeline"},
 		{"enter", "open worktree / change / commit / agent turn"},
-		{"esc", "back, restoring selection and scroll"},
+		{"esc", "back; the list returns to live unless paused with f"},
 		{"space", "expand a grouped change"},
 		{"1 2 3 4", "timeline filter: all / files / commits / agent work"},
 		{"i", "agent turn a change or commit happened during"},
 		{"f", "follow live / pause / catch up on new events"},
 		{"g home", "newest row, following again"},
-		{"", "moving off the newest row pauses; ↑ to the top, g or f resumes"},
+		{"", "moving off the newest row pauses; ↑ to the top, g or f resumes,"},
+		{"", "and so does 15 s without a key press (not after f)"},
 		{"n p", "next / previous file"},
 		{"+ -", "more / less diff context"},
 		{"r", "mark this file version reviewed (newer stay unread)"},

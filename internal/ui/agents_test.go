@@ -48,10 +48,11 @@ func TestAgentsGoldenViews(t *testing.T) {
 }
 
 // Esc from the interaction screen restores the timeline selection and
-// scroll; enter on a reported file opens its diff and esc comes back.
+// scroll (paused with f); enter on a reported file opens its diff and esc
+// comes back.
 func TestInteractionScreenNavigation(t *testing.T) {
 	m := newAgents(t, 80, 12)
-	press(m, "j", "enter", "j", "j", "j", "j", "j") // shop:feat/cart, cursor on cart/cart.go (reported by Claude)
+	press(m, "j", "enter", "f", "j", "j", "j", "j", "j") // shop:feat/cart, cursor on cart/cart.go (reported by Claude)
 	before := *m.pos(scenario.ShopCart)
 	press(m, "i")
 	if len(m.stack) != 1 || m.stack[0].kind != screenInteraction {

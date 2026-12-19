@@ -5,6 +5,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -502,6 +503,19 @@ func linesBetween(items []timelineItem, from, to int) int {
 	return n
 }
 
+// liveState labels the timeline header: live, or paused with what is held
+// and how the pause ends.
+func (m *Model) liveState() string {
+	if m.following {
+		return styleGood.Render("● LIVE")
+	}
+	end := "f resume"
+	if !m.pausedByUser {
+		end = fmt.Sprintf("resumes in %ds", (m.resumeIn()+time.Second-1)/time.Second)
+	}
+	return styleWarn.Render(fmt.Sprintf("⏸ PAUSED · %d new · %s", len(m.unacked), end))
+}
+
 func (m *Model) renderTimeline(w, h int) []string {
 	title := "○ TIMELINE"
 	if m.focus == paneTimeline {
@@ -511,7 +525,11 @@ func (m *Model) renderTimeline(w, h int) []string {
 	if wt == nil {
 		return []string{styleTitle.Render(title)}
 	}
-	out := []string{styleTitle.Render(title) + " " + wt.Project + " / " + wt.Branch}
+	state := m.liveState()
+	// The project / branch is cut first: the state stays whole.
+	room := w - ansi.StringWidth(title) - ansi.StringWidth(state) - 2
+	where := ansi.Truncate(wt.Project+" / "+wt.Branch, max(room, 0), "…")
+	out := []string{spread(styleTitle.Render(title)+" "+where, state, w)}
 
 	items := m.timelineItems(w)
 	p := m.pos(m.overview)

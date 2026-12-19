@@ -1,8 +1,12 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/psfranchi/repolens/internal/scenario"
 )
@@ -41,25 +45,135 @@ func TestEscOnNewestRowResumes(t *testing.T) {
 		t.Fatal("esc back onto the newest row should resume following")
 	}
 	mustContain(t, m, "FOLLOWING")
-
-	// A new row arrived while reading: the cursor is no longer on the
-	// newest row, so esc leaves following paused and the row counted.
-	press(m, "enter", ".", ".", "esc")
-	if m.following || len(m.unacked) == 0 {
-		t.Fatalf("following %v unacked %v, want paused with new rows", m.following, m.unacked)
-	}
-	mustContain(t, m, "PAUSED · f resume · ")
 }
 
-func TestEscOnOlderRowStaysPaused(t *testing.T) {
-	m := newJourney(t, 80, 24)
-	openBucketV1(t, m) // second row
-	press(m, "esc")
-	if m.following {
-		t.Fatal("esc back onto an older row should stay paused")
+// Live is the default: esc from a detail screen, or 15 s without a key
+// press, ends an implicit pause; only f pauses until the user resumes.
+
+func TestEscFromDetailReturnsLive(t *testing.T) {
+	m := newAgents(t, 80, 24)
+	press(m, "j", "enter", "j", "enter") // open the second row
+	if len(m.stack) != 1 {
+		t.Fatal("setup: enter did not open a detail screen")
 	}
-	if m.pos(scenario.APIRateLimit).cursor == m.visible()[0].ID {
-		t.Fatal("setup: cursor on the newest row")
+	m.Update(cartSave("cart-new", fixedNow.Add(-2*time.Minute)))
+	second := cartSave("cart-new2", fixedNow.Add(-time.Minute))
+	second.Activity.Files = []string{"cart/other.go"} // its own row
+	m.Update(second)
+	mustContain(t, m, "READING (new events held) · 2 new")
+	press(m, "esc")
+	if !m.following || len(m.unacked) != 0 {
+		t.Fatalf("following %v unacked %v, want live and caught up", m.following, m.unacked)
+	}
+	cursorOn(t, m, "cart-new2")
+	mustContain(t, m, "● LIVE", "FOLLOWING")
+}
+
+func TestEscAfterExplicitPauseStaysPaused(t *testing.T) {
+	m := newAgents(t, 80, 24)
+	press(m, "j", "enter", "f", "j", "enter") // pause with f, then open the second row
+	m.Update(cartSave("cart-new", fixedNow.Add(-time.Minute)))
+	press(m, "esc")
+	if m.following || len(m.unacked) != 1 {
+		t.Fatalf("following %v unacked %v, want paused with the row held", m.following, m.unacked)
+	}
+	mustContain(t, m, "⏸ PAUSED · 1 new · f resume")
+}
+
+func tick(m *Model, d time.Duration) { m.Update(clockMsg(fixedNow.Add(d))) }
+
+func TestAutoResumeAfterIdle(t *testing.T) {
+	m := newAgents(t, 80, 24)
+	press(m, "j", "enter", "j") // off the newest row: implicit pause
+	m.Update(cartSave("cart-new", fixedNow.Add(-time.Minute)))
+	tick(m, 14*time.Second)
+	if m.following {
+		t.Fatal("resumed before 15 s")
+	}
+	mustContain(t, m, "⏸ PAUSED · 1 new · resumes in 1s", "PAUSED · f resume")
+	tick(m, 15*time.Second)
+	if !m.following || len(m.unacked) != 0 {
+		t.Fatalf("following %v unacked %v, want live after 15 s idle", m.following, m.unacked)
+	}
+	cursorOn(t, m, "cart-new")
+	mustContain(t, m, "● LIVE")
+}
+
+func TestKeyPressResetsAutoResume(t *testing.T) {
+	m := newAgents(t, 80, 24)
+	press(m, "j", "enter", "j")
+	tick(m, 10*time.Second)
+	press(m, "j")
+	tick(m, 20*time.Second)
+	if m.following {
+		t.Fatal("resumed 10 s after a key press")
+	}
+	mustContain(t, m, "resumes in 5s")
+	tick(m, 25*time.Second)
+	if !m.following {
+		t.Fatal("not resumed 15 s after the last key press")
+	}
+	cursorOn(t, m, m.visible()[0].ID)
+}
+
+func TestNoAutoResumeWhileReading(t *testing.T) {
+	m := newAgents(t, 80, 24)
+	press(m, "j", "enter", "j", "enter")
+	tick(m, time.Hour)
+	if m.following || len(m.stack) != 1 {
+		t.Fatalf("following %v stack %d, want the detail screen kept", m.following, len(m.stack))
+	}
+}
+
+func TestExplicitPauseNeverAutoResumes(t *testing.T) {
+	m := newAgents(t, 80, 24)
+	press(m, "j", "enter", "f", "j")
+	tick(m, time.Hour)
+	if m.following {
+		t.Fatal("f pause resumed by itself")
+	}
+	mustContain(t, m, "⏸ PAUSED · 0 new · f resume")
+	press(m, "f")
+	if !m.following {
+		t.Fatal("f did not resume")
+	}
+	cursorOn(t, m, m.visible()[0].ID)
+}
+
+// The timeline header names the state in text, right-aligned; the
+// project / branch part is cut first when the line is short.
+func TestTimelineHeaderState(t *testing.T) {
+	cases := []struct {
+		name string
+		keys []string
+		want string
+	}{
+		{"live", nil, "● LIVE"},
+		{"implicit", []string{"j"}, "⏸ PAUSED · 0 new · resumes in 15s"},
+		{"explicit", []string{"f"}, "⏸ PAUSED · 0 new · f resume"},
+	}
+	for _, c := range cases {
+		for _, noColor := range []bool{false, true} {
+			sc := scenario.Agents(fixedNow)
+			m := New(Config{State: sc.State, Script: sc.Script, Now: sc.Now, Name: sc.Name, NoColor: noColor})
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+			press(m, "j", "enter")
+			press(m, c.keys...)
+			view := m.View().Content
+			if noColor && strings.Contains(view, "\x1b") {
+				t.Errorf("%s: escape sequence under NO_COLOR", c.name)
+			}
+			head := strings.Split(ansi.Strip(view), "\n")[1]
+			if !strings.HasPrefix(head, "● TIMELINE ") || !strings.HasSuffix(head, c.want) || ansi.StringWidth(head) != 80 {
+				t.Errorf("%s (no color %v): header %q", c.name, noColor, head)
+			}
+		}
+	}
+	m := newAgents(t, 50, 24)
+	press(m, "j", "enter", "f")
+	head := screenLines(m)[1]
+	if !strings.HasSuffix(head, "⏸ PAUSED · 0 new · f resume") || !strings.Contains(head, "…") || ansi.StringWidth(head) > 50 {
+		t.Errorf("narrow header %q: want the path cut, the state whole", head)
 	}
 }
 

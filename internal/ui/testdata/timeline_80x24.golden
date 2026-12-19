@@ -1,5 +1,5 @@
 RepoLens  Thu 14:20:00  scenario: journey                                 ? help
-● TIMELINE api / feat/rate-limit                                                
+● TIMELINE api / feat/rate-limit               ⏸ PAUSED · 0 new · resumes in 15s
 HEAD 9f8e7d6 · ~/src/api-rate-limit · filter: all                               
       14:10:20  agent   Edit bucket_test.go: add table tests for Bucke… (claude)
 »     14:08:50  save×6  internal/ratelimit/bucket.go v1                 (manual)

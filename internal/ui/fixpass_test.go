@@ -102,7 +102,7 @@ func TestPausedEmptyTimelineDoesNotSelectIncomingMatch(t *testing.T) {
 
 func TestResizeUnderDetailKeepsReturnScroll(t *testing.T) {
 	m := newJourney(t, 80, 9)
-	press(m, "j", "enter", "j", "j", "j", "j")
+	press(m, "j", "enter", "f", "j", "j", "j", "j") // paused with f: esc restores
 	before, pos := screenText(m), *m.pos(scenario.APIRateLimit)
 	press(m, "enter")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 6}) // shrink while reading

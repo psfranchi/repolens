@@ -30,9 +30,10 @@ func body(m *Model) string {
 	return strings.Join(lines, "\n")
 }
 
+// Paused with f, esc from a detail screen restores the list as it was.
 func TestEscRestoresSelectionAndScroll(t *testing.T) {
 	m := newJourney(t, 80, 9) // timeline shows 4 of 5 entries: it must scroll
-	press(m, "j", "enter", "j", "j", "j", "j")
+	press(m, "j", "enter", "f", "j", "j", "j", "j")
 	p := *m.pos(scenario.APIRateLimit)
 	if p.top == m.st.Timeline(scenario.APIRateLimit)[0].ID {
 		t.Fatal("setup: timeline did not scroll")
@@ -208,8 +209,12 @@ func TestJourneyWalk(t *testing.T) {
 	// Overview: the active project and the dirty web file.
 	mustContain(t, m, "feat/rate-limit  3 to review", "[active]", "[dirty at start]", "[idle]", "[unseen commit]")
 
-	// Inspect an API diff while an agent commits to web and edits bucket.go.
-	openBucketV1(t, m)
+	// Pause, then inspect an API diff while an agent commits to web and
+	// edits bucket.go.
+	press(m, "j", "enter", "f", "j", "enter")
+	if top := m.stack[len(m.stack)-1]; top.kind != screenDiff || top.files[top.idx] != scenario.VersionID(scenario.APIRateLimit, scenario.BucketPath, 1) {
+		t.Fatalf("expected bucket.go v1 diff, got %+v", top)
+	}
 	diffBefore := body(m)
 	press(m, ".", ".")
 	if got := stripNewer(body(m)); got != diffBefore {

@@ -1,5 +1,5 @@
 RepoLens  Thu 14:20:00  scenario: agents                                  ? help
-● TIMELINE shop / feat/cart                                                     
+● TIMELINE shop / feat/cart                    ⏸ PAUSED · 0 new · resumes in 15s
 HEAD c0ffee1 · ~/src/shop-cart · filter: all                                    
       14:14:10  agent   codex · turn 1 · 2 tools · 1 file reported · done       
 »     14:13:40  agent   claude · turn 3 · 5 tools · +1 subagent · done          
