@@ -81,17 +81,19 @@ func (m *Model) timelineKey(msg tea.KeyPressMsg) {
 	list := m.visible()
 	p := m.pos(m.overview)
 	i := activityIndex(list, p.cursor)
-	// Moving off the newest row, expanding or opening a row pauses following;
-	// g/home (like f) resumes it. Switching panes does not: the cursor is
-	// still on the newest row.
+	// Following is being on the newest row: moving off it or opening a row
+	// pauses; coming back to it (↑, g/home, esc from a detail screen) or f
+	// resumes. Expanding the newest row and switching panes do not pause.
 	switch {
 	case key.Matches(msg, m.keys.Top) && len(list) > 0:
 		p.cursor, p.top = list[0].ID, list[0].ID
 		m.following = true
 	case (key.Matches(msg, m.keys.Up) || key.Matches(msg, m.keys.Down)) && i < 0 && len(list) > 0:
 		p.cursor = list[0].ID // nothing selected yet (paused): start at the top
+		m.following = true
 	case key.Matches(msg, m.keys.Up) && i > 0:
 		p.cursor = list[i-1].ID
+		m.following = i == 1
 	case key.Matches(msg, m.keys.Down) && i >= 0 && i < len(list)-1:
 		p.cursor = list[i+1].ID
 		m.following = false
@@ -99,7 +101,9 @@ func (m *Model) timelineKey(msg tea.KeyPressMsg) {
 		m.focus = paneOverview
 	case key.Matches(msg, m.keys.Expand) && i >= 0:
 		m.expanded[p.cursor] = !m.expanded[p.cursor]
-		m.following = false
+		if i > 0 {
+			m.following = false
+		}
 	case key.Matches(msg, m.keys.Open) && i >= 0:
 		m.following = false
 		m.open(list[i])

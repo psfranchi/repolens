@@ -105,7 +105,7 @@ func TestAgentRowResortFollowsIdentity(t *testing.T) {
 	// Another turn re-sorts above the selected newest row (paused): the
 	// selection stays on the row it was on.
 	m = newAgents(t, 80, 24)
-	press(m, "j", "enter", "j", "k") // back on the codex turn, paused
+	press(m, "j", "enter", "f") // on the codex turn, paused
 	cursorOn(t, m, "cart#agent-x1")
 	m.Update(claudeRunning(t, m, fixedNow.Add(-2*time.Minute)))
 	cursorOn(t, m, "cart#agent-x1")
@@ -116,7 +116,7 @@ func TestAgentRowResortFollowsIdentity(t *testing.T) {
 
 func TestExpandedRowStaysSelectedAcrossEvents(t *testing.T) {
 	m := newAgents(t, 80, 24)
-	press(m, "j", "enter", "space") // expand the newest row: following pauses
+	press(m, "j", "enter", "space", "f") // expand the newest row, then pause
 	cursorOn(t, m, "cart#agent-x1")
 	mustContain(t, m, "PAUSED")
 	line := markerLine(t, m)

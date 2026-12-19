@@ -204,6 +204,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.loadCurrent())
 }
 
+// back closes the top detail screen. Back on the list, following resumes
+// when the selected row is still the newest row, and pauses otherwise.
+func (m *Model) back() {
+	m.stack = m.stack[:len(m.stack)-1]
+	if list := m.visible(); len(m.stack) == 0 && len(list) > 0 {
+		m.following = m.pos(m.overview).cursor == list[0].ID
+	}
+}
+
 func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch {
 	case key.Matches(msg, m.keys.Quit):
@@ -219,10 +228,10 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	top := &m.stack[len(m.stack)-1]
 	switch {
 	case key.Matches(msg, m.keys.Back):
-		m.stack = m.stack[:len(m.stack)-1]
+		m.back()
 	case key.Matches(msg, m.keys.Help):
 		if top.kind == screenHelp {
-			m.stack = m.stack[:len(m.stack)-1]
+			m.back()
 		} else {
 			m.stack = append(m.stack, screen{kind: screenHelp})
 		}
@@ -485,7 +494,7 @@ func (m *Model) renderStatus() string {
 	case m.following:
 		parts = append(parts, styleGood.Render("FOLLOWING")+" live")
 	default:
-		parts = append(parts, styleWarn.Render("PAUSED"))
+		parts = append(parts, styleWarn.Render("PAUSED"), "f resume")
 	}
 	if n := len(m.unacked); n > 0 {
 		parts = append(parts, styleNew.Render(fmt.Sprintf("%d new", n)))
@@ -609,7 +618,8 @@ func (m *Model) renderHelp() []string {
 		{"1 2 3 4", "timeline filter: all / files / commits / agent work"},
 		{"i", "agent turn a change or commit happened during"},
 		{"f", "follow live / pause / catch up on new events"},
-		{"g home", "newest row, following again (moving away pauses)"},
+		{"g home", "newest row, following again"},
+		{"", "moving off the newest row pauses; ↑ to the top, g or f resumes"},
 		{"n p", "next / previous file"},
 		{"+ -", "more / less diff context"},
 		{"r", "mark this file version reviewed (newer stay unread)"},

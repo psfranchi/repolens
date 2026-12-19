@@ -20,5 +20,5 @@
       14:12:41  save    \e[2mcart/\e[mdiscount.go \e[2mv1\e[m                     \e[1;38;5;31m(reported·codex)\e[m
       14:12:31  save    \e[2mcart/\e[mtotal.go \e[2mv1\e[m                       \e[1;38;5;31m(reported·claude)\e[m
                                                                                 
-\e[1;33mPAUSED\e[m · filter: all                                                            
+\e[1;33mPAUSED\e[m · f resume · filter: all                                                 
 \e[2menter open  esc back  f follow  space expand  1 all in worktree  2 files  ? help\e[m
