@@ -24,7 +24,8 @@ assistant text → placeholders. Exec JSONL (no hooks) is in [`codex-exec-jsonl.
 | Field | Notes |
 |-------|-------|
 | `session_id` | UUID, stable for the session; distinct per concurrent `claude -p` |
-| `transcript_path` | `~/.claude/projects/<mangled cwd>/<session>.jsonl` — never read or stored |
+| `transcript_path` | `~/.claude/projects/<mangled cwd>/<session>.jsonl` — never stored; at a main-agent `Stop` ingest reads its last ≤ 256 KiB for one field, the `message.model` of the last non-sidechain assistant message (`agent.TranscriptModel`; v0.1.7) |
+| `model` | **Not on any event** in the 2.1.341 `claude -p` captures (SessionStart included). The docs list it on an interactive `SessionStart`; parsed when present |
 | `cwd` | Session working directory (absolute) |
 | `hook_event_name` | Event name |
 | `prompt_id` | UUID of the current user turn; present on every event after the first prompt (also SubagentStart/Stop, SessionEnd). Use it as the **turn key** |
@@ -103,7 +104,8 @@ hooks never run there; **trusted hooks do fire under `codex exec`** (captured). 
 seconds, default 600; `SessionEnd`/`Interrupt` max 3 (exec reports "clamping SessionEnd hook
 timeout to 3s" as an `error` item on its JSON stream). `async: true` is documented.
 
-Common fields: `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `model`,
+Common fields: `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `model` (e.g.
+`gpt-6.2-sol`; on every captured event except `SessionEnd`, stored as the session/turn model),
 `permission_mode`; turn-scoped events add `turn_id` (a UUID, the turn key; same value on every
 event of the turn). No timestamps.
 

@@ -25,6 +25,7 @@ type codexPayload struct {
 	Prompt       string          `json:"prompt"`
 	LastMessage  string          `json:"last_assistant_message"`
 	Reason       string          `json:"reason"`
+	Model        json.RawMessage `json:"model"` // a common field: the session's model; decoded leniently
 }
 
 // ParseCodexHook reads one Codex hook payload received at recv.
@@ -42,6 +43,7 @@ func parseCodexHook(raw []byte, recv time.Time, opt Options) Event {
 	ev.SessionID, ev.Name, ev.TurnKey = p.SessionID, p.Event, p.TurnID
 	ev.Cwd = absPath(p.Cwd, "")
 	ev.AgentID, ev.AgentType = p.AgentID, p.AgentType
+	ev.Model = rawModel(p.Model)
 	switch p.Event {
 	case "SessionStart":
 		ev.Kind = KindSessionStart
@@ -78,6 +80,7 @@ func parseCodexHook(raw []byte, recv time.Time, opt Options) Event {
 func codexTool(ev *Event, p codexPayload, opt Options) {
 	var in struct {
 		Command json.RawMessage `json:"command"`
+		Model   string          `json:"model"` // an Ollama MCP tool's model
 	}
 	_ = json.Unmarshal(p.ToolInput, &in)
 	cmd := commandString(in.Command)
@@ -87,6 +90,10 @@ func codexTool(ev *Event, p codexPayload, opt Options) {
 		ev.Summary, ev.GitCommit = ShellSummary(cmd, ev.Cwd), gitCommit.MatchString(scanPrefix(cmd))
 		ev.Dirs, ev.NewWorktrees = ShellDirs(cmd, ev.Cwd)
 		ev.GitOp = GitOps(cmd, ev.Cwd)
+		ev.LocalLLM = LocalLLMCall(cmd)
+	}
+	if l := LocalLLMTool(p.ToolName, in.Model); l.Provider != "" {
+		ev.LocalLLM = l
 	}
 	if code, ok := codexExitCode(p.ToolResponse); ok {
 		ev.ExitCode = &code

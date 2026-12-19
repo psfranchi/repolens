@@ -279,7 +279,9 @@ func TestAddRemoveWriteRoots(t *testing.T) {
 }
 
 // TestIngestLatency: a hook must not slow the agent down. 200 runs of the
-// real binary, p95 under 20 ms.
+// real binary per payload, p95 under 20 ms: an ordinary tool call, a
+// shell call to a local model, and a Stop reading the model from a
+// transcript larger than the 256 KiB it reads.
 func TestIngestLatency(t *testing.T) {
 	if testing.Short() || raceEnabled {
 		t.Skip("timing test: not under -short or -race")
@@ -293,29 +295,52 @@ func TestIngestLatency(t *testing.T) {
 	if err := agent.WriteRoots(filepath.Join(data, agent.RootsFile), agent.Roots{{Path: "/work/repo"}}); err != nil {
 		t.Fatal(err)
 	}
-	payload := claudePayload("/work/repo", "PostToolUse")
+	transcript := filepath.Join(dir, "s1.jsonl")
+	filler := `{"type":"user","message":{"role":"user","content":"` + strings.Repeat("x", 2000) + `"}}` + "\n"
+	last := `{"type":"assistant","isSidechain":false,"message":{"role":"assistant","model":"claude-sonnet-4-5-20250929","content":[{"type":"text","text":"` + strings.Repeat("y", 4000) + `"}]}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(strings.Repeat(filler, 512)+last), 0o600); err != nil { // ≈ 1 MiB
+		t.Fatal(err)
+	}
+	ollama, _ := json.Marshal(map[string]any{"session_id": "s1", "cwd": "/work/repo", "hook_event_name": "PostToolUse", "prompt_id": "p1",
+		"tool_name": "Bash", "tool_use_id": "u1", "tool_input": map[string]any{"command": `cd /work/repo && ollama run qwen3:8b "summarize the diff" | tee out.txt`}})
+	stop, _ := json.Marshal(map[string]any{"session_id": "s1", "cwd": "/work/repo", "hook_event_name": "Stop", "prompt_id": "p1",
+		"transcript_path": transcript, "last_assistant_message": "x"})
 	const runs = 200
-	took := make([]time.Duration, 0, runs)
-	for range runs {
-		cmd := exec.Command(bin, "ingest", "--client", "claude")
-		cmd.Env = []string{"REPOLENS_DATA_DIR=" + data, "HOME=" + dir}
-		cmd.Stdin = strings.NewReader(payload)
-		start := time.Now()
-		if err := cmd.Run(); err != nil {
-			t.Fatal(err)
+	for _, c := range []struct{ name, payload, model string }{
+		{"tool", claudePayload("/work/repo", "PostToolUse"), ""},
+		{"ollama bash", string(ollama), ""},
+		{"stop + transcript", string(stop), "claude-sonnet-4-5-20250929"},
+	} {
+		took := make([]time.Duration, 0, runs)
+		for range runs {
+			cmd := exec.Command(bin, "ingest", "--client", "claude")
+			cmd.Env = []string{"REPOLENS_DATA_DIR=" + data, "HOME=" + dir}
+			cmd.Stdin = strings.NewReader(c.payload)
+			start := time.Now()
+			if err := cmd.Run(); err != nil {
+				t.Fatal(err)
+			}
+			took = append(took, time.Since(start))
 		}
-		took = append(took, time.Since(start))
-	}
-	slices.Sort(took)
-	p95 := took[runs*95/100]
-	t.Logf("ingest p50 %v p95 %v max %v", took[runs/2], p95, took[runs-1])
-	if p95 > 20*time.Millisecond {
-		t.Errorf("p95 %v over 20ms", p95)
-	}
-	n := 0
-	agent.SpoolIn(data).Drain(time.Now(), func(r []agent.Record) error { n += len(r); return nil })
-	if n != runs {
-		t.Errorf("spooled %d of %d", n, runs)
+		slices.Sort(took)
+		p95 := took[runs*95/100]
+		t.Logf("ingest %s: p50 %v p95 %v max %v", c.name, took[runs/2], p95, took[runs-1])
+		if p95 > 20*time.Millisecond {
+			t.Errorf("%s: p95 %v over 20ms", c.name, p95)
+		}
+		n, models := 0, 0
+		agent.SpoolIn(data).Drain(time.Now(), func(r []agent.Record) error {
+			for _, rec := range r {
+				n++
+				if rec.Event.Model == c.model {
+					models++
+				}
+			}
+			return nil
+		})
+		if n != runs || models != runs {
+			t.Errorf("%s: spooled %d of %d, %d with model %q", c.name, n, runs, models, c.model)
+		}
 	}
 }
 
@@ -480,5 +505,31 @@ func TestIngestAdmitsSymlinkedCheckout(t *testing.T) {
 	recs := h.spooled()
 	if len(recs) != 1 || recs[0].Event.Cwd != real || len(recs[0].Event.Paths) != 1 || recs[0].Event.Paths[0].Path != filepath.Join(real, "a.go") {
 		t.Fatalf("spooled %+v", recs)
+	}
+}
+
+// TestIngestClaudeStopModel: a Claude Stop records the model of the
+// turn's last assistant message, read from the transcript's tail; the
+// spooled record holds the model name and nothing else of the transcript.
+func TestIngestClaudeStopModel(t *testing.T) {
+	h := newHarness(t)
+	h.writeRoots(agent.Roots{{Path: "/work/repo"}})
+	transcript := filepath.Join(t.TempDir(), "s1.jsonl")
+	lines := `{"type":"user","message":{"role":"user","content":"` + promptMarker + `"}}` + "\n" +
+		`{"type":"assistant","isSidechain":false,"message":{"role":"assistant","model":"qwen3:32b","content":[{"type":"text","text":"` + promptMarker + `"}]}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(map[string]any{"session_id": "s1", "cwd": "/work/repo", "hook_event_name": "Stop", "prompt_id": "p1",
+		"transcript_path": transcript, "last_assistant_message": "x"})
+	h.stdin = string(b)
+	h.run("ingest", "--client", "claude")
+	recs := h.spooled()
+	if len(recs) != 1 || recs[0].Event.Model != "qwen3:32b" {
+		t.Fatalf("spooled %+v", recs)
+	}
+	spool, _ := json.Marshal(recs)
+	if strings.Contains(string(spool), promptMarker) || strings.Contains(string(spool), transcript) {
+		t.Errorf("transcript content or path spooled: %s", spool)
 	}
 }

@@ -29,7 +29,8 @@ var (
 // store (where it could fail the batch) with values the UI never expects.
 // Fields a newer version may fill differently degrade instead of failing
 // the record (an upgrade leaves an older monitor draining its events): an
-// unknown git operation becomes none, shell directories that are not
+// unknown git operation becomes none, an invalid local model call or model
+// name is dropped (see degradeLocalLLM), shell directories that are not
 // absolute and clean are dropped, the rest cut to maxDirs.
 func validRecord(r *Record) bool {
 	e := &r.Event
@@ -52,6 +53,10 @@ func validRecord(r *Record) bool {
 	}
 	if !ValidGitOp(e.GitOp) {
 		e.GitOp = model.GitOp{}
+	}
+	e.LocalLLM = degradeLocalLLM(e.LocalLLM)
+	if !ValidModelName(e.Model) {
+		e.Model = ""
 	}
 	degradeDirs(e)
 	for _, p := range e.Paths {

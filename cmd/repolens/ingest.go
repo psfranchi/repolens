@@ -346,6 +346,11 @@ func (in ingestInput) hook(stdin io.Reader, client string) {
 		opt.Text = true
 		ev = parse(raw, in.recv, opt)
 	}
+	if client == "claude" && ev.Kind == agent.KindStop && ev.Model == "" {
+		// Claude hooks do not name the model: the turn's last assistant
+		// message in the transcript does (its model field only).
+		ev.Model = agent.ClaudeStopModel(raw)
+	}
 	in.append(in.scoped([]agent.Event{ev}))
 }
 

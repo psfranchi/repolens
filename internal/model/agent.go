@@ -30,8 +30,12 @@ type Interaction struct {
 	Continuation bool
 	// Agent is the main agent's type (e.g. a role started with --agent);
 	// Subagents the types of subagents it ran, in first-seen order.
-	Agent      string
-	Subagents  []string
+	Agent     string
+	Subagents []string
+	// Model is the model the turn ran on as the provider named it
+	// ("claude-sonnet-4-5", "gpt-5.2", "qwen3:32b"), else the session's
+	// latest; empty when unknown.
+	Model      string
 	State      TurnState
 	Start, End time.Time // End zero while running
 	Prompt     string
@@ -72,6 +76,18 @@ type ToolCall struct {
 	AgentID  string // subagent id when a subagent ran it (Interaction.Runs)
 	Paths    []ReportedFile
 	GitOp    GitOp // the most severe git operation of a shell command; zero for none
+	// LocalLLM is the call to a model running on this machine the tool
+	// made (an `ollama run`, a request to Ollama's local port, an Ollama
+	// MCP tool); zero for none.
+	LocalLLM LocalLLM
+}
+
+// LocalLLM names a local model call: its provider from a fixed vocabulary
+// ("ollama") and the model when the call named it literally. Prompts,
+// request bodies and URLs are never kept.
+type LocalLLM struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitempty"`
 }
 
 // GitClass is what a git operation does to work and history, by effect:

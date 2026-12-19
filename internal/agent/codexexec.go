@@ -147,6 +147,7 @@ func (s *codexExecStream) tool(ev Event, item execItem) Event {
 		ev.Tool, ev.Summary, ev.ExitCode = "Bash", Command(item.Command), item.ExitCode
 		ev.Dirs, ev.NewWorktrees = ShellDirs(item.Command, s.cwd)
 		ev.GitOp = GitOps(item.Command, s.cwd)
+		ev.LocalLLM = LocalLLMCall(item.Command)
 	case "file_change":
 		ev.Tool = "apply_patch"
 		for _, c := range item.Changes {

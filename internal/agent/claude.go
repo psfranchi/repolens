@@ -27,6 +27,7 @@ type claudePayload struct {
 	LastMessage  string          `json:"last_assistant_message"`
 	Reason       string          `json:"reason"`
 	Background   json.RawMessage `json:"background_tasks"` // decoded leniently
+	Model        json.RawMessage `json:"model"`            // SessionStart (interactive); decoded leniently
 }
 
 type claudeToolInput struct {
@@ -34,6 +35,7 @@ type claudeToolInput struct {
 	NotebookPath string `json:"notebook_path"`
 	Command      string `json:"command"`
 	Description  string `json:"description"` // Bash: Claude's own one-line description
+	Model        string `json:"model"`       // an Ollama MCP tool's model (LocalLLMTool)
 }
 
 type claudeToolResponse struct {
@@ -76,6 +78,7 @@ func parseClaude(raw []byte, recv time.Time, opt Options) Event {
 	ev.SessionID, ev.Name, ev.TurnKey = p.SessionID, p.Event, p.PromptID
 	ev.Cwd = absPath(p.Cwd, "")
 	ev.AgentID, ev.AgentType = p.AgentID, p.AgentType
+	ev.Model = rawModel(p.Model)
 	switch p.Event {
 	case "SessionStart":
 		ev.Kind = KindSessionStart
@@ -121,6 +124,10 @@ func claudeTool(ev *Event, p claudePayload, opt Options) {
 		ev.Summary, ev.GitCommit = ShellSummary(in.Command, ev.Cwd), gitCommit.MatchString(scanPrefix(in.Command))
 		ev.Dirs, ev.NewWorktrees = ShellDirs(in.Command, ev.Cwd)
 		ev.GitOp = GitOps(in.Command, ev.Cwd)
+		ev.LocalLLM = LocalLLMCall(in.Command)
+	}
+	if l := LocalLLMTool(p.ToolName, in.Model); l.Provider != "" {
+		ev.LocalLLM = l
 	}
 	if in.Description != "" {
 		ev.Summary = Description(in.Description, ev.Cwd)

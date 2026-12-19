@@ -112,6 +112,13 @@ type Event struct {
 	// GitOp is the shell command's most severe git operation (see GitOps),
 	// read from the raw command; zero when it runs none.
 	GitOp model.GitOp `json:"git_op,omitzero"`
+	// LocalLLM is the local model call a tool made (see LocalLLMCall,
+	// LocalLLMTool); zero when none.
+	LocalLLM model.LocalLLM `json:"local_llm,omitzero"`
+	// Model is the model the session runs on, when the provider says (a
+	// valid ModelName): Codex hooks on every event, Claude on SessionStart
+	// and, read by ingest from the session transcript, on Stop.
+	Model string `json:"model,omitempty"`
 	// Background lists subagents/tasks still running at a Stop: the turn's
 	// window stays open until they stop.
 	Background []string `json:"background,omitempty"`
