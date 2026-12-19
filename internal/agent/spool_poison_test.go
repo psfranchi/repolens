@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/psfranchi/repolens/internal/model"
 )
 
 // forge appends raw lines to the active spool file, as any same-user
@@ -254,5 +258,43 @@ func TestSpoolEvictionWaitsForAppender(t *testing.T) {
 	closeLocked(f)
 	if st := <-done; st.Records != 1 {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// TestSpoolDegradesNewerFields: a record from a newer version (a git verb
+// or class this one does not know, more shell directories than it keeps)
+// is kept with those fields cut, not dropped (review v0.1.2 #10). Shell
+// directories must be absolute and clean: others are dropped, the record
+// kept (security review v0.1.2 H1).
+func TestSpoolDegradesNewerFields(t *testing.T) {
+	s := SpoolIn(t.TempDir())
+	ev := `"provider":"claude","session_id":"S","recv_at":"2026-01-01T00:00:00Z","kind":"tool"`
+	var many []string
+	for i := range maxDirs + 4 {
+		many = append(many, fmt.Sprintf(`"/w/d%d"`, i))
+	}
+	forge(t, s,
+		`{"v":1,"recv_ns":1,"client":"claude","event":{`+ev+`,"git_op":{"verb":"frobnicate","class":"plain"}}}`,
+		`{"v":1,"recv_ns":1,"client":"claude","event":{`+ev+`,"git_op":{"verb":"push","class":"obliterate"}}}`,
+		`{"v":1,"recv_ns":1,"client":"claude","event":{`+ev+`,"dirs":[`+strings.Join(many, ",")+`],"new_worktrees":[{"path":"/w/x","from":"/w"}]}}`,
+		`{"v":1,"recv_ns":1,"client":"claude","event":{`+ev+`,"dirs":["rel/dir","/w/a/../b","","/w/ok","/`+strings.Repeat("x", 5000)+`"],`+
+			`"new_worktrees":[{"path":"wt","from":"/w"},{"path":"/w/wt","from":"rel"},{"path":"/w/wt2","from":""},{"path":"/w/wt3","from":"/w"}]}}`,
+	)
+	got, st := drainAll(t, s)
+	if len(got) != 4 || st.Malformed != 0 {
+		t.Fatalf("got %d records, %d malformed; want 4, 0", len(got), st.Malformed)
+	}
+	for i, r := range got[:2] {
+		if r.Event.GitOp != (model.GitOp{}) {
+			t.Errorf("record %d: git op %+v kept", i, r.Event.GitOp)
+		}
+	}
+	if e := got[2].Event; len(e.Dirs) != maxDirs || e.NewWorktrees != nil {
+		t.Errorf("capped: %d dirs, worktrees %+v", len(e.Dirs), e.NewWorktrees)
+	}
+	e := got[3].Event
+	if !slices.Equal(e.Dirs, []string{"/w/ok"}) ||
+		!reflect.DeepEqual(e.NewWorktrees, []WorktreeAdd{{Path: "/w/wt2"}, {Path: "/w/wt3", From: "/w"}}) {
+		t.Errorf("dirs %q, worktrees %+v", e.Dirs, e.NewWorktrees)
 	}
 }

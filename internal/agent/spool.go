@@ -482,7 +482,7 @@ func readRecords(r io.Reader) ([]Record, int, error) {
 		if len(bytes.TrimSpace(line)) > 0 {
 			var rec Record
 			if len(line) > MaxRecord || json.Unmarshal(line, &rec) != nil || rec.V != RecordVersion ||
-				line[len(line)-1] != '\n' || !validRecord(rec) {
+				line[len(line)-1] != '\n' || !validRecord(&rec) {
 				bad++ // includes a torn last line and forged values
 			} else {
 				rec.Event.RecvAt = time.Unix(0, rec.RecvNS)

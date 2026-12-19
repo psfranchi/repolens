@@ -1,6 +1,11 @@
 package agent
 
-import "unicode/utf8"
+import (
+	"path/filepath"
+	"unicode/utf8"
+
+	"github.com/psfranchi/repolens/internal/model"
+)
 
 // Bounds a spooled record must keep; parsers stay well inside them.
 const (
@@ -22,8 +27,12 @@ var (
 // validRecord: every value is one a parser can produce. The spool is
 // writable by any same-user process, so a forged line must not reach the
 // store (where it could fail the batch) with values the UI never expects.
-func validRecord(r Record) bool {
-	e := r.Event
+// Fields a newer version may fill differently degrade instead of failing
+// the record (an upgrade leaves an older monitor draining its events): an
+// unknown git operation becomes none, shell directories that are not
+// absolute and clean are dropped, the rest cut to maxDirs.
+func validRecord(r *Record) bool {
+	e := &r.Event
 	if !validClients[r.Client] || !validProvider[e.Provider] || !validKind[e.Kind] || !validStatus[e.Status] {
 		return false
 	}
@@ -42,25 +51,37 @@ func validRecord(r Record) bool {
 		}
 	}
 	if !ValidGitOp(e.GitOp) {
-		return false
+		e.GitOp = model.GitOp{}
 	}
-	if len(e.Dirs)+len(e.NewWorktrees) > maxDirs {
-		return false
-	}
-	for _, d := range e.Dirs {
-		if d == "" || len(d) > maxPath {
-			return false
-		}
-	}
-	for _, a := range e.NewWorktrees {
-		if a.Path == "" || len(a.Path) > maxPath || len(a.From) > maxPath {
-			return false
-		}
-	}
+	degradeDirs(e)
 	for _, p := range e.Paths {
 		if !validOp[p.Op] || p.Path == "" || len(p.Path) > maxPath || len(p.From) > maxPath {
 			return false
 		}
 	}
 	return true
+}
+
+// degradeDirs keeps e's shell directories and new worktrees that are
+// absolute, clean paths within maxPath (a worktree's From may be empty),
+// at most maxDirs in all, directories first.
+func degradeDirs(e *Event) {
+	var dirs []string
+	for _, d := range e.Dirs {
+		if len(dirs) < maxDirs && cleanAbs(d) {
+			dirs = append(dirs, d)
+		}
+	}
+	var adds []WorktreeAdd
+	for _, a := range e.NewWorktrees {
+		if len(dirs)+len(adds) < maxDirs && cleanAbs(a.Path) && (a.From == "" || cleanAbs(a.From)) {
+			adds = append(adds, a)
+		}
+	}
+	e.Dirs, e.NewWorktrees = dirs, adds
+}
+
+// cleanAbs reports an absolute, clean path within maxPath.
+func cleanAbs(p string) bool {
+	return p != "" && len(p) <= maxPath && filepath.IsAbs(p) && filepath.Clean(p) == p
 }
