@@ -20,7 +20,7 @@ func TestFollowingFilteredOutEventKeepsCursorAndCounts(t *testing.T) {
 	if got := m.pos(scenario.APIRateLimit).cursor; got != cursor {
 		t.Errorf("cursor moved to %q, want %q", got, cursor)
 	}
-	if !m.unacked["rl-bucket-v2"] {
+	if m.unacked["rl-bucket-v2"] == "" {
 		t.Errorf("filtered-out save not counted as new: %v", m.unacked)
 	}
 }

@@ -237,10 +237,13 @@ func (m *Model) activityBrief(a model.Activity) string {
 	return verb + " " + strings.Join(files, ", ")
 }
 
+// unackedIn counts the unseen events of a worktree. It runs for every
+// worktree row at every redraw (the clock ticks each second): it must not
+// look activities up, a linear scan of the whole history each.
 func (m *Model) unackedIn(worktree string) int {
 	n := 0
-	for id := range m.unacked {
-		if a, ok := m.st.Activity(id); ok && a.Worktree == worktree {
+	for _, wt := range m.unacked {
+		if wt == worktree {
 			n++
 		}
 	}

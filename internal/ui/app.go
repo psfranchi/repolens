@@ -97,7 +97,7 @@ type Model struct {
 	timelines     map[string]*listPos
 	filter        filter
 	expanded      map[string]bool
-	unacked       map[string]bool     // activity IDs not yet seen by the reader
+	unacked       map[string]string   // activity IDs not yet seen by the reader → their worktree
 	members       map[string][]string // merged timeline row ID → the activities it shows (see shapeRows)
 
 	live     bool
@@ -118,7 +118,7 @@ func New(cfg Config) *Model {
 	m := &Model{
 		st: cfg.State, script: cfg.Script, start: cfg.Now, now: cfg.Now, speed: cfg.Speed,
 		name: cfg.Name, keys: newKeyMap(), width: 80, height: 24,
-		timelines: map[string]*listPos{}, expanded: map[string]bool{}, unacked: map[string]bool{},
+		timelines: map[string]*listPos{}, expanded: map[string]bool{}, unacked: map[string]string{},
 		live: cfg.Live, loadDiff: cfg.LoadDiff, source: cfg.Source, interval: cfg.Interval,
 		inflight: map[string]bool{}, compared: map[string]model.Diff{},
 		onReview: cfg.OnReviewed, onSeen: cfg.OnCommitSeen, noColor: cfg.NoColor,
@@ -228,8 +228,11 @@ func (m *Model) atNewest() bool {
 // catches up its unseen events shown in the timeline (g, f, ↑ onto the top).
 // Events of other worktrees stay counted as new.
 func (m *Model) goNewest() {
-	for id := range m.unacked {
-		if a, ok := m.st.Activity(id); ok && a.Worktree == m.overview && m.filter.keep(a) {
+	for id, wt := range m.unacked {
+		if wt != m.overview {
+			continue
+		}
+		if a, ok := m.st.Activity(id); ok && m.filter.keep(a) {
 			delete(m.unacked, id)
 		}
 	}
@@ -263,7 +266,7 @@ func (m *Model) newAbove() (rows, events int) {
 	for _, a := range list[:i] {
 		n := 0
 		for _, id := range m.rowMembers(a.ID) {
-			if m.unacked[id] {
+			if _, ok := m.unacked[id]; ok {
 				n++
 			}
 		}
@@ -360,8 +363,8 @@ func (m *Model) removeWorktree(id string) {
 		}
 	}
 	m.stack = kept
-	for aid := range m.unacked {
-		if a, ok := m.st.Activity(aid); ok && a.Worktree == id {
+	for aid, wt := range m.unacked {
+		if wt == id {
 			delete(m.unacked, aid)
 		}
 	}
@@ -382,11 +385,14 @@ func (m *Model) applyEvent(e model.Event) {
 	if id == "" || e.Restored { // history: nothing new to follow
 		return
 	}
+	if _, ok := m.unacked[id]; ok {
+		m.unacked[id] = e.Activity.Worktree // the activity as it is now
+	}
 	if ride && e.Activity.Worktree == m.overview && m.filter.keep(e.Activity) {
 		m.pos(m.overview).cursor = m.visible()[0].ID
 		return
 	}
-	m.unacked[id] = true
+	m.unacked[id] = e.Activity.Worktree
 }
 
 // keepView applies a change the reader did not ask for (an event, a live
@@ -421,7 +427,7 @@ func (m *Model) catchUp() {
 			newest, found = a, true
 		}
 	}
-	m.unacked = map[string]bool{}
+	m.unacked = map[string]string{}
 	if !found {
 		return
 	}

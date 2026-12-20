@@ -170,7 +170,7 @@ func TestLiveUpdateKeepsCursorAndOpenDiff(t *testing.T) {
 	if m.pos(liveA).cursor != cursor || m.overview != liveA {
 		t.Fatalf("cursor %q overview %q, want %q on %q", m.pos(liveA).cursor, m.overview, cursor, liveA)
 	}
-	if m.unacked["a#2"] != true || m.unacked["f#2"] != true {
+	if m.unacked["a#2"] != liveA || m.unacked["f#2"] != liveAFix {
 		t.Fatalf("live events not counted as new: %v", m.unacked)
 	}
 }

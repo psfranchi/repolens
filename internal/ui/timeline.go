@@ -255,7 +255,7 @@ func (m *Model) activityLines(a model.Activity, selected bool, w int) []string {
 	}
 	tag := "    "
 	for _, id := range m.rowMembers(a.ID) {
-		if m.unacked[id] {
+		if _, ok := m.unacked[id]; ok {
 			tag = styleNew.Render("NEW ")
 		}
 	}

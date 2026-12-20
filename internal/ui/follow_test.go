@@ -104,7 +104,7 @@ func TestBackToNewest(t *testing.T) {
 		m.Update(mainSave("main-new", fixedNow))
 		press(m, keys...)
 		cursorOn(t, m, "cart-new2")
-		if m.overview != scenario.ShopCart || len(m.unacked) != 1 || !m.unacked["main-new"] {
+		if m.overview != scenario.ShopCart || len(m.unacked) != 1 || m.unacked["main-new"] == "" {
 			t.Fatalf("%v: worktree %q unacked %v, want this worktree caught up only", keys, m.overview, m.unacked)
 		}
 		headerEnds(t, m, "● LIVE")
